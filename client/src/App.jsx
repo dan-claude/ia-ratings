@@ -50,6 +50,15 @@ function describeLink(link) {
   return link.state === 'expired' ? `expired ${when}` : `active until ${when}`
 }
 
+// The last one-time link that was emailed to a person: waiting for its first use, used, or expired.
+function describeEmailLink(e) {
+  if (!e) return ''
+  const when = new Date(e.sent_at).toLocaleDateString()
+  if (e.state === 'used') return `emailed link used (sent ${when})`
+  if (e.state === 'expired') return `emailed link expired unused (sent ${when})`
+  return `emailed link sent ${when}, not used yet`
+}
+
 // ---------------------------------------------------------------------------
 // AdminPanel
 // ---------------------------------------------------------------------------
@@ -527,6 +536,10 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   const [newLink, setNewLink] = useState(null)      // { email, url, expires_at } — shown once, never stored
   const [rowExpiry, setRowExpiry] = useState({})    // user id -> date text for that row's link controls
   const [copied, setCopied] = useState(false)
+  const [emailInfo, setEmailInfo] = useState(null)   // GET /api/admin/email: { configured, from, missing, link_days }
+  const [invEmailIt, setInvEmailIt] = useState(null) // null = follow the default (on when email is set up)
+  const [emailBusy, setEmailBusy] = useState('')     // '' | 'test' | a user id while its link is being emailed
+  const emailIt = invEmailIt ?? !!emailInfo?.configured
 
   async function loadTables() {
     setDbLoading(true)
@@ -557,11 +570,29 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   async function loadUsers() {
     setUsersLoading(true)
     setUsersError('')
-    setActionMsg('')
     const { ok, data } = await apiJson('/api/admin/users')
     setUsersLoading(false)
     if (ok) setUsers(data)
     else setUsersError(data?.error || 'Failed to load users')
+    const mail = await apiJson('/api/admin/email')
+    if (mail.ok) setEmailInfo(mail.data)
+  }
+
+  async function sendTestEmail() {
+    setEmailBusy('test'); setActionMsg('')
+    const { ok, data } = await apiJson('/api/admin/email/test', { method: 'POST' })
+    setEmailBusy('')
+    setActionMsg(ok ? `Test message sent to ${data.to}. Check that inbox (and spam).` : `Error: ${data?.error || 'Could not send the test message'}`)
+  }
+
+  async function emailLink(u) {
+    setEmailBusy(u.id); setActionMsg(''); setNewLink(null)
+    const { ok, data } = await apiJson(`/api/admin/users/${u.id}/email-link`, { method: 'POST' })
+    setEmailBusy('')
+    setActionMsg(ok
+      ? `A one-time sign-in link was emailed to ${data.to}. It works once and expires ${new Date(data.expires_at).toLocaleDateString()}.`
+      : `Error: ${data?.error || 'Could not email the link'}`)
+    loadUsers()
   }
 
   async function setRole(user, role, on) {
@@ -588,12 +619,18 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     const { ok, data } = await apiJson('/api/admin/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: invEmail, roles, expires_at: invExpiry || null }),
+      body: JSON.stringify(emailIt ? { email: invEmail, roles, send_email: true } : { email: invEmail, roles, expires_at: invExpiry || null }),
     })
     setInvBusy(false)
     if (!ok) { setActionMsg(`Error: ${data?.error || 'Could not invite that person'}`); return }
-    setNewLink({ email: data.user.email, url: fullLinkUrl(data.link), expires_at: data.link.expires_at })
     setInvEmail('')
+    if (emailIt) {
+      setActionMsg(data.email.sent
+        ? `Invitation emailed to ${data.user.email}. The link works once and expires ${new Date(data.email.expires_at).toLocaleDateString()}.`
+        : `Error: ${data.user.email} was added, but the email could not be sent: ${data.email.error} Use "Email link" in the list to try again.`)
+    } else {
+      setNewLink({ email: data.user.email, url: fullLinkUrl(data.link), expires_at: data.link.expires_at })
+    }
     loadUsers()
   }
 
@@ -1020,6 +1057,16 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         {/* ── Users ── */}
         {tab === 'people' && (
           <div>
+            {emailInfo && (
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, marginBottom: 10 }}>
+                <span style={{ color: emailInfo.configured ? 'var(--ok)' : 'var(--warn)' }}>
+                  {emailInfo.configured
+                    ? `Email is set up${emailInfo.from ? ` (sends from ${emailInfo.from})` : ' (development: messages are printed in the server log)'}.`
+                    : `Email is not set up: ${emailInfo.missing.join('; ')} must be set on the server.`}
+                </span>
+                {emailInfo.configured && <button style={{ fontSize: 12 }} onClick={sendTestEmail} disabled={emailBusy === 'test'}>{emailBusy === 'test' ? 'Sending…' : 'Send a test email to me'}</button>}
+              </div>
+            )}
             <form onSubmit={sendInvite} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, marginBottom: 14, maxWidth: 640 }}>
               <div style={{ fontWeight: 600, marginBottom: 6 }}>Invite a person</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
@@ -1032,14 +1079,19 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                     <input type="checkbox" checked={invRoles[r]} onChange={(e) => setInvRoles({ ...invRoles, [r]: e.target.checked })} /> {r[0].toUpperCase() + r.slice(1)}
                   </label>
                 ))}
-                <label style={{ fontSize: 13 }}>
+                <label style={{ fontSize: 13 }} title={emailInfo?.configured ? undefined : 'Email is not set up (see above)'}>
+                  <input type="checkbox" checked={emailIt} disabled={!emailInfo?.configured} onChange={(e) => setInvEmailIt(e.target.checked)} /> Email them a one-time link
+                </label>
+                {!emailIt && <label style={{ fontSize: 13 }}>
                   Link valid until{' '}
                   <input type="date" required value={invExpiry} min={dateInDays(1)} onChange={(e) => setInvExpiry(e.target.value)} />
-                </label>
+                </label>}
                 <button className="btn-primary" type="submit" disabled={invBusy || !invEmail.trim()}>{invBusy ? 'Inviting…' : 'Invite'}</button>
               </div>
               <div style={{ fontSize: 12, color: 'var(--muted-2)', marginTop: 6 }}>
-                The app sends no email: you get a personal sign-in link to pass on. The person can use it as often as they like until it expires.
+                {emailIt
+                  ? `The person gets an email with a sign-in link that works once and expires in ${emailInfo?.link_days ?? 7} days. Nothing is shown here to copy.`
+                  : 'Nothing is emailed: you get a personal sign-in link to pass on. The person can use it as often as they like until it expires.'}
               </div>
             </form>
 
@@ -1059,7 +1111,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
 
             {actionMsg && <div style={{ marginBottom: 8, color: actionMsg.startsWith('Error') ? 'var(--danger)' : 'var(--ok)', fontSize: 13 }}>{actionMsg}</div>}
             {usersError && <div style={{ color: 'var(--danger)', marginBottom: 8 }}>{usersError}</div>}
-            <button onClick={loadUsers} disabled={usersLoading} style={{ marginBottom: 10, fontSize: 12 }}>
+            <button onClick={() => { setActionMsg(''); loadUsers() }} disabled={usersLoading} style={{ marginBottom: 10, fontSize: 12 }}>
               {usersLoading ? 'Loading…' : '↻ Update'}
             </button>
             {users && (() => {
@@ -1116,7 +1168,12 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: openUser === u.id ? 4 : 0 }}>
                             <span style={{ color: u.link?.state === 'active' ? 'var(--ok)' : 'var(--warn)' }}>{describeLink(u.link)}</span>
                             <button style={{ fontSize: 12 }} onClick={() => setOpenUser(openUser === u.id ? null : u.id)} aria-expanded={openUser === u.id}>{openUser === u.id ? 'Close' : 'Manage'}</button>
+                            <button style={{ fontSize: 12 }} onClick={() => emailLink(u)} disabled={!emailInfo?.configured || emailBusy === u.id}
+                              title={emailInfo?.configured ? 'Email this person a new one-time sign-in link (their existing link and logins are not affected)' : 'Email is not set up'}>
+                              {emailBusy === u.id ? 'Sending…' : 'Email link'}
+                            </button>
                           </div>
+                          {u.email_link && <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: openUser === u.id ? 4 : 0 }}>{describeEmailLink(u.email_link)}</div>}
                           {openUser === u.id && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                             <input
                               type="date" value={expiryFor(u)} min={dateInDays(1)}

@@ -62,16 +62,19 @@ class LoginLinkService:
         # stays out of server logs and Referer headers. The admin panel adds the origin.
         return {"token": token, "path": f"/signin#{token}", "expires_at": to_iso(expires_at)}
 
-    def invite(self, email: str, roles: list[str], expires_at=None) -> dict:
-        """Create a user with `roles` and their first link. ValueError: bad input; KeyError: email taken."""
+    def invite(self, email: str, roles: list[str], expires_at=None, issue_link: bool = True) -> dict:
+        """Create a user with `roles` and (unless `issue_link` is False, because a one-time link is
+        going to be emailed instead) their first link. ValueError: bad input; KeyError: email taken."""
         email = normalize_email(email)
         if len(email) > 254 or not _EMAIL_RE.match(email):
             raise ValueError("Enter a valid email address")
-        expiry = parse_expiry(expires_at)  # validate before creating anything
+        expiry = parse_expiry(expires_at) if issue_link else None  # validate before creating anything
         try:
             uid = self.users.create_user(email, roles)
         except sqlite3.IntegrityError:
             raise KeyError("That email address already has an account") from None
+        if not issue_link:
+            return {"user_id": uid, "email": email, "roles": list(roles), "link": None}
         token = self.links.issue(uid, expiry)
         return {"user_id": uid, "email": email, "roles": list(roles), "link": self.link_payload(token, expiry)}
 

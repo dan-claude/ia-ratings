@@ -34,7 +34,10 @@ def signin():
         request.remote_addr,
         request.headers.get("X-Forwarded-For", "-"),
     )
-    uid = current_app.services["links"].redeem(data.get("token"))
+    token = data.get("token")
+    uid = current_app.services["links"].redeem(token)               # an admin-issued link (reusable) ...
+    if uid is None:
+        uid = current_app.services["email_links"].redeem(token)     # ... or an emailed one (used up by this)
     if uid is None:
         # One message for unknown, cancelled and expired links: don't tell a guesser which.
         return jsonify({"error": "This sign-in link is not valid any more. Ask an administrator for a new one."}), 401

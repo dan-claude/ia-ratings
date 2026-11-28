@@ -4,10 +4,11 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
-# Version of the schema below. The migration history restarted at 1 with the
-# "major changes" rewrite (the old v1-v9 were deleted). To change the schema
-# later, bump this and add a step that upgrades a database at the previous version.
-SCHEMA_VERSION = 1
+# Current schema version. The history restarted at 1 with the "major changes" rewrite (the old
+# v1-v9 were deleted): `_SCHEMA` below is version 1 and must never change, because production
+# databases were created from it. Every later change is a step in `_MIGRATIONS`, applied in
+# order to a database at the previous version (a new database gets the baseline and then all steps).
+SCHEMA_VERSION = 2
 
 # Tables the old (pre-rewrite) app created and the new schema does not have.
 # Finding one means the file is from the old app.
@@ -135,6 +136,23 @@ CREATE TABLE rating_scores (
 );
 """
 
+# Version 2: one-time sign-in links sent by email. Only the SHA-256 of the secret is stored; a
+# token is used once (`used_at`) and before `expires_at`. Internal: never dumped, browsed or
+# backed up (see _HIDDEN_TABLES in routes/admin.py).
+_MIGRATION_2 = """
+CREATE TABLE email_login_tokens (
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE INDEX idx_email_login_tokens_user ON email_login_tokens(user_id, created_at);
+"""
+
+_MIGRATIONS = {2: _MIGRATION_2}
+
 
 class Database:
     def __init__(self, path: str):
@@ -172,11 +190,26 @@ class Database:
                     conn.execute("BEGIN")
                     for stmt in _split_statements(_SCHEMA):
                         conn.execute(stmt)
-                    conn.execute("INSERT INTO schema_migrations (version) VALUES (?)", (SCHEMA_VERSION,))
+                    conn.execute("INSERT INTO schema_migrations (version) VALUES (1)")
+                    self._migrate(conn, from_version=1)
                 return
             self._check_not_legacy(conn, tables)
+            current = conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()["v"]
+            if current < SCHEMA_VERSION:
+                with conn:
+                    conn.execute("BEGIN")
+                    self._migrate(conn, from_version=current)
         finally:
             conn.close()
+
+    @staticmethod
+    def _migrate(conn: sqlite3.Connection, from_version: int) -> None:
+        """Apply every migration after `from_version`, recording each (call inside a transaction)."""
+        for version in range(from_version + 1, SCHEMA_VERSION + 1):
+            for stmt in _split_statements(_MIGRATIONS[version]):
+                conn.execute(stmt)
+            conn.execute("INSERT INTO schema_migrations (version) VALUES (?)", (version,))
+            logger.info("db.migrated version=%s", version)
 
     def _check_not_legacy(self, conn: sqlite3.Connection, tables: set[str]) -> None:
         """Refuse to run on a database from the old app (or from a newer one)."""
@@ -188,8 +221,9 @@ class Database:
         else:
             row = conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()
             version = row["v"] if row else None
-            if version != SCHEMA_VERSION:
-                problem = f"its schema version is {version}, this app needs {SCHEMA_VERSION}"
+            if version is None or not 1 <= version <= SCHEMA_VERSION:
+                # Older databases are upgraded; a version above ours was written by newer code.
+                problem = f"its schema version is {version}, this app handles 1 to {SCHEMA_VERSION}"
             elif "is_reviewer" not in {r["name"] for r in conn.execute("PRAGMA table_info(users)")}:
                 problem = "its users table has the old layout"
         if problem:

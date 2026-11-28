@@ -107,7 +107,7 @@ def test_backup_and_restore_round_trip(app):
     assign(app, rid, fid)
     rev.post("/api/films/f1/ratings", json={"scores": all_scores(), "comment": "hi"})
     backup = json.loads(admin.get("/api/admin/db/backup").data)
-    assert backup["format_version"] == 2 and backup["schema_version"] == 1
+    assert backup["format_version"] == 2 and backup["schema_version"] == 2
     assert set(backup["tables"]) == {"schema_migrations", "users", "films", "assignments", "ratings", "rating_scores"}
     assert "password_hash" in backup["tables"]["users"][0]       # (existing behaviour: column exists, always empty now)
 
@@ -117,6 +117,17 @@ def test_backup_and_restore_round_trip(app):
     assert app.repos["films"].get_by_identifier("f1")["creator"] == "Sam"
     assert app.repos["ratings"].get_for_user_film(rid, fid)["comment"] == "hi"
     assert app.repos["assignments"].get(rid, fid)["status"] == "rated"
+
+
+def test_a_schema_version_1_backup_still_restores(app):
+    """Backups taken before the email-token table existed (schema 1) must keep working."""
+    admin, _ = make_user(app, "a@example.com", ["admin"])
+    seed_film(app, "f1", creator="Sam")
+    backup = json.loads(admin.get("/api/admin/db/backup").data)
+    backup["schema_version"] = 1
+    r = admin.post("/api/admin/db/restore", json=backup)
+    assert r.status_code == 200 and r.get_json()["restored"]["films"] == 1
+    assert "email_login_tokens" not in backup["tables"]          # internal: never in a backup
 
 
 def test_restore_rejects_old_or_foreign_backups(app):

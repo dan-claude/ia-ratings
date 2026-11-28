@@ -36,6 +36,13 @@ class Settings:
     # tool to print magic links. The admin panel builds links from the address in the browser.
     public_url: str = _env("PUBLIC_URL", "")
 
+    # Emailing one-time sign-in links through Resend (https://resend.com). The API key is a
+    # secret: keep it in the environment, never in the database. EMAIL_FROM is an address on a
+    # domain verified in Resend, e.g. "IA Film Rater <login@example.org>". PUBLIC_URL (above) must
+    # also be set, because links in emails are built from it.
+    resend_api_key: str = _env("RESEND_API_KEY", "")
+    email_from: str = _env("EMAIL_FROM", "")
+
     # How many reverse proxies sit in front of the app (Railway: 1). Only then is the
     # X-Forwarded-For header trusted, so the login rate limit sees each client's own
     # address instead of the proxy's. Leave 0 when clients connect directly: otherwise

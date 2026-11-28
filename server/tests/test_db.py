@@ -10,6 +10,7 @@ from server.tests.helpers import seed_film, make_user
 EXPECTED_TABLES = {
     "schema_migrations", "users", "login_links", "user_sessions",
     "films", "assignments", "ratings", "rating_scores",
+    "email_login_tokens",
 }
 
 
@@ -20,8 +21,8 @@ def tables(db):
 def test_fresh_database_has_exactly_the_baseline_tables(tmp_path):
     db = Database(str(tmp_path / "n.db"))
     assert tables(db) == EXPECTED_TABLES
-    assert db.fetchone("SELECT MAX(version) AS v, COUNT(*) AS n FROM schema_migrations")["v"] == SCHEMA_VERSION == 1
-    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 1
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == SCHEMA_VERSION == 2
+    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2]
 
 
 def test_no_seed_data(tmp_path):
@@ -35,7 +36,7 @@ def test_reopening_is_a_no_op(tmp_path):
     Database(path)
     db = Database(path)
     assert tables(db) == EXPECTED_TABLES
-    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 1
+    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 2
 
 
 def test_users_have_the_three_independent_role_flags(tmp_path):
@@ -104,10 +105,28 @@ def test_a_newer_schema_version_is_refused(tmp_path):
     path = str(tmp_path / "n.db")
     db = Database(path)
     conn = db.connect()
-    conn.execute("INSERT INTO schema_migrations (version) VALUES (2)")
+    conn.execute("INSERT INTO schema_migrations (version) VALUES (3)")      # written by newer code
     conn.commit(); conn.close()
     with pytest.raises(LegacyDatabaseError):
         Database(path)
+
+
+def test_a_version_1_database_is_upgraded_in_place_keeping_its_data(tmp_path):
+    """Production databases were created at version 1; the new table is added without touching data."""
+    from server.db import _SCHEMA, _split_statements
+    path = str(tmp_path / "v1.db")
+    conn = sqlite3.connect(path)
+    for stmt in _split_statements(_SCHEMA):
+        conn.execute(stmt)
+    conn.execute("INSERT INTO schema_migrations (version) VALUES (1)")
+    conn.execute("INSERT INTO users (email, is_admin) VALUES ('keep@example.com', 1)")
+    conn.commit(); conn.close()
+    db = Database(path)
+    assert tables(db) == EXPECTED_TABLES
+    assert db.fetchone("SELECT email FROM users")["email"] == "keep@example.com"
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 2
+    Database(path)                                         # and a second start changes nothing
+    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 2
 
 
 def test_the_app_refuses_to_start_on_an_old_database(monkeypatch, tmp_path):

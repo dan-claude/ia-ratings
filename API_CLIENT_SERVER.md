@@ -69,7 +69,10 @@ Rate-limited per client address to **10 per minute and 50 per hour** (over the l
 200 `{ "ok": true }` — a fresh session (8 hours) is started, replacing any existing one.
 
 401 `{ "error": "This sign-in link is not valid any more. Ask an administrator for a new one." }`
-— the same answer for a missing, unknown, cancelled or expired token (expiry is checked on every use).
+— the same answer for a missing, unknown, cancelled or expired token (expiry is checked on every use), and
+for an **emailed one-time link that has already been used** (or was replaced by a newer one). The token may be
+an admin-issued reusable link or an emailed one-time link: the server tries the first kind, then the second;
+a one-time link is used up by the request that succeeds.
 
 ### POST /api/auth/logout — public
 Clears the session (and its server-side record).
@@ -485,10 +488,13 @@ Every user, oldest first, with the state of their sign-in link:
    "link": { "state": "active", "expires_at": "2026-12-25T23:59:59Z" } }]
 ```
 `link` is `null` when the person has no link; `state` is `active` or `expired`. The link's
-secret is never included.
+secret is never included. Each row also has `email_link`: `null`, or `{ "state": "pending" | "used" |
+"expired", "sent_at": "2026-12-01T10:00:00Z" }` for the most recent one-time link emailed to them.
 
 #### POST /api/admin/users — admin
-Invites a person: creates the account and its first link. The app sends no email.
+Invites a person: creates the account and gives them a way in. By default that is a first
+(reusable) link which is returned once for the admin to pass on. With `"send_email": true`
+no such link is made: a **one-time** link is emailed to the person instead (see below).
 ```json
 { "email": "rev@example.com", "roles": ["reviewer"], "expires_at": "2026-12-25" }
 ```
@@ -502,7 +508,39 @@ date-time; it must be in the future; the default is 30 days from now.
   "link": { "token": "<secret>", "path": "/signin#<secret>", "expires_at": "2026-12-25T23:59:59Z" } }
 ```
 The client builds the address as its own origin plus `path`.
-Errors: 400 (invalid email, unknown role, bad `expires_at`), 409 (the email already has an account).
+Errors: 400 (invalid email, unknown role, bad `expires_at`, `send_email` not a boolean), 409 (the email
+already has an account, or `send_email` is true and email is not set up: `code` `email_not_configured`).
+
+**With `"send_email": true`** (`expires_at` is ignored) the account is created, `link` is `null`, and the
+response has the outcome of the email:
+```json
+{ "ok": true, "user": { "id": 3, "email": "new@example.com", "roles": ["reviewer"] }, "link": null,
+  "email": { "sent": true, "to": "new@example.com", "expires_at": "2026-12-08T10:00:00Z" } }
+```
+If Resend refuses the message or can't be reached the account still exists and the status is still 201, with
+`"email": { "sent": false, "error": "Resend refused the message (403): ..." }`; use `email-link` below to try again.
+The emailed link is `<PUBLIC_URL>/signin#<secret>`; it works **once** and for 7 days. Opening it only shows the
+Sign in page; pressing the button (`POST /api/auth/signin`) uses it up. The address in it is always the
+configured `PUBLIC_URL`, never taken from the request.
+
+#### POST /api/admin/users/<id>/email-link — admin
+Emails the person a fresh one-time link (no body). Their existing reusable link and logins are left alone;
+any earlier *unused* emailed link stops working. 200 `{ "ok": true, "user_id": 3, "sent": true, "to": "...",
+"expires_at": "..." }`. Errors: 404 (unknown user), 409 (email not set up), 429 (more than one email a minute
+or five an hour to this person), 502 (Resend refused or couldn't be reached; `error` says why and no link
+exists afterwards).
+
+#### GET /api/admin/email — admin
+```json
+{ "configured": true, "from": "IA Film Rater <login@example.org>", "public_url": "https://ratings.example.org",
+  "missing": [], "link_days": 7 }
+```
+`configured` is false (and `missing` says what to set: `RESEND_API_KEY` and `EMAIL_FROM`, `PUBLIC_URL`) when sending
+isn't set up. The API key is never returned.
+
+#### POST /api/admin/email/test — admin
+Sends a short test message (no link) to the calling admin's own address. 200 `{ "ok": true, "to": "..." }`;
+409 `code` `email_not_configured`; 502 with Resend's reason.
 
 #### POST /api/admin/users/<id>/login-link — admin
 Issues a new link (optional body `{ "expires_at": ... }`, same rules). The previous link stops

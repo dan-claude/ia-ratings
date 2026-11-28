@@ -32,7 +32,7 @@ Production runs on Railway (new deployment being set up; URL to follow).
   (manages everything, doesn't rate), *reviewer* and *judge* (both rate their own
   films). A user with no role sees no films.
 - **Sign-in is by personal magic link only.** An admin invites a person by email address
-  (People page → Invite) and passes them the link; the app sends no email. The link opens a
+  (People page → Invite) and either passes them the link or, with **Email them a one-time link** ticked, has the app email them a link that works once (see below). The link opens a
   page with a **Sign in** button (so chat and email apps that preview links can't use it),
   works repeatedly until the expiry date the admin chose, and is replaced or cancelled by
   the admin (which also logs that person out). There are no passwords, archive.org logins
@@ -125,7 +125,8 @@ address, to open the dev page.)
 | `SESSION_SECRET` | *(none)* | Session signing key. **Required**: the server refuses to start without it (gunicorn/Railway). Only `python -m server.app` for local development may omit it. |
 | `TRUSTED_PROXY_HOPS` | `0` | Reverse proxies in front of the app (Railway: `2`, set by the Dockerfile) so the sign-in rate limit is per real client |
 | `LEGACY_DB` | *(unset)* | One-time: `move-aside` renames an old-style database to `<DB_PATH>.legacy-<time>` (nothing is deleted) and starts a fresh one; see `CLAUDE.md` "Resetting production" |
-| `PUBLIC_URL` | *(unset)* | Site address, used only by `tools/print_db.py --invite` to print full links |
+| `PUBLIC_URL` | *(unset)* | Site address (`https://…`), used by `tools/print_db.py --invite` to print full links and **required to email links** |
+| `RESEND_API_KEY` / `EMAIL_FROM` | *(unset)* | Turn on emailed one-time sign-in links ([Resend](https://resend.com)): the API key (a secret) and a sender address on a domain verified in Resend, e.g. `IA Film Rater <login@example.org>`. In Resend, turn **click tracking off** for the domain. Without them the People page says email is not set up and invites give the admin a link as before. Locally (`python -m server.app`) with no key, the email is printed in the server log |
 | `LOG_LEVEL` | `INFO` | Server log level |
 | `FLASK_RUN_HOST` / `FLASK_RUN_PORT` | `127.0.0.1` / `5000` | Defaults for `--host` / `--port` (local only by default) |
 | `FLASK_DEBUG` | `0` | `1` enables the Werkzeug debugger (dev only) |

@@ -10,6 +10,9 @@ from ..repositories.user_repo import ROLE_COLUMNS
 from ..services.distribution_service import DistributionError
 from ..services.ranking_service import PoolError
 from ..services import import_service
+from ..services.email_link_service import EmailNotConfigured, EmailThrottled
+from ..services.login_link_service import to_iso
+from ..services.mailer import MailError
 
 admin_bp = Blueprint("admin", __name__)
 
@@ -42,7 +45,7 @@ def _db_conn():
     return conn
 
 # Internal tables that must never be dumped, browsed or backed up (live logins and magic links).
-_HIDDEN_TABLES = {"user_sessions", "login_links"}
+_HIDDEN_TABLES = {"user_sessions", "login_links", "email_login_tokens"}
 
 
 def _list_tables(conn):
@@ -156,16 +159,22 @@ def list_users():
     ok, err = _require_admin_user()
     if err:
         return err
-    return jsonify(current_app.services["links"].list_users())
+    users = current_app.services["links"].list_users()
+    emailed = current_app.repos["email_tokens"].latest_states()
+    for u in users:
+        e = emailed.get(u["id"])
+        u["email_link"] = None if not e else {"state": e["state"], "sent_at": to_iso(e["sent_at"])}
+    return jsonify(users)
 
 
 @admin_bp.post("/api/admin/users")
 def invite_user():
-    """Invite a person: create their account (with roles) and their first sign-in link.
+    """Invite a person: create their account (with roles) and give them a way in.
 
-    The link is returned once and cannot be shown again (only its hash is stored); the admin
-    passes it on, the app sends no email.
-    """
+    Default: their first sign-in link is returned once (only its hash is stored) and the admin passes
+    it on. With `"send_email": true` no such link is made; a one-time link is emailed to the person
+    instead. The account exists either way: if the email can't be sent the response says so
+    (`email.sent` false, with the reason) and "Send link" can be tried again."""
     ok, err = _require_admin_user()
     if err:
         return err
@@ -179,14 +188,86 @@ def invite_user():
     email = data.get("email")
     if not isinstance(email, str):
         return jsonify({"error": "email is required"}), 400
+    send_email = data.get("send_email", False)
+    if not isinstance(send_email, bool):
+        return jsonify({"error": "send_email must be true or false"}), 400
+    emails = current_app.services["email_links"]
+    if send_email:
+        try:
+            emails.ensure_ready(_dev_url())    # refuse before creating anyone if sending can't work
+        except EmailNotConfigured as exc:
+            return jsonify({"error": str(exc), "code": "email_not_configured"}), 409
     try:
-        res = current_app.services["links"].invite(email, list(dict.fromkeys(roles)), data.get("expires_at"))
+        res = current_app.services["links"].invite(
+            email, list(dict.fromkeys(roles)), data.get("expires_at"), issue_link=not send_email)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except KeyError as exc:
         return jsonify({"error": exc.args[0]}), 409
-    current_app.logger.info("admin.invite user_id=%s invited=%s", session.get("user_id"), res["user_id"])
-    return jsonify({"ok": True, "user": {"id": res["user_id"], "email": res["email"], "roles": res["roles"]}, "link": res["link"]}), 201
+    current_app.logger.info("admin.invite user_id=%s invited=%s emailed=%s", session.get("user_id"), res["user_id"], send_email)
+    body = {"ok": True, "user": {"id": res["user_id"], "email": res["email"], "roles": res["roles"]}, "link": res["link"]}
+    if send_email:
+        body["email"] = {k: v for k, v in _send_link(res["user_id"], "invite").items() if k != "status"}
+    return jsonify(body), 201
+
+
+def _dev_url():
+    """The browser's own address: used to build emailed links only in the local dev entrypoint, and
+    only when PUBLIC_URL is unset. Never in production (a forged Host header must not steer a link)."""
+    return request.host_url if current_app.config.get("DEV_MODE") else None
+
+
+def _send_link(user_id: int, kind: str) -> dict:
+    """Email a one-time link and describe the outcome: {"sent": true, ...} or {"sent": false, "error"}
+    (plus "status", the HTTP status a route should use for it)."""
+    try:
+        res = current_app.services["email_links"].send_link(user_id, kind, _dev_url())
+    except (EmailNotConfigured, EmailThrottled, MailError) as exc:
+        current_app.logger.info("admin.email_link.not_sent user_id=%s target=%s", session.get("user_id"), user_id)
+        status = 409 if isinstance(exc, EmailNotConfigured) else 429 if isinstance(exc, EmailThrottled) else 502
+        return {"sent": False, "error": str(exc), "status": status}
+    current_app.logger.info("admin.email_link.sent user_id=%s target=%s", session.get("user_id"), user_id)
+    return {"sent": True, **res}
+
+
+@admin_bp.post("/api/admin/users/<int:user_id>/email-link")
+def email_link(user_id: int):
+    """Email the person a fresh one-time link (valid 7 days, works once). Doesn't touch their
+    existing link or logins. 404 no such user, 409 email not set up, 429 too soon, 502 not sent."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    if not current_app.repos["users"].get_by_id(user_id):
+        return jsonify({"error": "User not found"}), 404
+    res = _send_link(user_id, "link")
+    if res["sent"]:
+        return jsonify({"ok": True, "user_id": user_id, **res})
+    return jsonify({"error": res["error"]}), res["status"]
+
+
+@admin_bp.get("/api/admin/email")
+def email_status():
+    """Whether emailing works here (no secrets): configured, the sender address, what is missing."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    return jsonify(current_app.services["email_links"].status(_dev_url()))
+
+
+@admin_bp.post("/api/admin/email/test")
+def email_test():
+    """Send a test message (no link) to the admin's own address, to check the Resend setup."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    me = current_app.repos["users"].get_by_id(current_user_id())
+    try:
+        res = current_app.services["email_links"].send_test(me["email"])
+    except EmailNotConfigured as exc:
+        return jsonify({"error": str(exc), "code": "email_not_configured"}), 409
+    except MailError as exc:
+        return jsonify({"error": str(exc)}), 502
+    return jsonify({"ok": True, **res})
 
 
 @admin_bp.post("/api/admin/users/<int:user_id>/login-link")
@@ -270,8 +351,8 @@ def set_roles(user_id: int):
 # ---------------------------------------------------------------------------
 
 # Tables in dependency order for restore (parents before children).
+# (schema_migrations is not restored: the schema version belongs to the running code.)
 _RESTORE_ORDER = [
-    "schema_migrations",
     "users",
     "films",
     "assignments",
@@ -283,7 +364,8 @@ _RESTORE_ORDER = [
 # restoring these would leave rows attached to the wrong people or films.
 _DEPENDENT_TABLES = ("assignments", "ratings", "rating_scores")
 
-# 2 = the layout after the "major changes" rewrite; backups of the old app (1) can't be restored.
+# BACKUP_FORMAT_VERSION (2) is the layout after the "major changes" rewrite; backups of the old app (1)
+# can't be restored. Backups from any schema version this code can upgrade from (1..SCHEMA_VERSION) can.
 BACKUP_FORMAT_VERSION = 2
 
 
@@ -350,7 +432,7 @@ def db_restore():
     if backup.get("format_version") != BACKUP_FORMAT_VERSION:
         return jsonify({"error": f"Unsupported format_version: {backup.get('format_version')}"}), 400
 
-    if backup.get("schema_version") != SCHEMA_VERSION:
+    if not isinstance(backup.get("schema_version"), int) or not 1 <= backup["schema_version"] <= SCHEMA_VERSION:
         return jsonify({"error": f"Unsupported schema_version: {backup.get('schema_version')}"}), 400
 
     tables_data = backup.get("tables")
@@ -377,6 +459,7 @@ def db_restore():
             with conn:  # single atomic transaction — rolls back on any exception
                 conn.execute("DELETE FROM user_sessions")
                 conn.execute("DELETE FROM login_links")  # they point at user ids, which the restore replaces
+                conn.execute("DELETE FROM email_login_tokens")
                 # A backup that replaces users or films but lacks a dependent table would leave
                 # that table's rows attached to the wrong people or films.
                 if tables_data.get("films") is not None or tables_data.get("users") is not None:
