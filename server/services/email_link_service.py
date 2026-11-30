@@ -1,5 +1,6 @@
 """Emailing one-time sign-in links (and a test message) to people the admin has invited."""
 import logging
+import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from html import escape
@@ -55,6 +56,9 @@ class EmailLinkService:
         # same time (an unknown address and a real one look alike).
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="email-link")
         self._pending: set[Future] = set()
+        # The throttle check and recording the new token must be one step: otherwise two requests
+        # for the same person at the same moment both pass the check and both send.
+        self._issue_lock = threading.Lock()
 
     def _base(self, fallback_url: Optional[str]) -> Optional[str]:
         return self.public_url or (clean_public_url(fallback_url) if fallback_url else None)
@@ -88,12 +92,13 @@ class EmailLinkService:
         user = self.users.get_by_id(user_id)
         if not user:
             raise LookupError("User not found")
-        if self.tokens.recent_count(user_id, MIN_SECONDS_BETWEEN) >= 1:
-            raise EmailThrottled("A link was emailed to this person less than a minute ago. Wait a moment and try again.")
-        if self.tokens.recent_count(user_id, 3600) >= MAX_PER_HOUR:
-            raise EmailThrottled("Too many links were emailed to this person in the last hour. Try again later.")
         expires = (datetime.now(timezone.utc) + timedelta(days=LINK_DAYS)).strftime(_DB_FORMAT)
-        token = self.tokens.issue(user_id, expires)
+        with self._issue_lock:                       # (only the database work is under the lock, not the send)
+            if self.tokens.recent_count(user_id, MIN_SECONDS_BETWEEN) >= 1:
+                raise EmailThrottled("A link was emailed to this person less than a minute ago. Wait a moment and try again.")
+            if self.tokens.recent_count(user_id, 3600) >= MAX_PER_HOUR:
+                raise EmailThrottled("Too many links were emailed to this person in the last hour. Try again later.")
+            token = self.tokens.issue(user_id, expires)
         link = f"{base}/signin#{token}"
         roles = UserRepository.roles_of(user)
         subject, text, html = self._compose(kind, link, expires, roles)

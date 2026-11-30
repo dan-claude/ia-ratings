@@ -139,3 +139,26 @@ def test_the_secret_and_address_are_not_logged(mail, caplog):
     text = caplog.text
     assert "signin.link_requested" in text and "new@example.org" not in text
     assert not re.search(r"/signin#", text)
+
+
+def test_simultaneous_requests_for_one_person_send_only_one_email(mail):
+    """The throttle check and the new token are one step, so a burst can't all pass the check."""
+    import threading
+    app, fake, _ = mail
+    _, uid = make_user(app, "new@example.org", ["reviewer"])
+    svc = app.services["email_links"]
+    start, outcomes = threading.Barrier(8), []
+
+    def go():
+        start.wait()
+        try:
+            svc.send_link(uid, "self")
+            outcomes.append("sent")
+        except Exception as exc:  # noqa: BLE001
+            outcomes.append(type(exc).__name__)
+
+    threads = [threading.Thread(target=go) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join(10) for t in threads]
+    assert outcomes.count("sent") == 1 and outcomes.count("EmailThrottled") == 7
+    assert len(fake.calls) == 1
