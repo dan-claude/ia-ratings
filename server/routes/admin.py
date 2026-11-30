@@ -13,6 +13,7 @@ from ..services import import_service
 from ..services.email_link_service import EmailNotConfigured, EmailThrottled
 from ..services.login_link_service import to_iso
 from ..services.mailer import MailError
+from .auth import dev_url
 
 admin_bp = Blueprint("admin", __name__)
 
@@ -194,7 +195,7 @@ def invite_user():
     emails = current_app.services["email_links"]
     if send_email:
         try:
-            emails.ensure_ready(_dev_url())    # refuse before creating anyone if sending can't work
+            emails.ensure_ready(dev_url())    # refuse before creating anyone if sending can't work
         except EmailNotConfigured as exc:
             return jsonify({"error": str(exc), "code": "email_not_configured"}), 409
     try:
@@ -211,17 +212,11 @@ def invite_user():
     return jsonify(body), 201
 
 
-def _dev_url():
-    """The browser's own address: used to build emailed links only in the local dev entrypoint, and
-    only when PUBLIC_URL is unset. Never in production (a forged Host header must not steer a link)."""
-    return request.host_url if current_app.config.get("DEV_MODE") else None
-
-
 def _send_link(user_id: int, kind: str) -> dict:
     """Email a one-time link and describe the outcome: {"sent": true, ...} or {"sent": false, "error"}
     (plus "status", the HTTP status a route should use for it)."""
     try:
-        res = current_app.services["email_links"].send_link(user_id, kind, _dev_url())
+        res = current_app.services["email_links"].send_link(user_id, kind, dev_url())
     except (EmailNotConfigured, EmailThrottled, MailError) as exc:
         current_app.logger.info("admin.email_link.not_sent user_id=%s target=%s", session.get("user_id"), user_id)
         status = 409 if isinstance(exc, EmailNotConfigured) else 429 if isinstance(exc, EmailThrottled) else 502
@@ -251,7 +246,7 @@ def email_status():
     ok, err = _require_admin_user()
     if err:
         return err
-    return jsonify(current_app.services["email_links"].status(_dev_url()))
+    return jsonify(current_app.services["email_links"].status(dev_url()))
 
 
 @admin_bp.post("/api/admin/email/test")

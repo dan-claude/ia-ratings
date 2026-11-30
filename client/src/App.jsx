@@ -1444,6 +1444,54 @@ function ResultsScreen({ results, categories, onBack, me }) {
 // remembered in this browser; the first visit follows the device setting (see index.html).
 // ---------------------------------------------------------------------------
 
+// Signed-out page: ask for a new sign-in link by email. Shown only if the server can send mail.
+// The server answers the same for every address (it never says whether one is registered).
+function RequestLinkForm() {
+  const [enabled, setEnabled] = useState(false)
+  const [email, setEmail] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [bad, setBad] = useState(false)
+  useEffect(() => {
+    fetch('/api/auth/options', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setEnabled(!!d?.email_link))
+      .catch(() => setEnabled(false))
+  }, [])
+  if (!enabled) return null
+  async function submit(e) {
+    e.preventDefault()
+    setBusy(true); setMsg(''); setBad(false)
+    try {
+      const res = await fetch('/api/auth/request-link', {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      })
+      if (res.status === 429) { setBad(true); setMsg('Too many requests. Wait a few minutes and try again.') }
+      else {
+        const d = await res.json().catch(() => null)
+        setBad(!res.ok)
+        setMsg(d?.message || d?.error || 'Something went wrong. Try again.')
+      }
+    } catch {
+      setBad(true); setMsg('Could not reach the server. Try again.')
+    }
+    setBusy(false)
+  }
+  return (
+    <form onSubmit={submit} style={{ marginTop: 20 }}>
+      <p style={{ margin: '0 0 8px' }}>Lost your link, or has it expired? Enter your email address and we'll send you a new one.</p>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+        <input type="email" required placeholder="email address" value={email} autoComplete="email"
+          onChange={(e) => setEmail(e.target.value)} style={{ width: 260 }} aria-label="Your email address" />
+        <button type="submit" className="btn-primary" disabled={busy || !email.trim()}>{busy ? 'Sending…' : 'Email me a link'}</button>
+      </div>
+      {msg ? <div role={bad ? 'alert' : 'status'} style={{ marginTop: 10, color: bad ? 'var(--danger)' : 'inherit' }}>{msg}</div> : null}
+    </form>
+  )
+}
+
 function currentTheme() {
   return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
 }
@@ -1838,10 +1886,12 @@ export default function App() {
             <p style={{ marginTop: 0 }}>You've been invited to rate films. Press the button to sign in on this device.</p>
             {signinError ? <div role="alert" style={{ margin: '12px 0', color: 'var(--danger)' }}>{signinError}</div> : null}
             <button className="btn-primary" onClick={signIn} disabled={signinBusy}>{signinBusy ? 'Signing in…' : 'Sign in'}</button>
+            {signinError ? <RequestLinkForm /> : null}
           </>
         ) : (
           <p style={{ marginTop: 0 }}>This sign-in link is incomplete. Open the whole link from your invitation again, or ask an administrator for a new one.</p>
         )}
+        {!signinToken ? <RequestLinkForm /> : null}
       </div>
     )
   }
@@ -1855,6 +1905,7 @@ export default function App() {
             Sign-in is by invitation. Open the personal sign-in link an administrator sent you.
           </p>
         ) : null}
+        {meLoaded ? <RequestLinkForm /> : null}
       </div>
     )
   }

@@ -1,4 +1,6 @@
 """Emailing one-time sign-in links (and a test message) to people the admin has invited."""
+import logging
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from html import escape
 from typing import Optional
@@ -14,6 +16,7 @@ MIN_SECONDS_BETWEEN = 60      # per person: at most one email a minute ...
 MAX_PER_HOUR = 5              # ... and five an hour
 _DB_FORMAT = "%Y-%m-%d %H:%M:%S"
 SUBJECT = "Your sign-in link for IA Film Rater"
+logger = logging.getLogger(__name__)
 
 
 class EmailNotConfigured(RuntimeError):
@@ -48,6 +51,10 @@ class EmailLinkService:
         self.mailer = mailer
         self.public_url = clean_public_url(public_url)
         self.sender = sender
+        # Self-service requests are handled off the request thread so that every answer takes the
+        # same time (an unknown address and a real one look alike).
+        self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="email-link")
+        self._pending: set[Future] = set()
 
     def _base(self, fallback_url: Optional[str]) -> Optional[str]:
         return self.public_url or (clean_public_url(fallback_url) if fallback_url else None)
@@ -97,6 +104,31 @@ class EmailLinkService:
             raise
         return {"to": user["email"], "expires_at": to_iso(expires)}
 
+    def request_link(self, email: str, fallback_url: Optional[str] = None) -> None:
+        """Self-service: queue a link for whoever owns this address, if anyone does. Never reports
+        whether the address is known, throttled or failed (the caller answers the same either way)."""
+        fut = self._pool.submit(self._request_link, email, fallback_url)
+        self._pending.add(fut)
+        fut.add_done_callback(self._pending.discard)
+
+    def _request_link(self, email: str, fallback_url: Optional[str]) -> None:
+        try:
+            user = self.users.get_by_email(email)
+            if user:
+                self.send_link(user["id"], "self", fallback_url)
+                logger.info("signin.link_requested sent user_id=%s", user["id"])
+            else:
+                logger.info("signin.link_requested unknown_address")
+        except (EmailNotConfigured, EmailThrottled, MailError) as exc:
+            logger.info("signin.link_requested not_sent reason=%s", type(exc).__name__)
+        except Exception:
+            logger.exception("signin.link_requested failed")
+
+    def wait(self, timeout: float = 10) -> None:
+        """Block until queued self-service requests are done (used by tests)."""
+        for fut in list(self._pending):
+            fut.result(timeout)
+
     def send_test(self, to: str) -> dict:
         """A harmless message (no link) to check that sending works."""
         if self.mailer is None:
@@ -118,6 +150,8 @@ class EmailLinkService:
         if kind == "invite":
             intro = "An administrator has invited you to rate films on IA Film Rater"
             intro += f" (as {' and '.join(roles)})." if roles else "."
+        elif kind == "self":
+            intro = "You asked for a sign-in link for IA Film Rater."
         else:
             intro = "An administrator has sent you a new sign-in link for IA Film Rater."
         text = (

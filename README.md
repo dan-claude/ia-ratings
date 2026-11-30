@@ -36,7 +36,9 @@ Production runs on Railway (new deployment being set up; URL to follow).
   page with a **Sign in** button (so chat and email apps that preview links can't use it),
   works repeatedly until the expiry date the admin chose, and is replaced or cancelled by
   the admin (which also logs that person out). There are no passwords, archive.org logins
-  or GitHub login.
+  or GitHub login. When email is set up, the signed-out page also has an **Email me a link**
+  box: an invited person types their address and gets a new one-time link (the page answers the
+  same for any address, so it doesn't reveal who is registered).
 - **Admin pages** (admins only, a separate page from rating, reached with the top-bar **Admin** button; a sidebar grouped in the order things happen):
   - *Overview* — the contest as six stages (films imported, people invited, films handed out, reviews, judges' pool, judges rate) with done / now / locked badges and progress bars, a "next step" box, and a "needs attention" list (expired sign-in links, people with no role)
   - *Films* — film count and title-lookup progress, and the spreadsheet **import** (see below)

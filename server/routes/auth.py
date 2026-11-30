@@ -15,10 +15,45 @@ auth_bp = Blueprint("auth", __name__)
 limiter = Limiter(key_func=get_remote_address)
 
 
+REQUEST_LINK_MESSAGE = (
+    "If that address belongs to an invited person, a sign-in link is on its way. It can take a minute "
+    "to arrive: check your spam folder, and wait a few minutes before asking again."
+)
+
+
+def dev_url():
+    """The browser's own address, used for emailed links only in the local dev entrypoint with no
+    PUBLIC_URL; never in production (a forged Host header must not steer a link)."""
+    return request.host_url if current_app.config.get("DEV_MODE") else None
+
+
 @auth_bp.post("/api/auth/logout")
 def logout():
     end_session()  # also deletes the server-side session, so a copied cookie stops working
     return jsonify({"ok": True})
+
+
+@auth_bp.get("/api/auth/options")
+def options():
+    """What the signed-out page may offer: the email form only if emailing a link can work."""
+    return jsonify({"email_link": current_app.services["email_links"].status(dev_url())["configured"]})
+
+
+@auth_bp.post("/api/auth/request-link")
+@limiter.limit("5 per minute; 20 per hour")
+def request_link():
+    """Self-service: email a one-time link to this address if it belongs to an invited person.
+    The answer is identical for known, unknown and throttled addresses (and doesn't wait for the
+    send), so it can't be used to find out who is registered. No self-signup: only existing users."""
+    data = request.get_json(silent=True)
+    email = data.get("email") if isinstance(data, dict) else None
+    if not isinstance(email, str) or not email.strip() or len(email) > 254:
+        return jsonify({"error": "Enter your email address."}), 400
+    emails = current_app.services["email_links"]
+    if not emails.status(dev_url())["configured"]:
+        return jsonify({"error": "Emailing sign-in links is not set up. Ask an administrator for a link."}), 409
+    emails.request_link(email, dev_url())
+    return jsonify({"ok": True, "message": REQUEST_LINK_MESSAGE}), 202
 
 
 @auth_bp.post("/api/auth/signin")

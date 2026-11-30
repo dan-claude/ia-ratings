@@ -74,6 +74,27 @@ for an **emailed one-time link that has already been used** (or was replaced by 
 an admin-issued reusable link or an emailed one-time link: the server tries the first kind, then the second;
 a one-time link is used up by the request that succeeds.
 
+### GET /api/auth/options — public
+What the signed-out page may offer. `{ "email_link": true }` when emailing a sign-in link can work
+(mail and a site address are configured), otherwise `false`; the client shows the "email me a link"
+form only when it is `true`.
+
+### POST /api/auth/request-link — public
+Self-service: a person who lost their link (or whose link expired) asks for a new one-time link by
+email. Rate-limited per client address to **5 per minute and 20 per hour** (429, Flask-Limiter's
+default response, not the JSON error shape).
+```json
+{ "email": "person@example.org" }
+```
+202 `{ "ok": true, "message": "If that address belongs to an invited person, a sign-in link is on its way. ..." }`
+— **the same answer for every address**: a registered one, an unknown one, one throttled by the per-person
+limit (1 a minute, 5 an hour), and one where sending then fails. The request never waits for the send (it
+runs in a background thread), so the response time doesn't tell either. Only people who already exist get
+mail; this never creates an account. The link is the same kind as an admin-sent one (works once, 7 days).
+
+400 `{ "error": "Enter your email address." }` — missing, empty, not a string, or over 254 characters.
+409 `{ "error": "Emailing sign-in links is not set up. ..." }` — mail or `PUBLIC_URL` not configured.
+
 ### POST /api/auth/logout — public
 Clears the session (and its server-side record).
 ```json
@@ -634,7 +655,7 @@ error nothing is changed.
 ## Client usage (informative)
 
 The client (`client/src/App.jsx`) calls:
-- `/api/me`, `/api/auth/signin`, `/api/auth/logout`
+- `/api/me`, `/api/auth/signin`, `/api/auth/options`, `/api/auth/request-link`, `/api/auth/logout`
 - `/api/me/films`, `/api/films/<identifier>` (the list's links), `/api/me/results` and `/api/me/results.csv` (judges), `/api/categories`, `/api/films/next`, `/api/films/<identifier>/ratings`
 - Admin panel: `/api/admin/jobs/status`, `/api/admin/import/preview`, `/api/admin/import`,
   `/api/admin/db/empty`, `/api/admin/progress`, `/api/admin/distribute`, `/api/admin/distribute/reset`,
