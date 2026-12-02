@@ -3,12 +3,13 @@
 A React + Flask + SQLite web app for judging the public-domain films submitted to the
 Public Domain Day film contest (the films are played from archive.org).
 
-> **Work in progress on the `major-changes` branch.** The app is being rebuilt in
-> steps. Steps 1 (a clean baseline), 2 (invite and sign in by magic link), 3 (spreadsheet import
-> of the new columns), 4 (distribution and progress views), 5 (the new rating screen) and 6 (rankings and the judges' pool) 7 (judge export and final screen) and 8 (dark mode) are done. Step 1 was: a new database schema, the three roles
-> (admin / reviewer / judge), hard-coded rating categories, per-person film
-> assignments, and the old archive.org sync, collections, criteria editor, notes and
-> old logins removed. All planned steps are implemented; nothing is merged or deployed yet. Production still runs the old app from `main`.
+> **Status.** The app was rebuilt in two rounds. Round 1: a clean database schema, the three roles
+> (admin / reviewer / judge), hard-coded rating categories, per-person film assignments, sign-in by invite
+> (magic link), the spreadsheet import, distribution and progress views, the new rating screen, rankings
+> and the judges' pool, judge results and dark mode. Round 2: separate ratings per round, editable scores,
+> *My ranked films* for everyone, automatic emails, the Results page and emailed backups. Everything is
+> implemented, but **production still runs the old app**: a reset procedure (see `CLAUDE.md`) must be
+> agreed before this is deployed.
 
 Reviewers and judges are shown the films assigned to them one at a time (embedded
 archive.org player plus the film's details), score it in three categories (Aesthetic,

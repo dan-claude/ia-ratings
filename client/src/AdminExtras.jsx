@@ -16,12 +16,15 @@ export function OverviewTab({ apiJson }) {
 
   async function load() {
     setError('')
-    const [prog, users, pool, job] = await Promise.all([
+    const [prog, users, pool, job, notes, backup] = await Promise.all([
       apiJson('/api/admin/progress'), apiJson('/api/admin/users'),
       apiJson('/api/admin/judges-pool'), apiJson('/api/admin/jobs/status'),
+      apiJson('/api/admin/notifications'), apiJson('/api/admin/backup-email'),
     ])
-    if (prog.ok && users.ok && pool.ok && job.ok) setD({ prog: prog.data, users: users.data, pool: pool.data, job: job.data })
-    else setError('Could not load the overview.')
+    if (prog.ok && users.ok && pool.ok && job.ok) {
+      // (the email boxes are extras: the overview still shows if they can't be loaded)
+      setD({ prog: prog.data, users: users.data, pool: pool.data, job: job.data, notes: notes.ok ? notes.data : null, backup: backup.ok ? backup.data : null })
+    } else setError('Could not load the overview.')
   }
   useEffect(() => { load() }, [])
 
@@ -68,10 +71,35 @@ export function OverviewTab({ apiJson }) {
 
   const expired = d.users.filter((u) => u.link?.state === 'expired').length
   const noRole = d.users.filter((u) => u.roles.length === 0).length
-  const attention = []
-  if (expired) attention.push(`${plural(expired, 'sign-in link has', 'sign-in links have')} expired`)
-  if (noRole) attention.push(`${plural(noRole, 'person has', 'people have')} no role yet`)
-  if (done[4] && judges === 0) attention.push("The judges' pool is set but nobody has the judge role")
+  const attention = []   // { text, href, label }
+  if (expired) attention.push({ text: `${plural(expired, 'sign-in link has', 'sign-in links have')} expired`, href: '#/admin/people', label: 'People' })
+  if (noRole) attention.push({ text: `${plural(noRole, 'person has', 'people have')} no role yet`, href: '#/admin/people', label: 'People' })
+  if (done[4] && judges === 0) attention.push({ text: "The judges' pool is set but nobody has the judge role", href: '#/admin/people', label: 'People' })
+
+  // The automatic emails and how each went (and the caller's own emailed backup).
+  const kinds = d.notes?.kinds
+  const EMAILS = kinds ? [
+    ['Films are ready', 'reviewers', kinds.reviewers_ready, o.distributed ? 'not sent yet' : 'films not handed out yet', '#/admin/progress', 'Progress'],
+    ['All films reviewed', 'admins', kinds.all_reviewed, o.distributed ? `waiting · ${o.fully_reviewed} of ${o.films} reviewed` : 'not yet', '#/admin/rankings', 'Rankings and pool'],
+    ['Films to judge', 'judges', kinds.judges_ready, d.pool.exists ? 'not sent yet' : 'no pool yet', '#/admin/rankings', 'Rankings and pool'],
+    ['Judges are done', 'admins', kinds.judges_done, d.pool.exists ? `waiting · ${judgeRated} of ${judgeTotal} rated` : 'not yet', '#/admin/rankings', 'Rankings and pool'],
+  ] : []
+  const emailStatus = (k, none) => {
+    const total = k.sent + k.failed + k.waiting
+    if (k.failed > 0) return { text: `${k.sent} of ${total} sent · ${k.failed} failed`, tone: 'bad' }
+    if (k.waiting > 0) return { text: `sending… ${k.sent} of ${total} sent`, tone: 'wait' }
+    if (k.sent > 0) return { text: `${k.sent} sent`, tone: 'ok' }
+    return { text: none, tone: 'none' }
+  }
+  for (const [label, to, k, , href, where] of EMAILS) {
+    if (k.failed > 0) {
+      const who = k.people.filter((p) => p.status === 'failed').map((p) => p.email)
+      attention.push({ text: `${plural(k.failed, 'email', 'emails')} (“${label}”) to ${to} failed: ${who.slice(0, 3).join(', ')}${who.length > 3 ? ', …' : ''}`, href, label: where })
+    }
+  }
+  const bk = d.backup
+  if (bk?.last_status === 'failed') attention.push({ text: `Your emailed backup could not be sent: ${bk.last_error}`, href: '#/admin/data', label: 'Exports and safety' })
+  const TONE = { bad: { color: 'var(--danger)', background: 'var(--danger-bg)', border: '1px solid var(--danger-border)' }, ok: { color: 'var(--chip-rated-fg)', background: 'var(--chip-rated-bg)' }, wait: { color: 'var(--chip-seen-fg)', background: 'var(--chip-seen-bg)' }, none: { color: 'var(--chip-assigned-fg)', background: 'var(--chip-assigned-bg)' } }
 
   return (
     <div style={{ maxWidth: 760 }}>
@@ -107,7 +135,30 @@ export function OverviewTab({ apiJson }) {
       {attention.length > 0 && (
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '10px 14px', marginTop: 14 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Needs attention</div>
-          {attention.map((text) => <div key={text} style={{ fontSize: 14 }}>{text} · <a href="#/admin/people">People</a></div>)}
+          {attention.map((a) => <div key={a.text} style={{ fontSize: 14, color: a.href === '#/admin/people' ? undefined : 'var(--danger)' }}>{a.text} · <a href={a.href}>{a.label}</a></div>)}
+        </div>
+      )}
+
+      {kinds && (
+        <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '10px 14px', marginTop: 14 }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>Emails</div>
+          {EMAILS.map(([label, to, k, none, href]) => {
+            const st = emailStatus(k, none)
+            return (
+              <div key={label} style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '5px 0', borderTop: '1px solid var(--border-soft)', flexWrap: 'wrap', fontSize: 14 }}>
+                <a href={href} style={{ minWidth: 190, color: 'var(--text)', textDecoration: 'none' }}>{label} <span style={{ color: 'var(--muted)' }}>({to})</span></a>
+                <span style={{ ...TONE[st.tone], borderRadius: 10, padding: '1px 9px', fontSize: 12 }}>{st.text}</span>
+              </div>
+            )
+          })}
+          {bk && (
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '5px 0', borderTop: '1px solid var(--border-soft)', flexWrap: 'wrap', fontSize: 14 }}>
+              <a href="#/admin/data" style={{ minWidth: 190, color: 'var(--text)', textDecoration: 'none' }}>Your emailed backup</a>
+              <span style={{ ...TONE[bk.last_status === 'failed' ? 'bad' : bk.enabled ? 'ok' : 'none'], borderRadius: 10, padding: '1px 9px', fontSize: 12 }}>
+                {!bk.enabled ? 'off' : bk.last_status === 'failed' ? `${bk.frequency} · last one failed` : bk.last_sent_at ? `${bk.frequency} · last sent ${new Date(bk.last_sent_at).toLocaleDateString()}` : `${bk.frequency} · none sent yet`}
+              </span>
+            </div>
+          )}
         </div>
       )}
       <button onClick={load} style={{ marginTop: 12, fontSize: 12 }}>↻ Update</button>

@@ -1,6 +1,10 @@
 ## Unreleased (branch `round-2-emails`, round-2 steps 12 to 17)
 Everything from your list of 2026-12-02: automatic emails, Results tables and emailed backups. One commit per step.
 
+### Step 17: the Overview shows the emails
+- The admin **Overview** has an **Emails** box: the four automatic emails (films are ready, all films reviewed, films to judge, judges are done) with how many went out, are waiting or failed, and the admin's own emailed backup (off, or how often and when the last one was sent). **Needs attention** lists failed emails (with who) and a failed backup, with a link to the page that fixes it.
+- Documentation: the status notes at the top of `README.md` and `CLAUDE.md` now describe both rounds; this branch's changelog entries cover steps 12 to 17.
+
 ### Step 16: emailed backups (item 6)
 - **Each admin can have a backup emailed to them** on a schedule (**daily** or **weekly**, about 03:00 UTC, weekly on Mondays) and with a **Send me one now** button, from a new **Emailed backups** card on Exports and safety. A **password is required** (12 to 200 characters): the switch and the button stay off until one is saved. Routes: `GET|PUT /api/admin/backup-email`, `POST /api/admin/backup-email/send`.
 - **The file is an encrypted web page** (your choice, option B): the backup JSON, which is exactly what the Backup download holds, is gzipped and encrypted with AES-256-GCM under a key made from the password (PBKDF2-SHA256, 600,000 rounds), inside one `.html` file. A person double-clicks it, types the password, and downloads the JSON, then uses Restore. It works offline in any current browser, with nothing to install, and shows a clear message for a wrong password. Checked in a real browser with the production key strength, and by running the page's own script in Node in the tests.
