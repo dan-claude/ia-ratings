@@ -81,19 +81,19 @@ class RatingRepository:
         scores = self.db.fetchall("SELECT category, score FROM rating_scores WHERE rating_id = ?", (row["id"],))
         return {"scores": {r["category"]: int(r["score"]) for r in scores}, "comment": row["comment"]}
 
-    def list_for_user_in_pool(self, user_id: int) -> list[dict]:
-        """One person's own submitted judges'-round ratings (the pool films): film details, scores by
-        category and the comment. Their reviewing-round ratings of the same films are separate
-        and are not included."""
+    def list_for_user_round(self, user_id: int, round: str) -> list[dict]:
+        """One person's own submitted ratings in one round: film details, scores by category and the
+        comment. The other round's ratings (the same film can be rated once in each) are not included,
+        and the judging round only has the pool films."""
         rows = self.db.fetchall(
             """
             SELECT r.id AS rating_id, r.comment, f.ia_identifier AS identifier, f.title AS title, f.creator AS creator,
                    r.round AS round
             FROM ratings r
-            JOIN films f ON f.id = r.film_id AND f.in_judges_pool = 1
-            WHERE r.user_id = ? AND r.round = 'judges'
+            JOIN films f ON f.id = r.film_id
+            WHERE r.user_id = ? AND r.round = ? AND (r.round = 'reviewers' OR f.in_judges_pool = 1)
             """,
-            (int(user_id),),
+            (int(user_id), round),
         )
         scores: dict[int, dict[str, int]] = {}
         for s in self.db.fetchall(

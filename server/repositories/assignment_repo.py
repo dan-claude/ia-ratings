@@ -65,6 +65,12 @@ class AssignmentRepository:
             (int(user_id),),
         )
 
+    def count_by_round(self, user_id: int) -> dict[str, int]:
+        """How many assignments the person holds in each round, e.g. {"reviewers": 25, "judges": 20}
+        (a round they have nothing in is missing)."""
+        rows = self.db.fetchall("SELECT round, COUNT(1) AS n FROM assignments WHERE user_id = ? GROUP BY round", (int(user_id),))
+        return {r["round"]: int(r["n"]) for r in rows}
+
     def count_unrated_reviewing(self, user_id: int) -> int:
         """How many reviewing-round films the person has not rated (used once reviewing is closed)."""
         row = self.db.fetchone(

@@ -1394,47 +1394,58 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
 }
 
 // ---------------------------------------------------------------------------
-// A judge's own ranked list (shown after their last film, and from "My ranked films")
-// ---------------------------------------------------------------------------
-
-function ResultsScreen({ results, categories, onBack, me }) {
+// A person's own ranked films: one block per round they hold films in (Reviewing; Judges' pool), each
+// ranked on its own and never mixed. Shown from "My ranked films" and after a judge's last film.
+function ResultsScreen({ results, categories, onBack }) {
+  const rounds = results.rounds || []
+  const chip = { fontSize: 12, borderRadius: 10, padding: '1px 8px', background: 'var(--chip-assigned-bg)', color: 'var(--chip-assigned-fg)' }
   return (
     <div style={{ marginTop: 14 }}>
       <h3 style={{ margin: '0 0 4px' }}>Your ranked films</h3>
       <div style={{ fontSize: 14, color: 'var(--text-2)', marginBottom: 10 }}>
-        {results.complete
-          ? `You have rated all ${results.pool_size} films. Here is your list, highest total first.`
-          : `You have rated ${results.rated} of ${results.pool_size} films so far.`}
-        {' '}These are your own scores and comments; nobody else can see them here.
+        These are your own scores and comments; nobody else can see them here. Each round is ranked on its own.
       </div>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10 }}>
-        <a href="/api/me/results.csv" style={{ fontSize: 14 }}>⬇ Download my ratings (CSV)</a>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
+        {rounds.length > 1 && <a href="/api/me/results.csv" style={{ fontSize: 14 }}>⬇ Download all rounds (CSV)</a>}
         {onBack && <button onClick={onBack}>Back to rating</button>}
       </div>
-      {results.films.length === 0 ? <p style={{ color: 'var(--muted)' }}>You haven't rated any of these films yet.</p> : (
-        <div style={{ overflowX: 'auto' }}>
-          <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 14 }}>
-            <thead>
-              <tr>
-                <th>rank</th><th>film</th>
-                {categories.map((c) => <th key={c.key}>{c.label}</th>)}
-                <th>total</th><th>your comment</th>
-              </tr>
-            </thead>
-            <tbody>
-              {results.films.map((f) => (
-                <tr key={f.identifier}>
-                  <td>{f.rank}</td>
-                  <td><a href={f.archiveUrl} target="_blank" rel="noreferrer">{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}{me?.is_reviewer && f.round === 'reviewers' && <span style={{ marginLeft: 6, fontSize: 12, borderRadius: 10, padding: '1px 8px', background: 'var(--chip-assigned-bg)', color: 'var(--chip-assigned-fg)' }}>rated as reviewer</span>}</td>
-                  {categories.map((c) => <td key={c.key}>{f.scores[c.key]}</td>)}
-                  <td><strong>{f.total}</strong></td>
-                  <td style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxWidth: 360 }}>{f.comment}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {rounds.length === 0 ? (
+        <p>You haven't rated any films yet. <a href="#/">Start rating</a></p>
+      ) : rounds.map((b) => (
+        <div key={b.round} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, marginBottom: 14 }}>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
+            <strong>{b.label}</strong>
+            <span style={chip}>{b.rated} of {b.assigned} rated</span>
+            {b.locked && <span style={chip} title="The judges' pool was chosen from the reviewing scores">locked: the judges' pool was chosen</span>}
+            {b.films.length > 0 && <a href={`/api/me/results.csv?round=${b.round}`} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>}
+          </div>
+          {b.films.length === 0 ? <p style={{ color: 'var(--muted)', margin: '6px 0 0' }}>You haven't rated any of these films yet. <a href="#/">Start rating</a></p> : (
+            <div style={{ overflowX: 'auto' }}>
+              <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 14 }}>
+                <thead>
+                  <tr>
+                    <th>rank</th><th>film</th>
+                    {categories.map((c) => <th key={c.key}>{c.label}</th>)}
+                    <th>total</th><th>your comment</th><th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {b.films.map((f) => (
+                    <tr key={f.identifier}>
+                      <td>{f.rank}</td>
+                      <td><a href={f.archiveUrl} target="_blank" rel="noreferrer">{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
+                      {categories.map((c) => <td key={c.key}>{f.scores[c.key]}</td>)}
+                      <td><strong>{f.total}</strong></td>
+                      <td style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxWidth: 360 }}>{f.comment}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}><a href={filmHref({ identifier: f.identifier, round: b.round })}>{b.locked ? 'View' : 'Edit'}</a></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
-      )}
+      ))}
     </div>
   )
 }
@@ -1886,7 +1897,7 @@ export default function App() {
   // After a judge's last film, go straight to their ranked list (only once a judges' pool exists).
   useEffect(() => {
     if (notice?.code === 'all_rated' && me?.is_judge && route.view === 'rate') {
-      loadResults().then((d) => { if (d && d.pool_size > 0) navigate('#/results', { replace: true }) })
+      loadResults().then((d) => { if (d?.rounds?.some((r) => r.round === 'judges')) navigate('#/results', { replace: true }) })
     }
   }, [notice?.code, me?.is_judge])
 
@@ -1994,7 +2005,7 @@ export default function App() {
           {me.is_admin && <button onClick={() => navigate('#/admin')} disabled={route.view === 'admin'}>Admin</button>}
           {canRate && <button onClick={() => navigate('')} disabled={route.view === 'rate'}>Rate</button>}
           {canRate && <button onClick={() => navigate('#/films')} disabled={route.view === 'films'}>My films</button>}
-          {me.is_judge && <button onClick={() => navigate('#/results')} disabled={route.view === 'results'}>My ranked films</button>}
+          {canRate && <button onClick={() => navigate('#/results')} disabled={route.view === 'results'}>My ranked films</button>}
           <button onClick={logout}>Logout</button>
         </div>
       </div>
@@ -2004,7 +2015,7 @@ export default function App() {
       ) : null}
 
       {route.view === 'results' && results ? (
-        <ResultsScreen results={results} categories={categories} onBack={() => navigate('')} me={me} />
+        <ResultsScreen results={results} categories={categories} onBack={() => navigate('')} />
       ) : null}
       {route.view === 'films' && myFilms ? (
         myFilms.error
@@ -2022,6 +2033,7 @@ export default function App() {
         <div role="status" style={{ marginTop: 12, padding: '12px 14px', border: '1px solid var(--info-border)', background: 'var(--info-bg)', borderRadius: 8, maxWidth: 620 }}>
           {notice.text}
           {me?.is_admin && notice.code === 'no_films' ? <div style={{ marginTop: 6, fontSize: 13, color: 'var(--muted-2)' }}>As an admin, use Admin → Import.</div> : null}
+          {canRate && (notice.code === 'all_rated' || notice.code === 'reviewing_closed') ? <div style={{ marginTop: 6, fontSize: 13 }}><a href="#/results">See your ranked films</a></div> : null}
         </div>
       ) : null}
 

@@ -137,12 +137,13 @@ class RatingService:
         status = "seen" if a["status"] == "assigned" and not locked else a["status"]
         return self._film_payload(film, user_id, status, a["round"])
 
-    def judge_results(self, user_id: int) -> dict:
-        """A judge's own ranked list of the pool films they have rated (highest total first;
-        equal totals share a rank and are listed alphabetically by title). Only their own scores."""
-        pool_size = self.films.count_in_judges_pool()
+    ROUND_LABELS = {"reviewers": "Reviewing", "judges": "Judges' pool"}
+
+    def _ranked_rows(self, user_id: int, round: str) -> list[dict]:
+        """The person's own rated films in one round, highest total first. Equal totals share a rank
+        (1, 2, 2, 4) and are listed alphabetically by title."""
         rows = []
-        for r in self.ratings.list_for_user_in_pool(user_id):
+        for r in self.ratings.list_for_user_round(user_id, round):
             scores = [r["scores"].get(k) for k in CATEGORY_KEYS]
             rows.append({
                 "identifier": r["identifier"],
@@ -152,7 +153,7 @@ class RatingService:
                 "scores": {k: r["scores"].get(k) for k in CATEGORY_KEYS},
                 "total": sum(s for s in scores if s is not None),
                 "comment": r["comment"],
-                "round": r["round"],   # "reviewers" = rated in the reviewing round, kept as their judges' rating
+                "round": round,
             })
         rows.sort(key=lambda r: (-r["total"], r["title"].lower(), r["identifier"]))
         prev, rank = None, 0
@@ -160,20 +161,48 @@ class RatingService:
             if r["total"] != prev:
                 rank, prev = i, r["total"]
             r["rank"] = rank
-        return {"pool_size": pool_size, "rated": len(rows), "complete": pool_size > 0 and len(rows) == pool_size, "films": rows}
+        return rows
 
-    def judge_results_csv(self, user_id: int) -> str:
+    def my_results(self, user_id: int) -> Optional[dict]:
+        """The person's own ranked films, one block per round they hold films in (reviewing first). Each
+        round is ranked on its own and the rounds are never mixed or added together. None if they hold
+        neither the reviewer nor the judge role. Only the caller's own scores and comments are returned."""
+        if not self._can_rate(user_id):
+            return None
+        held = self.assignments.count_by_round(user_id)
+        closed = self._reviewing_closed()
+        blocks = []
+        for rnd in ROUNDS:
+            assigned = held.get(rnd, 0)
+            if not assigned:
+                continue
+            rows = self._ranked_rows(user_id, rnd)
+            blocks.append({
+                "round": rnd, "label": self.ROUND_LABELS[rnd],
+                "assigned": assigned, "rated": len(rows), "complete": len(rows) == assigned,
+                "locked": rnd == "reviewers" and closed,       # reviewing scores can't be changed any more
+                "films": rows,
+            })
+        return {"rounds": blocks}
+
+    def my_results_csv(self, user_id: int, round: Optional[str] = None) -> Optional[str]:
+        """The same lists as a CSV (every round, or just `round`), with a `round` column. None if the
+        person can't rate; ValueError for a bad round."""
+        if round is not None and round not in ROUNDS:
+            raise ValueError("round must be 'reviewers' or 'judges'")
+        data = self.my_results(user_id)
+        if data is None:
+            return None
         out = StringIO()
         w = csv.writer(out)
-        w.writerow(["rank", "title", "creator", *CATEGORY_KEYS, "total", "comment"])
-        for r in self.judge_results(user_id)["films"]:
-            w.writerow([r["rank"], csv_safe(r["title"]), csv_safe(r["creator"] or ""),
-                        *[r["scores"][k] for k in CATEGORY_KEYS], r["total"], csv_safe(r["comment"])])
+        w.writerow(["round", "rank", "title", "creator", *CATEGORY_KEYS, "total", "comment"])
+        for block in data["rounds"]:
+            if round is not None and block["round"] != round:
+                continue
+            for r in block["films"]:
+                w.writerow([block["round"], r["rank"], csv_safe(r["title"]), csv_safe(r["creator"] or ""),
+                            *[r["scores"][k] for k in CATEGORY_KEYS], r["total"], csv_safe(r["comment"])])
         return out.getvalue()
-
-    def is_judge(self, user_id: int) -> bool:
-        row = self.users.get_by_id(user_id)
-        return bool(row) and "judge" in UserRepository.roles_of(row)
 
     def submit_rating(self, user_id: int, identifier: str, scores, comment=None, round: Optional[str] = None) -> dict:
         """Save the person's rating of a film in one round: the first time it is created, after that it

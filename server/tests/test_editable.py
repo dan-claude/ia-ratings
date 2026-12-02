@@ -106,8 +106,8 @@ def test_a_judges_edit_shows_in_their_ranked_list(app):
     post(c, all_scores(4), "meh")
     post(c, all_scores(9), "better")
     app.repos["films"].set_judges_pool([fid])
-    d = c.get("/api/me/results").get_json()
-    assert (d["films"][0]["total"], d["films"][0]["comment"]) == (27, "better")
+    films = c.get("/api/me/results").get_json()["rounds"][0]["films"]
+    assert (films[0]["total"], films[0]["comment"]) == (27, "better")
 
 
 # ---- the reviewing round closes when the judges' pool is chosen ----------------------------------

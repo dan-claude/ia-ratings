@@ -248,28 +248,35 @@ Errors:
 
 ---
 
-### Judge results (judges only)
+### My ranked films (reviewers and judges)
 
-A judge's own ranked list of the **judges' pool** films they have rated **in the judging round**. Requires the `judge` role
-(401 if not logged in, 403 `{ "error": "Forbidden" }` otherwise; admins and reviewers without the
-judge role are refused). A judge's reviewing-round rating of a pool film is separate and is not in this list.
-Only the caller's own scores are returned: nothing about other people's ratings or any averages.
+The caller's own ranked films, one block per round they hold films in. Requires the reviewer or judge role (401 if
+not logged in, 403 `{ "error": "Forbidden" }` otherwise). Each round is ranked on its own and the rounds are never
+mixed or added together (a pool film a person both reviewed and judged appears in both blocks with its two separate
+sets of scores). Only the caller's own scores and comments are returned: nothing about other people's ratings or
+any averages.
 
-#### GET /api/me/results — judge
+#### GET /api/me/results — user
 ```json
-{ "pool_size": 20, "rated": 20, "complete": true,
-  "films": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B",
-               "archiveUrl": "https://archive.org/details/film-a",
-               "scores": { "aesthetic": 10, "sound": 9, "appeal": 8 }, "total": 27,
-               "comment": "Lovely work.", "round": "judges" } ] }
+{ "rounds": [
+  { "round": "reviewers", "label": "Reviewing", "assigned": 25, "rated": 11, "complete": false, "locked": true,
+    "films": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B",
+                 "archiveUrl": "https://archive.org/details/film-a",
+                 "scores": { "aesthetic": 10, "sound": 9, "appeal": 8 }, "total": 27,
+                 "comment": "Lovely work.", "round": "reviewers" } ] },
+  { "round": "judges", "label": "Judges' pool", "assigned": 20, "rated": 0, "complete": false, "locked": false, "films": [] } ] }
 ```
-`round` is always `judges` here. Highest `total` first; equal totals share a rank (1, 2, 2, 4) and are listed alphabetically by
-title. `complete` is true when the judge has rated every pool film (the client then shows this
-list right after their last submit). With no pool yet, `pool_size` is 0 and `films` is empty.
+A block exists only for a round the person holds at least one film in (`rounds` is empty for someone with no films;
+a judge has no `judges` block until the pool is confirmed). `assigned` is how many films they hold in that round and
+`rated` how many they have rated (`films` lists only the rated ones, highest `total` first; equal totals share a rank
+(1, 2, 2, 4) and are listed alphabetically by title). `complete` is true when `rated` equals `assigned`. `locked` is
+true for the reviewing round once the judges' pool exists (those scores can be viewed, not changed). The judging
+round lists pool films only.
 
-#### GET /api/me/results.csv — judge
-The same list as a download (`my_ratings.csv`): `rank, title, creator, aesthetic, sound, appeal,
-total, comment` (one row per film; cells starting with `=`, `+`, `-` or `@` are prefixed with `'`).
+#### GET /api/me/results.csv — user
+The same lists as a download (`my_ratings.csv`): `round, rank, title, creator, aesthetic, sound, appeal, total,
+comment`, reviewing rows first (cells starting with `=`, `+`, `-` or `@` are prefixed with `'`). `?round=reviewers`
+or `?round=judges` limits it to one round (400 for another value). 403 as above.
 
 ## Admin
 
@@ -677,7 +684,7 @@ error nothing is changed.
 
 The client (`client/src/App.jsx`) calls:
 - `/api/me`, `/api/auth/signin`, `/api/auth/options`, `/api/auth/request-link`, `/api/auth/logout`
-- `/api/me/films`, `/api/films/<identifier>` (the list's links), `/api/me/results` and `/api/me/results.csv` (judges), `/api/categories`, `/api/films/next`, `/api/films/<identifier>/ratings`
+- `/api/me/films`, `/api/films/<identifier>` (the list's links), `/api/me/results` and `/api/me/results.csv` (reviewers and judges), `/api/categories`, `/api/films/next`, `/api/films/<identifier>/ratings`
 - Admin panel: `/api/admin/jobs/status`, `/api/admin/import/preview`, `/api/admin/import`,
   `/api/admin/db/empty`, `/api/admin/progress`, `/api/admin/distribute`, `/api/admin/distribute/reset`,
   `/api/admin/assignments` (POST) and `/api/admin/assignments/<user_id>/<identifier>` (DELETE),

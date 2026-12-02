@@ -1,4 +1,4 @@
-from flask import Blueprint, Response, jsonify, current_app
+from flask import Blueprint, Response, jsonify, current_app, request
 
 from ..auth_session import current_user_id
 from ..models.user import User
@@ -31,15 +31,6 @@ def me():
     })
 
 
-def _require_judge():
-    uid, err = _require_auth()
-    if err:
-        return None, err
-    if not current_app.services["rating"].is_judge(uid):
-        return None, (jsonify({"error": "Forbidden"}), 403)
-    return uid, None
-
-
 @user_bp.get("/api/me/films")
 def my_films():
     """The films assigned to the caller with their status, alphabetical by title. Reviewers and
@@ -55,21 +46,31 @@ def my_films():
 
 @user_bp.get("/api/me/results")
 def my_results():
-    """A judge's own ranked list of the pool films they have rated, with their scores and comments."""
-    uid, err = _require_judge()
+    """The caller's own ranked films, one block per round (reviewing, judges' pool), with their scores and
+    comments. Reviewers and judges only (403 otherwise)."""
+    uid, err = _require_auth()
     if err:
         return err
-    return jsonify(current_app.services["rating"].judge_results(uid))
+    data = current_app.services["rating"].my_results(uid)
+    if data is None:
+        return jsonify({"error": "Forbidden"}), 403
+    return jsonify(data)
 
 
 @user_bp.get("/api/me/results.csv")
 def my_results_csv():
-    """The same list as a CSV download (judges only)."""
-    uid, err = _require_judge()
+    """The same lists as a CSV download (`?round=reviewers|judges` for just one round). Reviewers and judges only."""
+    uid, err = _require_auth()
     if err:
         return err
+    try:
+        text = current_app.services["rating"].my_results_csv(uid, request.args.get("round"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    if text is None:
+        return jsonify({"error": "Forbidden"}), 403
     return Response(
-        current_app.services["rating"].judge_results_csv(uid),
+        text,
         mimetype="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="my_ratings.csv"'},
     )
