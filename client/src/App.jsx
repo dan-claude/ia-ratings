@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { ClearPoolControl, DangerCard, OverviewTab, ResetDistributionControl } from './AdminExtras.jsx'
+import { ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetDistributionControl } from './AdminExtras.jsx'
 
 function linkifyText(text) {
   const urlRegex = /(https?:\/\/[^\s]+)/g
@@ -99,21 +99,30 @@ function ReviewsTab({ apiJson, onDataChanged }) {
   const [openPerson, setOpenPerson] = useState(null)   // person id whose films are shown
   const [onlyNeeding, setOnlyNeeding] = useState(false)
   const [addChoice, setAddChoice] = useState({})       // film identifier -> user id chosen in its "add" select
+  const [mailInfo, setMailInfo] = useState(null)       // GET /api/admin/email: is sending set up?
+  const [emailThem, setEmailThem] = useState(null)     // the "email each reviewer" tick-box (null = follow the default: on when email is set up)
+  const [panelKey, setPanelKey] = useState(0)          // bumped after handing out, so the emails panel looks again
 
   async function load() {
     setError('')
     const { ok, data: d } = await apiJson('/api/admin/progress')
     if (ok) setData(d)
     else setError(d?.error || 'Could not load progress')
+    const m = await apiJson('/api/admin/email')
+    if (m.ok) setMailInfo(m.data)
   }
   useEffect(() => { load() }, [])
 
   async function distribute() {
     setBusy(true); setMsg('')
-    const { ok, data: d } = await apiJson('/api/admin/distribute', { method: 'POST' })
+    const { ok, data: d } = await apiJson('/api/admin/distribute', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: emailThem ?? !!mailInfo?.configured }),
+    })
     setBusy(false); setConfirmDistribute(false)
     if (!ok) { setMsg(`Error: ${d?.error || 'Could not hand out the films'}`); return }
-    setMsg(`Handed out ${d.films} films to ${d.reviewers} reviewers (${d.assignments} reviews; each reviewer has ${d.per_reviewer.min === d.per_reviewer.max ? d.per_reviewer.min : `${d.per_reviewer.min}–${d.per_reviewer.max}`} films).`)
+    const sent = d.emails?.queued ? ` Emails to ${d.emails.queued} reviewers are being sent.` : d.emails?.skipped === 'not_configured' ? ' Email is not set up, so no emails were sent.' : ''
+    setMsg(`Handed out ${d.films} films to ${d.reviewers} reviewers (${d.assignments} reviews; each reviewer has ${d.per_reviewer.min === d.per_reviewer.max ? d.per_reviewer.min : `${d.per_reviewer.min}–${d.per_reviewer.max}`} films).${sent}`)
+    setPanelKey((k) => k + 1)
     await load(); onDataChanged()
   }
 
@@ -174,6 +183,11 @@ function ReviewsTab({ apiJson, onDataChanged }) {
           ) : (
             <div>
               <div style={{ fontSize: 13, marginBottom: 6 }}>Hand out {o.films} films to the {raters.filter((p) => p.roles.includes('reviewer')).length} reviewers now?</div>
+              <label style={{ display: 'block', fontSize: 13, margin: '4px 0 8px' }} title={mailInfo?.configured ? undefined : 'Email is not set up (see the People page)'}>
+                <input type="checkbox" checked={emailThem ?? !!mailInfo?.configured} disabled={!mailInfo?.configured} onChange={(e) => setEmailThem(e.target.checked)} />{' '}
+                <strong>Email each of the {raters.filter((p) => p.roles.includes('reviewer')).length} reviewers</strong> a sign-in link and their list of films now
+                <div style={{ fontSize: 12, color: 'var(--muted-2)', marginLeft: 22 }}>Each email is sent separately, with that person's own link. Unticked, the films are handed out silently and you can send the lists later.</div>
+              </label>
               <button className="btn-primary" onClick={distribute} disabled={busy}>{busy ? 'Working…' : 'Yes, hand them out'}</button>{' '}
               <button onClick={() => setConfirmDistribute(false)} disabled={busy}>Cancel</button>
             </div>
@@ -185,6 +199,10 @@ function ReviewsTab({ apiJson, onDataChanged }) {
           <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>To start over, use <a href="#/admin/data">Reset distribution</a> under Exports and safety.</div>
         </div>
       )}
+
+      {o.distributed && <NotificationPanel apiJson={apiJson} kind="reviewers_ready" title="Emails to reviewers" refreshKey={panelKey}
+        blurb="“Your films are ready to review”: each reviewer's own link and film list."
+        audience={data.people.filter((p) => p.roles.includes('reviewer') && p.total > 0).length} unsentLabel="Send the lists now" />}
 
       <div>
         <div style={{ fontWeight: 600, marginBottom: 6 }}>People</div>
@@ -349,8 +367,13 @@ function RankingsTab({ apiJson, onDataChanged }) {
   const [openId, setOpenId] = useState(null)
   const [jres, setJres] = useState(null)       // the judges' own ranking, once a pool exists
   const [openJudgeId, setOpenJudgeId] = useState(null)
+  const [mailInfo, setMailInfo] = useState(null)   // GET /api/admin/email
+  const [emailThem, setEmailThem] = useState(null) // "email each judge" tick-box (null = on when email is set up)
+  const [panelKey, setPanelKey] = useState(0)
 
   async function load() {
+    const m = await apiJson('/api/admin/email')
+    if (m.ok) setMailInfo(m.data)
     setError('')
     const [r, p] = await Promise.all([apiJson('/api/admin/rankings'), apiJson('/api/admin/judges-pool')])
     if (r.ok && p.ok) {
@@ -372,11 +395,13 @@ function RankingsTab({ apiJson, onDataChanged }) {
   async function confirmPool() {
     setBusy(true); setMsg('')
     const { ok, data } = await apiJson('/api/admin/judges-pool', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count: Number(count) }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count: Number(count), email: emailThem ?? !!mailInfo?.configured }),
     })
     setBusy(false); setConfirming(false)
     if (!ok) { setMsg(`Error: ${data?.error || 'Could not set the pool'}`); return }
-    setMsg(`The judges' pool is set: ${data.count} films, given to ${data.judges} judge${data.judges === 1 ? '' : 's'}.`)
+    const sent = data.emails?.queued ? ` Emails to ${data.emails.queued} judges are being sent.` : data.emails?.skipped === 'not_configured' ? ' Email is not set up, so no emails were sent.' : ''
+    setMsg(`The judges' pool is set: ${data.count} films, given to ${data.judges} judge${data.judges === 1 ? '' : 's'}.${sent}`)
+    setPanelKey((k) => k + 1)
     setPreview(null)
     await load(); onDataChanged()
   }
@@ -456,7 +481,15 @@ function RankingsTab({ apiJson, onDataChanged }) {
                   <div style={{ marginTop: 10 }}>
                     {!confirming
                       ? <button className="btn-primary" onClick={() => setConfirming(true)}>Confirm judges' pool of {preview.count} films…</button>
-                      : <div style={{ fontSize: 13 }}>Make these {preview.count} films the judges' pool and give them to every judge?{' '}
+                      : <div style={{ fontSize: 13 }}>Make these {preview.count} films the judges' pool and give them to every judge?
+                          <label style={{ display: 'block', margin: '6px 0' }} title={mailInfo?.configured ? undefined : 'Email is not set up (see the People page)'}>
+                            <input type="checkbox" checked={emailThem ?? !!mailInfo?.configured} disabled={!mailInfo?.configured} onChange={(e) => setEmailThem(e.target.checked)} />{' '}
+                            <strong>Email each judge</strong> a sign-in link and the list of films to judge
+                            <div style={{ fontSize: 12, color: 'var(--muted-2)', marginLeft: 22 }}>The list is alphabetical and shows <strong>no scores</strong>, so judges aren't told the ratings.</div>
+                          </label>
+                          <div role="status" style={{ margin: '6px 0 8px', padding: '6px 10px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 6 }}>
+                            <strong>Confirming also locks the reviewers' scores.</strong> The pool is chosen from them, so reviewers can no longer change their scores (judges still can). Clearing the pool unlocks them again.
+                          </div>
                           <button className="btn-primary" onClick={confirmPool} disabled={busy}>{busy ? 'Working…' : 'Yes, confirm'}</button>{' '}
                           <button onClick={() => setConfirming(false)} disabled={busy}>Cancel</button></div>}
                   </div>
@@ -466,6 +499,10 @@ function RankingsTab({ apiJson, onDataChanged }) {
           </>
         )}
       </div>
+
+      {pool.exists && <NotificationPanel apiJson={apiJson} kind="judges_ready" title="Emails to judges" refreshKey={panelKey}
+        blurb="“Films to judge”: each judge's own link and the pool films (alphabetical, no scores)."
+        audience={pool.judges.filter((j) => j.films > 0).length} unsentLabel="Send the films now" />}
 
       {pool.exists && jres && <JudgeResults res={jres} openId={openJudgeId} setOpenId={setOpenJudgeId} />}
 

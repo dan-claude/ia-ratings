@@ -228,6 +228,7 @@ def test_a_kind_without_an_email_defined_fails_with_that_reason(mail):
     app, fake, admin = mail
     reviewers(app, count=1)
     svc = app.services["notifications"]
+    svc.builders.pop("reviewers_ready")                                                     # (the real one is registered at startup)
     svc.queue("reviewers_ready")
     svc.wait_idle()
     st = svc.status()["reviewers_ready"]

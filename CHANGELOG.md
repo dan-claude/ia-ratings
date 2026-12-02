@@ -1,6 +1,12 @@
 ## Unreleased (branch `round-2-emails`, round-2 steps 12 to 17)
 Everything from your list of 2026-12-02: automatic emails, Results tables and emailed backups. One commit per step.
 
+### Step 13: the reviewer and judge emails
+- **Handing out the films emails each reviewer** (item 2): a note that the films are ready, their own one-time sign-in link, and the list of their films (links to each; how to come back with "Email me a link"). Each email goes to one person, with their own link, and only to reviewers who were handed films. `POST /api/admin/distribute` takes `{"email": false}` (default true) to hand out silently; the response has `emails: {queued} | {skipped: "not_requested" | "not_configured"}`. Without email set up the films are still handed out.
+- **Confirming the judges' pool emails each judge** (item 4) their own link and the films to judge: **alphabetical, with no scores or ranks** (your answer to Q1: judges aren't told the ratings, and the order itself would show them). `POST /api/admin/judges-pool` and `.../judges-pool/assign` take the same `email` flag; a judge added later is emailed when the pool is assigned again, those already emailed are not.
+- Resetting the distribution or emptying the database forgets the sent emails (so they can go out again); clearing the pool forgets the judges' emails.
+- **Admin pages.** The hand-out and pool confirmations have a tick-box (on when email is set up; the pool one also states that confirming locks the reviewers' scores). Progress and Rankings and pool show an **Emails to reviewers / judges** panel: sent / failed / waiting, the reason for each failure, and *Send the lists now*, *Send again to the N failed*, *Send to everyone again*.
+
 ### Step 12: adding a person sends nothing; the record of automatic emails
 - **Adding a person sends nothing (item 1).** `POST /api/admin/users` creates the account and stops (`link` is `null`). The two choices are now opt-ins: `show_link: true` (a reusable link, once, with `expires_at`) and `send_email: true` (an emailed one-time link). The People page has an **After adding** choice (default: just add the account) and an **Emails** column showing each person's automatic emails with Retry for a failed one.
 - **Schema version 4: `notifications`.** One row per `(kind, person)` for the automatic emails (`reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`), unique so each is sent once; status `waiting` / `sent` / `failed` with Resend's reason. Internal: hidden from the DB browser and backups, wiped by a restore.

@@ -377,19 +377,25 @@ actions) that these views read. A film is **fully reviewed** when at least 2 peo
 `rated` it in the reviewers' round.
 
 #### POST /api/admin/distribute — admin
-No body. Gives every film in the database to 2 different reviewers at random. Each film goes
-to the reviewers who currently have the fewest films (ties broken at random), so everyone's
-share is within one film of everyone else's. 200:
+Optional body `{ "email": true | false }` (default `true`). Gives every film in the database to 2 different
+reviewers at random. Each film goes to the reviewers who currently have the fewest films (ties broken at random),
+so everyone's share is within one film of everyone else's. 200:
 ```json
-{ "ok": true, "films": 300, "reviewers": 25, "assignments": 600, "per_reviewer": { "min": 24, "max": 24 } }
+{ "ok": true, "films": 300, "reviewers": 25, "assignments": 600, "per_reviewer": { "min": 24, "max": 24 },
+  "emails": { "queued": 25 } }
 ```
+`emails` says what happened to the *"your films are ready"* emails (see *Automatic emails*): `{ "queued": n }`
+(each reviewer who was handed films gets their own email, with their own one-time link and their film list, sent in
+the background), or `{ "skipped": "not_requested" }` (`email` was false: send them later with
+`POST /api/admin/notifications/reviewers_ready/send`), or `{ "skipped": "not_configured", "message": "..." }`
+(email isn't set up; the films are handed out anyway). `email` not a boolean is a 400 and nothing is handed out.
 409 with a `code` (nothing is changed): `already_distributed` (any assignment exists; reset first),
 `no_films`, `too_few_reviewers` (fewer than 2 users hold the reviewer role).
 
 #### POST /api/admin/distribute/reset — admin
 **Destructive.** Deletes **every assignment and every rating and score** (a rating without its
 assignment would block handing the film out again) and empties the judges' pool, in one
-transaction. Users and films are kept. Body must be `{ "confirm": "RESET" }` (else 400).
+transaction. Users and films are kept. The record of the automatic emails is cleared too, so they can go out again. Body must be `{ "confirm": "RESET" }` (else 400).
 200: `{ "ok": true, "deleted": { "rating_scores": 3, "ratings": 1, "assignments": 8, "judges_pool_cleared": 0 } }`
 
 #### GET /api/admin/progress — admin
@@ -484,25 +490,28 @@ every film has both of its reviews (D17):
 (also 409 `no_films`).
 
 #### POST /api/admin/judges-pool — admin
-Confirms the pool: `{ "count": 20 }`. Same checks as the preview, plus **409 `tie_at_cutoff`** and
-**409 `pool_already_set`**. On success the top `count` films get `in_judges_pool = true` and **every
-judge** (users with the judge role) is given all of them (`round: judges`).
-201 `{ "ok": true, "count": 20, "judges": 18, "assigned": 360 }` (`assigned` counts new assignments;
-a judge's existing assignment for a pool film is left as it is). There is no way to remove or swap
-single films.
+Confirms the pool: `{ "count": 20, "email": true }` (`email` optional, default `true`). Same checks as the
+preview, plus **409 `tie_at_cutoff`** and **409 `pool_already_set`**. On success the top `count` films get
+`in_judges_pool = true` and **every judge** (users with the judge role) is given all of them (`round: judges`),
+**including films they reviewed** (their judging copy is separate). **Confirming also closes the reviewing round**:
+reviewing scores can't be added or changed any more.
+201 `{ "ok": true, "count": 20, "judges": 18, "assigned": 360, "emails": { "queued": 18 } }` (`assigned` counts
+new assignments). `emails` is as for `distribute`: each judge is emailed their own link and the pool films,
+**alphabetically and with no scores**. There is no way to remove or swap single films.
 
 #### GET /api/admin/judges-pool — admin
 `{ "exists": true, "films": [ranked pool films as above], "judges": [ { "id", "email", "films",
 "assigned", "seen", "rated" } ] }`.
 
 #### POST /api/admin/judges-pool/assign — admin
-Gives every pool film to every judge again (idempotent; for judges added after the pool was set).
-200 `{ "ok": true, "judges": 1, "films": 20, "assigned": 20 }`; 409 `no_pool` when there is no pool.
+Gives every pool film to every judge again (idempotent; for judges added after the pool was set). Optional body
+`{ "email": true | false }`: judges who are new to the pool are emailed (those already emailed are not).
+200 `{ "ok": true, "judges": 1, "films": 20, "assigned": 20, "emails": { "queued": 1 } }`; 409 `no_pool` when there is no pool.
 
 #### DELETE /api/admin/judges-pool — admin
 Clears the pool and the judges' unrated pool assignments, so it can be chosen again. 200
 `{ "ok": true, "removed_assignments": 20 }`; 409 `judges_have_rated` once any judge has rated a pool
-film (use the distribution reset to start over).
+film (use the distribution reset to start over). The judges' "films to judge" emails are forgotten too.
 
 ### POST /api/admin/db/empty — admin
 **Destructive.** Deletes every film and all assignments, ratings and scores (user accounts

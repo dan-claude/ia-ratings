@@ -52,6 +52,7 @@ from server.services.import_service import ImportService
 from server.services.job_service import JobService
 from server.services.login_link_service import LoginLinkService
 from server.services.mailer import ConsoleMailer, ResendMailer, valid_sender
+from server.services.notification_emails import NotificationEmails
 from server.services.notification_service import NotificationService
 from server.services.ranking_service import RankingService
 from server.services.rating_service import RatingService
@@ -179,6 +180,9 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     email_links = EmailLinkService(users, email_tokens, mailer, settings.public_url, settings.email_from)
     notifications = NotificationService(notification_repo, users, assignments, email_links, mailer,
                                         min_interval=settings.email_min_interval)
+    emails = NotificationEmails(rating)
+    notifications.register("reviewers_ready", emails.reviewers_ready)
+    notifications.register("judges_ready", emails.judges_ready)
     notifications.resume()    # carry on with emails that were still waiting when the app last stopped
     distribution = DistributionService(users, films, assignments)
     ranking = RankingService(users, films, assignments, ratings, distribution)

@@ -202,3 +202,74 @@ export function ClearPoolControl({ apiJson, onDataChanged }) {
     </DangerCard>
   )
 }
+
+// "Emails to reviewers" / "Emails to judges": how an automatic email is going, with the reason for each
+// failure and buttons to send the missing ones, the failed ones, or everyone again. `audience` is how many
+// people should get it; `refreshKey` changes when something that queues emails has just happened.
+export function NotificationPanel({ apiJson, kind, title, blurb, audience, unsentLabel, refreshKey = 0 }) {
+  const [info, setInfo] = useState(null)      // GET /api/admin/notifications
+  const [busy, setBusy] = useState(false)
+  const [note, setNote] = useState('')
+
+  async function load() {
+    const { ok, data } = await apiJson('/api/admin/notifications')
+    if (ok) setInfo(data)
+  }
+  useEffect(() => { load() }, [refreshKey])
+  const k = info?.kinds?.[kind]
+  const waiting = k?.waiting || 0
+  // While emails are still going out, look again every couple of seconds.
+  useEffect(() => {
+    if (!waiting) return undefined
+    const t = setTimeout(load, 2000)
+    return () => clearTimeout(t)
+  }, [info])
+
+  async function send(only) {
+    setBusy(true); setNote('')
+    const { ok, data } = await apiJson(`/api/admin/notifications/${kind}/send`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ only }),
+    })
+    setBusy(false)
+    setNote(ok ? (data.queued ? `Sending ${plural(data.queued, 'email', 'emails')}…` : 'Nothing to send.') : `Error: ${data?.error || 'Could not send'}`)
+    load()
+  }
+
+  if (!info || !k) return null
+  const rows = k.sent + k.failed + k.waiting
+  const unsent = Math.max(0, (audience || 0) - rows)
+  if (rows === 0 && unsent === 0) return null
+  const failed = k.people.filter((p) => p.status === 'failed')
+  const configured = info.configured
+  return (
+    <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, maxWidth: 700 }}>
+      <div style={{ fontWeight: 600, marginBottom: 2 }}>{title}</div>
+      <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>{blurb}</div>
+      {!configured && <div style={{ fontSize: 13, color: 'var(--warn)', marginTop: 6 }}>Email is not set up (see the People page), so nothing can be sent yet.</div>}
+      {rows > 0 && (
+        <>
+          <progress value={k.sent} max={Math.max(rows, 1)} style={{ width: '100%', maxWidth: 420, display: 'block', margin: '8px 0 4px' }} aria-label="Emails sent" />
+          <div style={{ fontSize: 13 }}>
+            <strong>{k.sent} sent</strong>
+            {k.failed > 0 && <> · <strong style={{ color: 'var(--danger)' }}>{k.failed} failed</strong></>}
+            {k.waiting > 0 && <> · {k.waiting} waiting</>}
+          </div>
+        </>
+      )}
+      {failed.length > 0 && (
+        <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 12, marginTop: 6 }}>
+          <tbody>
+            {failed.map((p) => <tr key={p.user_id}><td style={{ wordBreak: 'break-all' }}>{p.email}</td><td style={{ color: 'var(--danger)' }}>{p.error}</td></tr>)}
+          </tbody>
+        </table>
+      )}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, alignItems: 'center' }}>
+        {unsent > 0 && <button className="btn-primary" disabled={busy || !configured} onClick={() => send('unsent')}>{unsentLabel} ({unsent})</button>}
+        {k.failed > 0 && <button disabled={busy || !configured} onClick={() => send('failed')}>Send again to the {k.failed} failed</button>}
+        {rows > 0 && <button disabled={busy || !configured} onClick={() => { if (window.confirm('Send this email to everyone again? Each person gets a fresh link and their older unused link stops working.')) send('all') }}>Send to everyone again</button>}
+        {note && <span style={{ fontSize: 13, color: note.startsWith('Error') ? 'var(--danger)' : 'var(--ok)' }}>{note}</span>}
+      </div>
+      {k.failed > 0 && <div style={{ fontSize: 12, color: 'var(--muted-2)', marginTop: 6 }}>Fix a wrong address on the People page first, then send again. Each person is emailed at most once a minute.</div>}
+    </div>
+  )
+}

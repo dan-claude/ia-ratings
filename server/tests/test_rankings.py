@@ -167,7 +167,9 @@ def test_confirm_sets_the_pool_and_gives_every_judge_every_pool_film(app):
     judges = [make_user(app, f"j{i}@example.com", ["judge"]) for i in range(3)]
     r = admin.post("/api/admin/judges-pool", json={"count": 2})
     assert r.status_code == 201
-    assert r.get_json() == {"ok": True, "count": 2, "judges": 3, "assigned": 6}
+    body = r.get_json()
+    assert {k: v for k, v in body.items() if k != "emails"} == {"ok": True, "count": 2, "judges": 3, "assigned": 6}
+    assert body["emails"]["skipped"] == "not_configured"                       # (no email set up in this test)
     pool = {row["ia_identifier"] for row in app.db.fetchall("SELECT ia_identifier FROM films WHERE in_judges_pool = 1")}
     assert pool == {"f1", "f3"}
     for c, uid in judges:

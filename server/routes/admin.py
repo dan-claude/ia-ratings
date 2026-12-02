@@ -578,11 +578,40 @@ def progress():
     return jsonify(current_app.services["distribution"].progress())
 
 
+def _wants_email(data: dict):
+    """The optional `email` flag of a request (default true). Returns (value, error response)."""
+    value = data.get("email", True)
+    if not isinstance(value, bool):
+        return None, (jsonify({"error": "email must be true or false"}), 400)
+    return value, None
+
+
+def _queue_emails(kind: str, wanted: bool) -> dict:
+    """Queue the automatic emails of one kind after an action, and describe what happened for the response:
+    {"queued": n}, or {"skipped": "not_requested" | "not_configured", "message"}. Never raises."""
+    if not wanted:
+        return {"skipped": "not_requested"}
+    try:
+        queued = current_app.services["notifications"].queue(kind, "unsent", None, dev_url())
+    except EmailNotConfigured as exc:
+        return {"skipped": "not_configured", "message": str(exc)}
+    return {"queued": queued}
+
+
+# Everything that announces something the distribution made: forgotten when the distribution is reset.
+_ALL_NOTIFICATIONS = ("reviewers_ready", "all_reviewed", "judges_ready", "judges_done")
+
+
 @admin_bp.post("/api/admin/distribute")
 def distribute():
     """Give every film to two different reviewers, chosen at random. Runs once (409 if films
-    have already been handed out; reset first)."""
+    have already been handed out; reset first). `{"email": false}` hands them out silently (default true:
+    each reviewer is emailed their own link and film list); the emails can be sent later from the
+    notifications routes."""
     ok, err = _require_admin_user()
+    if err:
+        return err
+    wanted, err = _wants_email(request.get_json(silent=True) or {})
     if err:
         return err
     try:
@@ -590,7 +619,7 @@ def distribute():
     except DistributionError as exc:
         return jsonify({"error": str(exc), "code": exc.code}), 409
     current_app.logger.warning("admin.distribute user_id=%s result=%s", session.get("user_id"), result)
-    return jsonify({"ok": True, **result})
+    return jsonify({"ok": True, **result, "emails": _queue_emails("reviewers_ready", wanted)})
 
 
 @admin_bp.post("/api/admin/distribute/reset")
@@ -604,6 +633,7 @@ def distribute_reset():
     if data.get("confirm") != "RESET":
         return jsonify({"error": 'Send {"confirm": "RESET"} to reset the distribution'}), 400
     deleted = current_app.services["distribution"].reset()
+    current_app.services["notifications"].reset(_ALL_NOTIFICATIONS)
     current_app.logger.warning("admin.distribute.reset user_id=%s deleted=%s", session.get("user_id"), deleted)
     return jsonify({"ok": True, "deleted": deleted})
 
@@ -745,6 +775,9 @@ def confirm_judges_pool():
     if err:
         return err
     data = request.get_json(silent=True) or {}
+    wanted, err = _wants_email(data)
+    if err:
+        return err
     try:
         result = current_app.services["ranking"].confirm(data.get("count"))
     except PoolError as exc:
@@ -752,19 +785,24 @@ def confirm_judges_pool():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     current_app.logger.warning("admin.judges_pool.confirmed user_id=%s result=%s", session.get("user_id"), result)
-    return jsonify({"ok": True, **result}), 201
+    return jsonify({"ok": True, **result, "emails": _queue_emails("judges_ready", wanted)}), 201
 
 
 @admin_bp.post("/api/admin/judges-pool/assign")
 def assign_judges_pool():
-    """Give every pool film to every judge again (idempotent; for judges added after the pool was set)."""
+    """Give every pool film to every judge again (idempotent; for judges added after the pool was set).
+    Judges who are new to the pool are emailed (`{"email": false}` to skip); those already emailed are not."""
     ok, err = _require_admin_user()
     if err:
         return err
+    wanted, err = _wants_email(request.get_json(silent=True) or {})
+    if err:
+        return err
     try:
-        return jsonify({"ok": True, **current_app.services["ranking"].assign_pool()})
+        result = current_app.services["ranking"].assign_pool()
     except PoolError as exc:
         return _pool_error(exc)
+    return jsonify({"ok": True, **result, "emails": _queue_emails("judges_ready", wanted)})
 
 
 @admin_bp.delete("/api/admin/judges-pool")
@@ -778,6 +816,7 @@ def clear_judges_pool():
         result = current_app.services["ranking"].clear_pool()
     except PoolError as exc:
         return _pool_error(exc)
+    current_app.services["notifications"].reset(("judges_ready", "judges_done"))
     current_app.logger.warning("admin.judges_pool.cleared user_id=%s", session.get("user_id"))
     return jsonify({"ok": True, **result})
 
@@ -817,6 +856,7 @@ def empty_db():
     if current_app.services["jobs"].is_running():
         return jsonify({"error": "Wait for the running background job to finish first"}), 409
     deleted = current_app.repos["films"].delete_all_with_ratings()
+    current_app.services["notifications"].reset(_ALL_NOTIFICATIONS)
     current_app.logger.warning("admin.db.emptied user_id=%s deleted=%s", session.get("user_id"), deleted)
     return jsonify({"ok": True, "deleted": deleted})
 
