@@ -1,28 +1,26 @@
-import sqlite3
 from typing import Optional
 
 from ..db import Database
-
-
-class AlreadyRated(Exception):
-    """The person has already submitted this film in this round (ratings are final)."""
 
 
 class RatingRepository:
     def __init__(self, db: Database):
         self.db = db
 
-    def submit(self, user_id: int, film_id: int, round: str, scores: dict[str, int], comment: str) -> int:
-        """Record a person's final rating for a film in one round and mark that assignment `rated`.
+    def submit(self, user_id: int, film_id: int, round: str, scores: dict[str, int], comment: str) -> dict:
+        """Create the person's rating of a film in one round, or replace it if they already have one,
+        and mark that assignment `rated`.
 
-        The rating row, its scores and the status change are one transaction, so a
-        crash can't leave half of it. Returns the rating id.
-        Raises LookupError if the film isn't assigned to the person and AlreadyRated
-        if they have already submitted it.
+        The rating row, its scores and the status change are one transaction, so a crash can't leave
+        half of it, and two saves of the same copy can't interleave (the last one wins). Replacing swaps
+        every score and the comment and sets `updated_at`; saving exactly what is already stored changes
+        nothing (so it is never shown as an edit). Returns `{"id": rating_id, "saved": ...}` where
+        `saved` is "created", "updated" or "unchanged". Raises LookupError if the film isn't assigned
+        to the person in that round.
         """
         conn = self.db.connect()
         try:
-            # IMMEDIATE: take the write lock first so two submits for one film can't interleave.
+            # IMMEDIATE: take the write lock first so two saves of one film can't interleave.
             conn.execute("BEGIN IMMEDIATE")
             try:
                 a = conn.execute(
@@ -31,27 +29,42 @@ class RatingRepository:
                 ).fetchone()
                 if a is None:
                     raise LookupError("This film is not assigned to you")
-                if a["status"] == "rated":
-                    raise AlreadyRated()
-                cur = conn.execute(
-                    "INSERT INTO ratings (user_id, film_id, round, comment) VALUES (?, ?, ?, ?)",
-                    (user_id, film_id, round, comment),
-                )
-                rating_id = int(cur.lastrowid)
-                conn.executemany(
-                    "INSERT INTO rating_scores (rating_id, category, score) VALUES (?, ?, ?)",
-                    [(rating_id, key, n) for key, n in scores.items()],
-                )
-                conn.execute(
-                    "UPDATE assignments SET status = 'rated', rated_at = datetime('now'), "
-                    "seen_at = COALESCE(seen_at, datetime('now')) WHERE user_id = ? AND film_id = ? AND round = ?",
+                row = conn.execute(
+                    "SELECT id, comment FROM ratings WHERE user_id = ? AND film_id = ? AND round = ?",
                     (user_id, film_id, round),
-                )
+                ).fetchone()
+                if row is None:
+                    cur = conn.execute(
+                        "INSERT INTO ratings (user_id, film_id, round, comment) VALUES (?, ?, ?, ?)",
+                        (user_id, film_id, round, comment),
+                    )
+                    rating_id, saved = int(cur.lastrowid), "created"
+                    conn.executemany(
+                        "INSERT INTO rating_scores (rating_id, category, score) VALUES (?, ?, ?)",
+                        [(rating_id, key, n) for key, n in scores.items()],
+                    )
+                    conn.execute(
+                        "UPDATE assignments SET status = 'rated', rated_at = datetime('now'), "
+                        "seen_at = COALESCE(seen_at, datetime('now')) WHERE user_id = ? AND film_id = ? AND round = ?",
+                        (user_id, film_id, round),
+                    )
+                else:
+                    rating_id = int(row["id"])
+                    old = {r["category"]: int(r["score"]) for r in conn.execute(
+                        "SELECT category, score FROM rating_scores WHERE rating_id = ?", (rating_id,))}
+                    if old == scores and row["comment"] == comment:
+                        saved = "unchanged"
+                    else:
+                        saved = "updated"
+                        conn.execute("UPDATE ratings SET comment = ?, updated_at = datetime('now') WHERE id = ?",
+                                     (comment, rating_id))
+                        conn.execute("DELETE FROM rating_scores WHERE rating_id = ?", (rating_id,))
+                        conn.executemany(
+                            "INSERT INTO rating_scores (rating_id, category, score) VALUES (?, ?, ?)",
+                            [(rating_id, key, n) for key, n in scores.items()],
+                        )
                 conn.commit()
-                return rating_id
-            except sqlite3.IntegrityError as exc:  # a rating row already exists
-                conn.rollback()
-                raise AlreadyRated() from exc
+                return {"id": rating_id, "saved": saved}
             except BaseException:
                 conn.rollback()
                 raise

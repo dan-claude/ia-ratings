@@ -65,20 +65,30 @@ class AssignmentRepository:
             (int(user_id),),
         )
 
-    def next_for_user(self, user_id: int) -> Optional[sqlite3.Row]:
+    def count_unrated_reviewing(self, user_id: int) -> int:
+        """How many reviewing-round films the person has not rated (used once reviewing is closed)."""
+        row = self.db.fetchone(
+            "SELECT COUNT(1) AS n FROM assignments WHERE user_id = ? AND round = 'reviewers' AND status != 'rated'",
+            (int(user_id),),
+        )
+        return int(row["n"]) if row else 0
+
+    def next_for_user(self, user_id: int, reviewing_open: bool = True) -> Optional[sqlite3.Row]:
         """The assignment to show next. The reviewers' round comes before the judges' round; within a
         round, one the person opened but did not finish (oldest first), otherwise a random one that
-        has not been opened yet. None when nothing is left."""
+        has not been opened yet. None when nothing is left. With `reviewing_open=False` (the judges'
+        pool has been chosen) the reviewing round is closed, so its unrated films are skipped."""
         return self.db.fetchone(
             """
             SELECT f.id AS film_id, a.status, a.round
             FROM assignments a
             JOIN films f ON f.id = a.film_id
             WHERE a.user_id = ? AND a.status IN ('assigned', 'seen')
+              AND (? OR a.round = 'judges')
             ORDER BY (a.round = 'judges') ASC, (a.status = 'seen') DESC, a.seen_at ASC, RANDOM()
             LIMIT 1
             """,
-            (int(user_id),),
+            (int(user_id), 1 if reviewing_open else 0),
         )
 
     def mark_seen(self, user_id: int, film_id: int, round: str) -> None:

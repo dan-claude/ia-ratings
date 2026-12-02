@@ -164,10 +164,12 @@ Film object:
   "archiveUrl": "https://archive.org/details/example_film_1923",
   "embedUrl": "https://archive.org/embed/example_film_1923",
   "status": "seen",
-  "round": "reviewers"
+  "round": "reviewers",
+  "locked": false
 }
 ```
-`round` says which copy this is (see below).
+`round` says which copy this is (see below). `locked` is true for a reviewing-round copy once the judges' pool exists:
+it can still be looked at but not rated or changed (see the ratings route).
 `title` falls back to the identifier. A film whose status is `rated` also has
 `"rating": { "scores": { "aesthetic": 10, "sound": 5, "appeal": 1 }, "comment": "…" }`
 (the caller's own submitted rating).
@@ -184,6 +186,8 @@ the client shows them as notices):
 - `no_films` — there are no films in the database at all
 - `no_assignments` — films exist but none is assigned to this user
 - `all_rated` — every film assigned to this user has been rated
+- `reviewing_closed` — the judges' pool has been chosen, and the only films left unrated are reviewing-round ones,
+  which can no longer be rated (films whose reviewing copy is locked are skipped by this route)
 
 ```json
 { "error": "No films have been assigned to you yet.", "code": "no_assignments" }
@@ -191,7 +195,8 @@ the client shows them as notices):
 
 ### GET /api/me/films — user (reviewers and judges)
 Every assignment of the caller with its status, alphabetical by title (case-insensitive; one row per assignment, so a pool
-film held in both rounds is listed twice, reviewing first). 403
+film held in both rounds is listed twice, reviewing first; each row has `locked`, true for a reviewing-round
+copy once the judges' pool exists). 403
 `{ "error": "Forbidden" }` if the caller holds neither the reviewer nor the judge role. Listing does
 **not** mark anything as seen.
 ```json
@@ -210,9 +215,11 @@ Errors: 400 for a bad `round`; 404 `{ "error": "Film not found" }` — no such f
 caller (in that round), or the caller has no reviewer/judge role.
 
 ### POST /api/films/<identifier>/ratings — user
-Submits the caller's **final** rating of one of their films. The rating, its three
-scores and the assignment's move to `rated` are written in one transaction. A
-rating cannot be changed afterwards.
+Saves the caller's rating of one of their films. The first save **creates** the rating and moves the assignment to
+`rated`; every later save of the same copy **replaces** it (all three scores and the comment) and sets its
+`updated_at`. It is one transaction, and two saves at once leave one whole rating (the last one wins). Saving exactly
+what is already stored changes nothing. A reviewing-round copy **can't be saved at all once the judges' pool exists**
+(the pool was chosen from those scores; clearing the pool reopens it); judging-round copies are always editable.
 
 Request:
 ```json
@@ -224,9 +231,9 @@ float or boolean) from 1 to 10; unknown category keys are rejected. `comment` is
 optional plain text (trimmed, at most 1000 characters; never shown to other
 reviewers or judges, only included in the admin export).
 
-Response 200 — `total` is the sum of the three scores (3–30):
+Response 200 — `total` is the sum of the three scores (3–30); `saved` is `created`, `updated` or `unchanged`:
 ```json
-{ "ok": true, "total": 16 }
+{ "ok": true, "total": 16, "saved": "created" }
 ```
 
 Errors:
@@ -236,7 +243,8 @@ Errors:
   `"comment is too long (maximum 1000 characters)"`
 - 400 — also `"round must be 'reviewers' or 'judges'"`
 - 404 — `"Film not found"` (no such film, not assigned to the caller in that round, or no role)
-- 409 — `"You have already submitted this film. Ratings can't be changed."` (that copy; the person's other round is unaffected)
+- 409 — `{ "error": "Reviewing is closed: the judges' pool has been chosen, so reviewing scores can't be changed.", "code": "reviewing_closed" }`
+  (a reviewing copy once the pool exists; nothing is changed, and the person's judging copy is unaffected)
 
 ---
 
@@ -401,7 +409,7 @@ Hand-assigned films count as extra reviews; they don't change the "2 per film" r
 #### DELETE /api/admin/assignments/<user_id>/<identifier> — admin
 Takes a film off a person's list. 200 `{ "ok": true }`. A person who holds the film in **both rounds** needs
 `?round=reviewers` or `?round=judges`. Errors: 400 (bad `round`, or `round` missing when they hold both), 404
-(unknown film, or not assigned to them), 409 (they have already rated it: ratings are final).
+(unknown film, or not assigned to them), 409 (they have already rated it: rated films stay on the person's list).
 
 ### Rankings and the judges' pool
 

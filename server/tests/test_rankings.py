@@ -201,7 +201,8 @@ def test_a_judge_who_also_reviewed_a_pool_film_gets_a_separate_judging_copy(app)
     nxt = c.get("/api/films/next").get_json()
     assert (nxt["identifier"], nxt["round"]) == ("f1", "judges")
     assert c.post("/api/films/f1/ratings", json={"scores": all_scores(1), "round": "judges"}).status_code == 200
-    assert c.post("/api/films/f1/ratings", json={"scores": all_scores(1), "round": "judges"}).status_code == 409
+    again = c.post("/api/films/f1/ratings", json={"scores": all_scores(1), "round": "judges"})
+    assert again.status_code == 200 and again.get_json()["saved"] == "unchanged"        # judging scores can still be changed
     assert app.repos["ratings"].get_for_user_film(rev_uid, 2)["scores"]["appeal"] == 9                   # reviewing rating unchanged
     assert app.repos["ratings"].get_for_user_film(rev_uid, 2, "judges")["scores"]["appeal"] == 1         # judging rating is its own
 

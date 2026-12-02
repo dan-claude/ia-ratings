@@ -163,9 +163,11 @@ def test_the_two_ratings_are_stored_and_read_separately(app):
     assert c.get("/api/films/f1?round=reviewers").get_json()["rating"]["comment"] == "as reviewer"
     assert c.get("/api/films/f1?round=judges").get_json()["rating"]["comment"] == "as judge"
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM ratings")["n"] == 2
-    # each is final in its own round
-    assert c.post("/api/films/f1/ratings", json={"scores": all_scores(1), "round": "judges"}).status_code == 409
-    assert c.post("/api/films/f1/ratings", json={"scores": all_scores(1)}).status_code == 409
+    # each can be changed on its own, without touching the other
+    assert c.post("/api/films/f1/ratings", json={"scores": all_scores(1), "round": "judges"}).get_json()["saved"] == "updated"
+    assert app.repos["ratings"].get_for_user_film(uid, fid, "reviewers")["scores"] == all_scores(8)
+    assert c.post("/api/films/f1/ratings", json={"scores": all_scores(2)}).get_json()["saved"] == "updated"    # no round = reviewing
+    assert app.repos["ratings"].get_for_user_film(uid, fid, "judges")["scores"] == all_scores(1)
 
 
 def test_next_gives_reviewing_films_before_judging_films(app):

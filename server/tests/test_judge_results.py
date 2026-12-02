@@ -63,8 +63,7 @@ def test_only_the_callers_own_ratings_of_pool_films_are_listed(app):
 def test_films_outside_the_pool_are_not_listed(app):
     admin, [(j, jid)] = pool_setup(app, 2)
     other = seed_film(app, "extra", "Extra")
-    app.repos["users"].set_roles(jid, ["judge", "reviewer"])
-    assign(app, jid, other)
+    app.repos["assignments"].add(jid, other, "judges")        # a judging-round film that is not in the pool
     rate(j, "extra", 9, 9, 9)
     assert [f["identifier"] for f in j.get("/api/me/results").get_json()["films"]] == []
 
@@ -89,7 +88,7 @@ def test_a_judge_who_also_reviewed_a_pool_film_rates_it_again_separately(app):
         ("f0", "reviewers", True, "rated"), ("f0", "judges", True, "assigned"), ("f1", "reviewers", False, "rated")]
     nxt = a.get("/api/films/next").get_json()
     assert (nxt["identifier"], nxt["round"], nxt["status"]) == ("f0", "judges", "seen")     # only the judging copy is left
-    # Posting without a round means the reviewing copy, which is already rated; the judging copy needs its round.
+    # Posting without a round means the reviewing copy, which is closed now that the pool exists; the judging copy needs its round.
     assert a.post("/api/films/f0/ratings", json={"scores": all_scores(1)}).status_code == 409
     assert a.post("/api/films/f0/ratings", json={"scores": {"aesthetic": 10, "sound": 10, "appeal": 9}, "comment": "judging round", "round": "judges"}).status_code == 200
     d = a.get("/api/me/results").get_json()

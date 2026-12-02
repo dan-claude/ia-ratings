@@ -1,8 +1,7 @@
 from flask import Blueprint, jsonify, current_app, request
 
 from ..auth_session import current_user_id
-from ..repositories.rating_repo import AlreadyRated
-from ..services.rating_service import NothingToRate
+from ..services.rating_service import NothingToRate, RatingLocked
 
 films_bp = Blueprint("films", __name__)
 
@@ -43,12 +42,12 @@ def rate(identifier: str):
         return err
     data = request.get_json(silent=True) or {}
     try:
-        total = current_app.services["rating"].submit_rating(
+        result = current_app.services["rating"].submit_rating(
             uid, identifier, data.get("scores"), data.get("comment"), data.get("round"))
-        return jsonify({"ok": True, "total": total})
+        return jsonify({"ok": True, **result})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
     except LookupError as e:
         return jsonify({"error": str(e)}), 404
-    except AlreadyRated:
-        return jsonify({"error": "You have already submitted this film. Ratings can't be changed."}), 409
+    except RatingLocked as e:
+        return jsonify({"error": str(e), "code": e.code}), 409

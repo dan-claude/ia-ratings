@@ -23,7 +23,7 @@ Production runs on Railway (new deployment being set up; URL to follow).
 - **Assigned films.** `GET /api/films/next` returns the person's next film: one they
   opened but didn't finish, else a random unopened one from the films assigned to
   them. Each assignment is `assigned`, `seen` or `rated`. A rating (three scores and an
-  optional comment of up to 1000 characters) is final.
+  optional comment of up to 1000 characters) can be changed later: reopen the film from *My films* and press *Update scores*. Reviewing scores lock once the admin confirms the judges' pool; judging scores stay editable.
 - **Judges' results.** After a judge's last film they see their own ranked list (highest total first, with their scores and comments) and can download it as a CSV (*My ranked films* at any time). Reviewers have no export.
 - **Progress per round.** Reviewers and judges see one progress bar per round (*Reviewing*, and *Judges' pool* once it exists): "12 of 24 rated". Someone holding both roles also sees a round label on each film and on the rating page.
 - **My films.** Reviewers and judges can open a list of all their films, each a link to that film's rating page, with its status: *unseen*, *seen* or *rated* (a rated film opens read-only showing their own scores and comment). The back button works.

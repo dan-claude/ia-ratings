@@ -5,7 +5,7 @@ from typing import Optional
 from ..categories import CATEGORIES, CATEGORY_KEYS, MAX_COMMENT_LENGTH, MAX_SCORE, MIN_SCORE
 from ..repositories.assignment_repo import ROUNDS, AssignmentRepository
 from ..repositories.film_repo import FilmRepository
-from ..repositories.rating_repo import AlreadyRated, RatingRepository
+from ..repositories.rating_repo import RatingRepository
 from ..repositories.user_repo import UserRepository
 from .csv_utils import csv_safe
 
@@ -16,6 +16,16 @@ class NothingToRate(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+class RatingLocked(Exception):
+    """The reviewing round is closed: the judges' pool has been chosen from the reviewers' scores, so
+    reviewing ratings can't be added or changed any more. `code` goes to the client."""
+
+    code = "reviewing_closed"
+
+    def __init__(self):
+        super().__init__("Reviewing is closed: the judges' pool has been chosen, so reviewing scores can't be changed.")
 
 
 class RatingService:
@@ -40,6 +50,13 @@ class RatingService:
         row = self.users.get_by_id(user_id)
         return bool(row) and bool(set(UserRepository.roles_of(row)) & {"reviewer", "judge"})
 
+    def _reviewing_closed(self) -> bool:
+        """The judges' pool exists, so the reviewing round is closed (clearing the pool reopens it)."""
+        return self.films.count_in_judges_pool() > 0
+
+    def _locked(self, round: str) -> bool:
+        return round == "reviewers" and self._reviewing_closed()
+
     def _resolve(self, user_id: int, film_id: int, round: Optional[str]):
         """The person's assignment of a film in `round`, or None if they don't have it. With no round
         given: their reviewing-round copy if they have one, otherwise their judging-round copy.
@@ -63,6 +80,7 @@ class RatingService:
             "embedUrl": f"https://archive.org/embed/{film['ia_identifier']}",
             "status": status,
             "round": round,
+            "locked": self._locked(round),     # true: shown but can't be rated or changed (reviewing is closed)
         }
         if status == "rated":
             payload["rating"] = self.ratings.get_for_user_film(user_id, int(film["id"]), round)
@@ -73,6 +91,7 @@ class RatingService:
         they hold neither the reviewer nor the judge role. Listing a film does not mark it seen."""
         if not self._can_rate(user_id):
             return None
+        closed = self._reviewing_closed()
         return [{
             "identifier": r["ia_identifier"],
             "title": r["title"] or r["ia_identifier"],
@@ -80,6 +99,7 @@ class RatingService:
             "status": r["status"],
             "round": r["round"],
             "in_judges_pool": bool(r["in_judges_pool"]),
+            "locked": closed and r["round"] == "reviewers",
         } for r in self.assignments.list_for_user(user_id)]
 
     def get_next_film(self, user_id: int) -> dict:
@@ -90,8 +110,12 @@ class RatingService:
             raise NothingToRate("no_films", "The film database hasn't been set up yet. An admin needs to import the films.")
         if self.assignments.count_for_user(user_id) == 0:
             raise NothingToRate("no_assignments", "No films have been assigned to you yet.")
-        nxt = self.assignments.next_for_user(user_id)
+        closed = self._reviewing_closed()
+        nxt = self.assignments.next_for_user(user_id, reviewing_open=not closed)
         if not nxt:
+            if closed and self.assignments.count_unrated_reviewing(user_id) > 0:
+                raise NothingToRate("reviewing_closed", "Reviewing is closed: the judges' pool has been chosen, so the "
+                                                        "films you hadn't rated can't be rated any more.")
             raise NothingToRate("all_rated", "You've rated every film assigned to you — thank you!")
         film = self.films.get_by_id(int(nxt["film_id"]))
         self.assignments.mark_seen(user_id, int(film["id"]), nxt["round"])
@@ -107,9 +131,10 @@ class RatingService:
         a = self._resolve(user_id, int(film["id"]), round) if film else None
         if not a:
             return None
-        if a["status"] == "assigned":
+        locked = self._locked(a["round"])
+        if a["status"] == "assigned" and not locked:        # (a closed film is only looked at, not "opened")
             self.assignments.mark_seen(user_id, int(film["id"]), a["round"])
-        status = "seen" if a["status"] == "assigned" else a["status"]
+        status = "seen" if a["status"] == "assigned" and not locked else a["status"]
         return self._film_payload(film, user_id, status, a["round"])
 
     def judge_results(self, user_id: int) -> dict:
@@ -150,11 +175,13 @@ class RatingService:
         row = self.users.get_by_id(user_id)
         return bool(row) and "judge" in UserRepository.roles_of(row)
 
-    def submit_rating(self, user_id: int, identifier: str, scores, comment=None, round: Optional[str] = None) -> int:
-        """Record the person's final rating of a film in one round. Returns their total (the sum of
-        the categories). Without `round` it is the reviewing copy if they have one, else the judging copy.
+    def submit_rating(self, user_id: int, identifier: str, scores, comment=None, round: Optional[str] = None) -> dict:
+        """Save the person's rating of a film in one round: the first time it is created, after that it
+        is replaced (scores can be changed). Returns `{"total": <sum of the categories>, "saved":
+        "created" | "updated" | "unchanged"}`. Without `round` it is the reviewing copy if they have one,
+        else the judging copy. Reviewing ratings can't be added or changed once the judges' pool exists.
 
-        ValueError: bad input (400). LookupError: not your film (404). AlreadyRated: (409).
+        ValueError: bad input (400). LookupError: not your film (404). RatingLocked: (409).
         """
         if not isinstance(scores, dict):
             raise ValueError("scores object required")
@@ -184,8 +211,10 @@ class RatingService:
         a = self._resolve(user_id, int(film["id"]), round) if film else None
         if not a:
             raise LookupError("Film not found")
-        self.ratings.submit(user_id, int(film["id"]), a["round"], validated, comment)
-        return sum(validated.values())
+        if self._locked(a["round"]):
+            raise RatingLocked()
+        result = self.ratings.submit(user_id, int(film["id"]), a["round"], validated, comment)
+        return {"total": sum(validated.values()), "saved": result["saved"]}
 
 
-__all__ = ["RatingService", "NothingToRate", "AlreadyRated"]
+__all__ = ["RatingService", "NothingToRate", "RatingLocked"]

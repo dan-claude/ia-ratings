@@ -1546,6 +1546,11 @@ function parseRoute() {
   return { view: 'rate' }
 }
 
+// The address of one copy of a film: the reviewing copy is #/film/<id>, the judging copy #/film/<id>/judges.
+function filmHref(f) {
+  return `#/film/${encodeURIComponent(f.identifier)}${f.round === 'judges' ? '/judges' : ''}`
+}
+
 // What the list calls each assignment status.
 const MY_STATUS_LABEL = { assigned: 'unseen', seen: 'seen', rated: 'rated' }
 
@@ -1595,7 +1600,7 @@ function MyFilmsScreen({ films, me }) {
       <h3 style={{ margin: '0 0 4px' }}>My films</h3>
       <div style={{ fontSize: 14, color: 'var(--text-2)', marginBottom: 8 }}>
         {films.length} film{films.length === 1 ? '' : 's'}: {count('rated')} rated, {count('seen')} seen, {count('assigned')} unseen.
-        Open any film to rate it. <a href="#/">Rate the next film</a>
+        Open any film to rate it, or to change a rating. <a href="#/">Rate the next film</a>
       </div>
       <RoundProgress rounds={roundsOf(films, me)} named={bothRoles} />
       {films.length === 0 ? <p style={{ color: 'var(--muted)' }}>No films have been assigned to you yet.</p> : (
@@ -1608,9 +1613,9 @@ function MyFilmsScreen({ films, me }) {
             <tbody>
               {shown.map((f) => (
                 <tr key={`${f.identifier}:${f.round}`}>
-                  <td><a href={`#/film/${encodeURIComponent(f.identifier)}${f.round === 'judges' ? '/judges' : ''}`}>{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
+                  <td><a href={filmHref(f)}>{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
                   {bothRoles && <td><RoundChip judges={f.round === 'judges'} /></td>}
-                  <td><StatusChip status={f.status} label={MY_STATUS_LABEL[f.status]} /></td>
+                  <td><StatusChip status={f.status} label={MY_STATUS_LABEL[f.status]} />{f.locked && <span style={{ marginLeft: 6, fontSize: 12, color: 'var(--muted)' }} title="The judges' pool has been chosen, so reviewing scores can't be changed">locked</span>}</td>
                 </tr>
               ))}
               {shown.length === 0 && <tr><td colSpan={bothRoles ? 3 : 2} style={{ color: 'var(--muted)' }}>You have rated every film.</td></tr>}
@@ -1628,7 +1633,7 @@ function MyFilmsScreen({ films, me }) {
 // ---------------------------------------------------------------------------
 
 // What the rating screen shows when /api/films/next has no film. These codes are not errors.
-const NOTICE_CODES = ['no_role', 'no_films', 'no_assignments', 'all_rated']
+const NOTICE_CODES = ['no_role', 'no_films', 'no_assignments', 'all_rated', 'reviewing_closed']
 
 export default function App() {
   const [me, setMe] = useState(null)
@@ -1653,7 +1658,7 @@ export default function App() {
 
   const [error, setError] = useState('')
   const [submitError, setSubmitError] = useState('')
-  const [confirmOpen, setConfirmOpen] = useState(false)   // "Are you sure?" before a final submit
+  const [saved, setSaved] = useState(null)               // what was just saved: { kind: 'next', title, total, href } or { kind: 'update' }
   const [submitting, setSubmitting] = useState(false)     // submit sent, next film not shown yet
   const [flash, setFlash] = useState('')                  // one-off message above the film
   const [results, setResults] = useState(null)            // a judge's own ranked list
@@ -1729,7 +1734,7 @@ export default function App() {
     setError(''); setNotice(null); setSubmitError('')
     const { ok, data } = await apiJson(`/api/films/${encodeURIComponent(identifier)}${round ? `?round=${round}` : ''}`)
     if (ok) {
-      setFilm(data); setScores({}); setComment('')
+      setFilm(data); setScores(data.rating?.scores || {}); setComment(data.rating?.comment || ''); setSaved(null)
       window.scrollTo(0, 0)
     } else {
       setFilm(null)
@@ -1752,8 +1757,8 @@ export default function App() {
       // Film, scores and comment change together, in one render: the old film and its
       // scores stay on screen until the next film has loaded (no flash of cleared scores).
       setFilm(data)
-      setScores({})
-      setComment('')
+      setScores(data.rating?.scores || {})
+      setComment(data.rating?.comment || '')
       window.scrollTo(0, 0)
     } else {
       setFilm(null)
@@ -1765,31 +1770,47 @@ export default function App() {
     }
   }
 
-  // Called after the person confirmed. The scores stay visible (buttons disabled) until the
-  // next film has loaded.
+  // Save the rating. The first save for a film carries on to the next film (the scores stay visible,
+  // buttons disabled, until it has loaded); changing a rating that was already saved stays on the page.
   async function submit() {
-    if (!film?.identifier || submitting) return
-    setSubmitError(''); setFlash('')
+    if (!film?.identifier || submitting || film.locked) return
+    setSubmitError(''); setFlash(''); setSaved(null)
     setSubmitting(true)
+    const wasRated = film.status === 'rated'
     const { ok, status, data } = await apiJson(`/api/films/${encodeURIComponent(film.identifier)}/ratings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ scores, comment, round: film.round })
     })
 
-    if (!ok && status !== 409) {
-      setSubmitting(false); setConfirmOpen(false)
+    if (!ok) {
+      setSubmitting(false)
       setSubmitError(data?.error || 'Submit failed')
+      if (status === 409) loadFilm(film.identifier, film.round)   // reviewing was closed in the meantime: show it locked
       return
     }
 
+    const note = { kind: 'next', title: film.title, total: data.total, href: filmHref(film) }
+    if (wasRated) {
+      setFilm({ ...film, rating: { scores, comment } })
+      setSaved({ kind: 'update', total: data.total })
+      loadMyFilms()
+      setSubmitting(false)
+      return
+    }
     await loadNextFilm()
     loadMyFilms()   // refresh the progress bars
     if (parseRoute().view !== 'rate') navigate('', { replace: true })   // opened from the list: carry on with the next film
-    setConfirmOpen(false)
+    setSaved(note)
     setSubmitting(false)
-    if (status === 409) setFlash('That film had already been submitted (scores can’t be changed). Here is your next film.')
   }
+
+  // The "Saved … · Change" note after a first save goes away by itself.
+  useEffect(() => {
+    if (saved?.kind !== 'next') return undefined
+    const t = setTimeout(() => setSaved((cur) => (cur === saved ? null : cur)), 12000)
+    return () => clearTimeout(t)
+  }, [saved])
 
   useEffect(() => {
     if (window.location.pathname === '/signin' && window.location.hash) {
@@ -1842,9 +1863,9 @@ export default function App() {
     loadedFor.current = key
     if (newPerson) {
       // A different person (e.g. after opening another sign-in link): drop everything of the last one.
-      setScores({}); setComment(''); setSubmitError(''); setResults(null); setMyFilms(null); setConfirmOpen(false)
+      setScores({}); setComment(''); setSubmitError(''); setResults(null); setMyFilms(null); setSaved(null)
     }
-    setFilm(null); setNotice(null); setError(''); setFlash('')
+    setFilm(null); setNotice(null); setError(''); setFlash(''); setSaved(null)
     setLoading(true)
     const run = {
       rate: () => Promise.all([loadNextFilm(), loadMyFilms()]),
@@ -1872,12 +1893,14 @@ export default function App() {
   const inRateView = route.view === 'rate' || route.view === 'film'
   const myFilmList = myFilms && !myFilms.error ? myFilms.films : null
   const canRate = !!me && (me.is_reviewer || me.is_judge)
-  // A film the person has already rated opens read-only, showing their own submitted rating.
-  const readOnly = film?.status === 'rated'
-  const shownScores = readOnly ? (film.rating?.scores || {}) : scores
-  const shownComment = readOnly ? (film.rating?.comment || '') : comment
-  const allChosen = !!film?.identifier && !readOnly && categories.length > 0 && categories.every((c) => Number.isInteger(scores[c.key]))
-  const total = categories.reduce((sum, c) => sum + (shownScores[c.key] || 0), 0)
+  // A film the person has already rated opens with their own saved rating, which they can change.
+  // Only a locked film (reviewing is closed once the judges' pool is chosen) can't be edited.
+  const locked = !!film?.locked
+  const rated = film?.status === 'rated'
+  const allChosen = !!film?.identifier && categories.length > 0 && categories.every((c) => Number.isInteger(scores[c.key]))
+  const total = categories.reduce((sum, c) => sum + (scores[c.key] || 0), 0)
+  // The person's other copy of this film (a pool film is rated once in each round), for the locked banner.
+  const judgingCopy = locked && myFilmList ? myFilmList.find((f) => f.identifier === film.identifier && f.round === 'judges') : null
 
   // Also when someone is already signed in: opening a new link means they want to switch accounts.
   if (window.location.pathname === '/signin' && (!me || signinToken)) {
@@ -1950,8 +1973,6 @@ export default function App() {
         .comment-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-top: 20px; }
         .comment-head h4 { margin: 0; font-size: 17px; }
         .comment-head small { color: var(--muted-2); }
-        .modal-backdrop { position: fixed; inset: 0; background: var(--overlay); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 1000; }
-        .modal { background: var(--surface); color: var(--text); border-radius: 10px; padding: 18px; width: 100%; max-width: 440px; box-shadow: 0 10px 30px var(--shadow); }
         @media (max-width: 768px) {
           .grid-table, .grid-table thead, .grid-table tbody, .grid-table th, .grid-table td, .grid-table tr { display: block; }
           .grid-table thead { display: none; }
@@ -2029,10 +2050,19 @@ export default function App() {
             <iframe className="player" src={film.embedUrl} allowFullScreen title={film.title} />
           ) : null}
 
-          {readOnly ? (
-            <div role="status" style={{ margin: '10px 0', padding: '10px 14px', border: '1px solid var(--ok-border)', background: 'var(--ok-bg)', borderRadius: 8 }}>
-              You rated this film. Scores can’t be changed.{' '}
-              <a href="#/films">Back to my films</a> · <a href="#/">Rate the next film</a>
+          {saved?.kind === 'next' ? (
+            <div role="status" style={{ margin: '10px 0', padding: '8px 12px', border: '1px solid var(--ok-border)', background: 'var(--ok-bg)', borderRadius: 8 }}>
+              Saved <strong>{saved.title}</strong> ({saved.total}) · <a href={saved.href}>Change</a>
+            </div>
+          ) : null}
+          {locked ? (
+            <div role="status" style={{ margin: '10px 0', padding: '10px 14px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8 }}>
+              <strong>Reviewing is closed.</strong> The judges' pool has been chosen, so {rated ? 'these scores' : 'this film'} can't be {rated ? 'changed' : 'rated'}.
+              {judgingCopy ? <> This film is also in the pool: your judging copy is separate. <a href={filmHref(judgingCopy)}>Open the judging copy</a></> : null}
+            </div>
+          ) : rated ? (
+            <div role="status" style={{ margin: '10px 0', padding: '8px 12px', border: '1px solid var(--ok-border)', background: 'var(--ok-bg)', borderRadius: 8 }}>
+              You rated this film. You can change your scores{film.round === 'judges' ? '' : " until the judges' pool is chosen"}.
             </div>
           ) : null}
 
@@ -2045,10 +2075,10 @@ export default function App() {
                   <button
                     key={n}
                     type="button"
-                    className={shownScores[c.key] === n ? 'chosen' : ''}
-                    aria-pressed={shownScores[c.key] === n}
-                    disabled={submitting || readOnly}
-                    onClick={() => setScores((prev) => ({ ...prev, [c.key]: n }))}
+                    className={scores[c.key] === n ? 'chosen' : ''}
+                    aria-pressed={scores[c.key] === n}
+                    disabled={submitting || locked}
+                    onClick={() => { setSaved((cur) => (cur?.kind === 'update' ? null : cur)); setScores((prev) => ({ ...prev, [c.key]: n })) }}
                   >
                     {n}
                   </button>
@@ -2061,8 +2091,8 @@ export default function App() {
           ))}
 
           <div className="total" aria-live="polite">
-            {allChosen || (readOnly && categories.every((c) => Number.isInteger(shownScores[c.key])))
-              ? <>Your score: <strong>{categories.map((c) => shownScores[c.key]).join(' + ')} = {total}</strong></>
+            {allChosen
+              ? <>Your score: <strong>{categories.map((c) => scores[c.key]).join(' + ')} = {total}</strong></>
               : <span style={{ color: 'var(--muted)', fontSize: 14 }}>Choose a score in every category to see your total.</span>}
           </div>
 
@@ -2071,21 +2101,30 @@ export default function App() {
             <small>(May be used in presentation)</small>
           </div>
           <textarea
-            value={shownComment}
-            onChange={(e) => setComment(e.target.value.slice(0, 1000))}
+            value={comment}
+            onChange={(e) => { setSaved((cur) => (cur?.kind === 'update' ? null : cur)); setComment(e.target.value.slice(0, 1000)) }}
             rows={5}
             disabled={submitting}
-            readOnly={readOnly}
+            readOnly={locked}
             aria-label="Comments on Film"
             style={{ display: 'block', width: '100%', boxSizing: 'border-box', font: 'inherit', padding: 8, marginTop: 6 }}
           />
-          {!readOnly && <div style={{ fontSize: 12, color: 'var(--muted)' }}>{comment.length} / 1000</div>}
+          {!locked && <div style={{ fontSize: 12, color: 'var(--muted)' }}>{comment.length} / 1000</div>}
 
-          {!readOnly && (
-            <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
-              <button className="btn-primary" onClick={() => setConfirmOpen(true)} disabled={!allChosen || submitting}>
-                {submitting ? 'Loading next film…' : 'Submit & Next'}
-              </button>
+          {locked ? (
+            <div style={{ marginTop: 14 }}><a href="#/films">Back to my films</a> · <a href="#/">Rate the next film</a></div>
+          ) : (
+            <div style={{ marginTop: 14 }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10 }}>
+                {saved?.kind === 'update' ? <span role="status" style={{ color: 'var(--ok)', fontSize: 14 }}>Saved just now ({saved.total})</span> : null}
+                {rated ? <a href="#/" style={{ fontSize: 14 }}>Next film</a> : null}
+                <button className="btn-primary" onClick={submit} disabled={!allChosen || submitting}>
+                  {submitting ? (rated ? 'Saving…' : 'Loading next film…') : (rated ? 'Update scores' : 'Submit & Next')}
+                </button>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--muted)', textAlign: 'right', marginTop: 6 }}>
+                You can change your scores later from <a href="#/films">My films</a>{film.round === 'judges' ? '.' : ", until the judges' pool is chosen."}
+              </div>
             </div>
           )}
 
@@ -2093,21 +2132,6 @@ export default function App() {
         </div>
       ) : null}
 
-      {confirmOpen ? (
-        <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget && !submitting) setConfirmOpen(false) }}>
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-            <h3 id="confirm-title" style={{ marginTop: 0 }}>Are you sure?</h3>
-            <p style={{ margin: '0 0 6px' }}>Scores cannot be changed after you submit.</p>
-            <p style={{ margin: '0 0 14px' }}><strong>{categories.map((c) => scores[c.key]).join(' + ')} = {total}</strong></p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button onClick={() => setConfirmOpen(false)} disabled={submitting}>Go back</button>
-              <button className="btn-primary" onClick={submit} disabled={submitting} autoFocus>
-                {submitting ? 'Submitting…' : 'Yes, submit'}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 }

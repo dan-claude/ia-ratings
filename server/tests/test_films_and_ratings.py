@@ -1,4 +1,4 @@
-"""What a reviewer or judge does: open films assigned to them and submit final ratings."""
+"""What a reviewer or judge does: open films assigned to them and submit ratings (which they can change later)."""
 import pytest
 
 from server.categories import CATEGORY_KEYS
@@ -53,7 +53,7 @@ def test_next_film_returns_film_details(app):
         "identifier": "f1", "title": "A Film", "creator": "Sam B", "description": "About it",
         "publicDomainWorks": "Nosferatu", "aiDisclosure": "Suno for music",
         "archiveUrl": "https://archive.org/details/f1", "embedUrl": "https://archive.org/embed/f1", "status": "seen",
-        "round": "reviewers",
+        "round": "reviewers", "locked": False,
     }
 
 
@@ -116,20 +116,20 @@ def test_next_film_is_random_among_the_remaining(app):
     assert rev.get("/api/films/next").get_json()["code"] == "all_rated"
 
 
-def test_rating_is_final_and_stored(app):
+def test_a_rating_is_stored_and_a_second_save_replaces_it(app):
     rev, rid = setup_reviewer(app)
     fid = seed_film(app, "f1")
     assign(app, rid, fid)
     r = rev.post("/api/films/f1/ratings", json={"scores": {"aesthetic": 10, "sound": 5, "appeal": 1}, "comment": "  Lovely  "})
-    assert r.status_code == 200 and r.get_json() == {"ok": True, "total": 16}
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "total": 16, "saved": "created"}
     stored = app.repos["ratings"].get_for_user_film(rid, fid)
     assert stored == {"scores": {"aesthetic": 10, "sound": 5, "appeal": 1}, "comment": "Lovely"}
-    again = rev.post("/api/films/f1/ratings", json={"scores": all_scores(2)})
-    assert again.status_code == 409
-    assert app.repos["ratings"].get_for_user_film(rid, fid)["scores"]["aesthetic"] == 10   # unchanged
+    again = rev.post("/api/films/f1/ratings", json={"scores": all_scores(2), "comment": "Changed my mind"})
+    assert again.status_code == 200 and again.get_json() == {"ok": True, "total": 6, "saved": "updated"}
+    assert app.repos["ratings"].get_for_user_film(rid, fid) == {"scores": all_scores(2), "comment": "Changed my mind"}
     # the rated film still opens, showing the person's own rating
     f = rev.get("/api/films/f1").get_json()
-    assert f["status"] == "rated" and f["rating"]["comment"] == "Lovely"
+    assert f["status"] == "rated" and f["rating"]["comment"] == "Changed my mind"
 
 
 def test_comment_is_optional(app):
@@ -206,9 +206,9 @@ def test_my_films_lists_assigned_films_with_status_alphabetically(app):
     rev.post("/api/films/c/ratings", json={"scores": all_scores()})  # rated
     d = rev.get("/api/me/films").get_json()
     assert d["films"] == [
-        {"identifier": "a", "title": "Apple", "creator": "Maker a", "status": "assigned", "round": "reviewers", "in_judges_pool": False},
-        {"identifier": "b", "title": "banana", "creator": "Maker b", "status": "seen", "round": "reviewers", "in_judges_pool": False},
-        {"identifier": "c", "title": "Cherry", "creator": "Maker c", "status": "rated", "round": "reviewers", "in_judges_pool": False},
+        {"identifier": "a", "title": "Apple", "creator": "Maker a", "status": "assigned", "round": "reviewers", "in_judges_pool": False, "locked": False},
+        {"identifier": "b", "title": "banana", "creator": "Maker b", "status": "seen", "round": "reviewers", "in_judges_pool": False, "locked": False},
+        {"identifier": "c", "title": "Cherry", "creator": "Maker c", "status": "rated", "round": "reviewers", "in_judges_pool": False, "locked": False},
     ]
 
 
@@ -246,4 +246,4 @@ def test_my_films_says_which_round_and_whether_the_film_is_in_the_judges_pool(ap
     app.repos["films"].set_judges_pool([fid])
     app.repos["assignments"].add(rid, fid, "judges")
     assert rev.get("/api/me/films").get_json()["films"] == [
-        {"identifier": "p1", "title": "Pool film", "creator": None, "status": "assigned", "round": "judges", "in_judges_pool": True}]
+        {"identifier": "p1", "title": "Pool film", "creator": None, "status": "assigned", "round": "judges", "in_judges_pool": True, "locked": False}]
