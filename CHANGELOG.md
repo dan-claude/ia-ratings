@@ -1,3 +1,12 @@
+## Unreleased (branch `round-2-emails`, round-2 steps 12 to 17)
+Everything from your list of 2026-12-02: automatic emails, Results tables and emailed backups. One commit per step.
+
+### Step 12: adding a person sends nothing; the record of automatic emails
+- **Adding a person sends nothing (item 1).** `POST /api/admin/users` creates the account and stops (`link` is `null`). The two choices are now opt-ins: `show_link: true` (a reusable link, once, with `expires_at`) and `send_email: true` (an emailed one-time link). The People page has an **After adding** choice (default: just add the account) and an **Emails** column showing each person's automatic emails with Retry for a failed one.
+- **Schema version 4: `notifications`.** One row per `(kind, person)` for the automatic emails (`reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`), unique so each is sent once; status `waiting` / `sent` / `failed` with Resend's reason. Internal: hidden from the DB browser and backups, wiped by a restore.
+- **A background sender** (`NotificationService`) sends the waiting emails one at a time with a pause (`EMAIL_MIN_INTERVAL`, default 0.6 s), waits out a Resend 429 and retries, records each outcome, throws away the unsent link of a failure, and carries on with waiting rows at startup. **Each person gets their own email with their own one-time link** (a shared message would share one login). `GET /api/admin/notifications` and `POST /api/admin/notifications/<kind>/send` (`only`: unsent / failed / all, optional `user_ids`) show and drive it. The emails themselves arrive in the next steps.
+- `MailError` now carries Resend's HTTP `status` and `retry_after`.
+
 ## Unreleased (branch `my-ranked-films`, round-2 step 11)
 Sterling's "make sure My ranked films does work", for everyone.
 - **What was wrong.** The page only listed *pool films a judge had rated*, so before a pool existed, or for a reviewer (who isn't a judge and got a 403), it said "0 of 0 films", even if they had rated films. The top-bar button was also judge-only.

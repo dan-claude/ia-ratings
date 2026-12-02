@@ -102,7 +102,7 @@ def test_email_is_off_without_settings_and_says_what_is_missing(app):
 
 def test_the_old_invite_still_gives_the_admin_a_link(app):
     admin, _ = make_user(app, "a@example.org", ["admin"])
-    r = admin.post("/api/admin/users", json={"email": "n@example.org", "roles": ["reviewer"]})
+    r = admin.post("/api/admin/users", json={"email": "n@example.org", "roles": ["reviewer"], "show_link": True})
     assert r.status_code == 201 and r.get_json()["link"]["path"].startswith("/signin#") and "email" not in r.get_json()
 
 
@@ -226,7 +226,7 @@ def test_garbage_tokens_are_refused(mail):
 
 def test_sending_a_link_leaves_the_existing_link_and_logins_alone(mail):
     app, fake, admin = mail
-    r = admin.post("/api/admin/users", json={"email": "old@example.org", "roles": ["reviewer"]})
+    r = admin.post("/api/admin/users", json={"email": "old@example.org", "roles": ["reviewer"], "show_link": True})
     old_token = r.get_json()["link"]["token"]
     person = app.test_client()
     assert person.post("/api/auth/signin", json={"token": old_token}).status_code == 200

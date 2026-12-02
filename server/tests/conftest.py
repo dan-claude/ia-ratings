@@ -24,3 +24,4 @@ def _no_real_email_settings(monkeypatch):
     """A developer's own Resend settings must never reach a test (or send real mail)."""
     for name in ("RESEND_API_KEY", "EMAIL_FROM", "PUBLIC_URL"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EMAIL_MIN_INTERVAL", "0")         # no pause between automatic emails in tests

@@ -32,7 +32,7 @@ Production runs on Railway (new deployment being set up; URL to follow).
   (manages everything, doesn't rate), *reviewer* and *judge* (both rate their own
   films). A user with no role sees no films.
 - **Sign-in is by personal magic link only.** An admin invites a person by email address
-  (People page → Invite) and either passes them the link or, with **Email them a one-time link** ticked, has the app email them a link that works once (see below). The link opens a
+  (People page → Add person). Adding a person **sends nothing**: reviewers are emailed their own link and film list when the films are handed out, and judges when the pool is confirmed. The admin can instead email a one-time link right away, or copy a link to pass on (see below). The link opens a
   page with a **Sign in** button (so chat and email apps that preview links can't use it),
   works repeatedly until the expiry date the admin chose, and is replaced or cancelled by
   the admin (which also logs that person out). There are no passwords, archive.org logins
@@ -42,7 +42,7 @@ Production runs on Railway (new deployment being set up; URL to follow).
 - **Admin pages** (admins only, a separate page from rating, reached with the top-bar **Admin** button; a sidebar grouped in the order things happen):
   - *Overview* — the contest as six stages (films imported, people invited, films handed out, reviews, judges' pool, judges rate) with done / now / locked badges and progress bars, a "next step" box, and a "needs attention" list (expired sign-in links, people with no role)
   - *Films* — film count and title-lookup progress, and the spreadsheet **import** (see below)
-  - *People* — invite people, filter by role, tick Admin / Reviewer / Judge, and manage sign-in links (new link, change expiry, cancel)
+  - *People* — add people (sends nothing unless you choose to), filter by role, tick Admin / Reviewer / Judge, manage sign-in links (new link, change expiry, cancel), and see which automatic emails each person has been sent (with Retry for a failed one)
   - *Progress* — hand the films out to reviewers (every film to 2 different reviewers, at random, once), the "N of M films fully reviewed" counter, a per-person table and a per-film table showing who still owes a review, with hand assign / remove
   - *Rankings and pool* — every film by average score (details, `rankings.csv`); once the pool is set, a **Judges' results** section ranks the pool films by the judges' own average (with the reviewers' average beside it, and `judges_results.csv`); choose the **judges' pool**: preview the top N, with a check that the cut-off isn't a tie, blocked until every film has both its reviews; confirming gives every judge all the pool films (judges never see scores)
   - *Exports and safety* — `ratings.csv` and `rankings.csv`, backup and restore, the database browser, and the **danger zone**: empty the film database, reset the distribution, clear the judges' pool (each says what it deletes and needs a typed confirmation)

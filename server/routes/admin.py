@@ -46,7 +46,7 @@ def _db_conn():
     return conn
 
 # Internal tables that must never be dumped, browsed or backed up (live logins and magic links).
-_HIDDEN_TABLES = {"user_sessions", "login_links", "email_login_tokens"}
+_HIDDEN_TABLES = {"user_sessions", "login_links", "email_login_tokens", "notifications"}
 
 
 def _list_tables(conn):
@@ -162,20 +162,22 @@ def list_users():
         return err
     users = current_app.services["links"].list_users()
     emailed = current_app.repos["email_tokens"].latest_states()
+    sent = current_app.services["notifications"].by_user()
     for u in users:
         e = emailed.get(u["id"])
         u["email_link"] = None if not e else {"state": e["state"], "sent_at": to_iso(e["sent_at"])}
+        u["emails"] = sent.get(u["id"], [])          # the automatic emails (films ready, ...) and how each went
     return jsonify(users)
 
 
 @admin_bp.post("/api/admin/users")
 def invite_user():
-    """Invite a person: create their account (with roles) and give them a way in.
-
-    Default: their first sign-in link is returned once (only its hash is stored) and the admin passes
-    it on. With `"send_email": true` no such link is made; a one-time link is emailed to the person
-    instead. The account exists either way: if the email can't be sent the response says so
-    (`email.sent` false, with the reason) and "Send link" can be tried again."""
+    """Add a person: create their account (with roles). **By default nothing else happens**: no link and no
+    email (reviewers are emailed when the films are handed out, judges when the pool is confirmed).
+    Two opt-ins: `"show_link": true` returns a personal reusable sign-in link once (only its hash is stored)
+    for the admin to pass on (`expires_at` sets how long it works); `"send_email": true` emails the person a
+    one-time link instead. The account exists either way: if the email can't be sent the response says
+    so (`email.sent` false, with the reason) and "Email link" can be tried again."""
     ok, err = _require_admin_user()
     if err:
         return err
@@ -192,6 +194,9 @@ def invite_user():
     send_email = data.get("send_email", False)
     if not isinstance(send_email, bool):
         return jsonify({"error": "send_email must be true or false"}), 400
+    show_link = data.get("show_link", False)
+    if not isinstance(show_link, bool):
+        return jsonify({"error": "show_link must be true or false"}), 400
     emails = current_app.services["email_links"]
     if send_email:
         try:
@@ -200,12 +205,12 @@ def invite_user():
             return jsonify({"error": str(exc), "code": "email_not_configured"}), 409
     try:
         res = current_app.services["links"].invite(
-            email, list(dict.fromkeys(roles)), data.get("expires_at"), issue_link=not send_email)
+            email, list(dict.fromkeys(roles)), data.get("expires_at"), issue_link=show_link)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except KeyError as exc:
         return jsonify({"error": exc.args[0]}), 409
-    current_app.logger.info("admin.invite user_id=%s invited=%s emailed=%s", session.get("user_id"), res["user_id"], send_email)
+    current_app.logger.info("admin.invite user_id=%s invited=%s emailed=%s link=%s", session.get("user_id"), res["user_id"], send_email, show_link)
     body = {"ok": True, "user": {"id": res["user_id"], "email": res["email"], "roles": res["roles"]}, "link": res["link"]}
     if send_email:
         body["email"] = {k: v for k, v in _send_link(res["user_id"], "invite").items() if k != "status"}
@@ -238,6 +243,38 @@ def email_link(user_id: int):
     if res["sent"]:
         return jsonify({"ok": True, "user_id": user_id, **res})
     return jsonify({"error": res["error"]}), res["status"]
+
+
+@admin_bp.get("/api/admin/notifications")
+def notifications_status():
+    """The automatic emails and how each went: per kind, how many are waiting / sent / failed and, per
+    person, the status with Resend's reason for a failure. `configured` says whether sending can work."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    return jsonify({"configured": current_app.services["email_links"].status(dev_url())["configured"],
+                    "kinds": current_app.services["notifications"].status()})
+
+
+@admin_bp.post("/api/admin/notifications/<kind>/send")
+def notifications_send(kind: str):
+    """Send, or send again, the automatic emails of one kind: `{"only": "unsent" | "failed" | "all",
+    "user_ids"?: [..]}` (default "unsent": everyone who has none yet). They are queued and sent in the
+    background; the status route shows progress. 409 if email isn't set up."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    try:
+        queued = current_app.services["notifications"].queue(
+            kind, data.get("only", "unsent"), data.get("user_ids"), dev_url())
+    except EmailNotConfigured as exc:
+        return jsonify({"error": str(exc), "code": "email_not_configured"}), 409
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    current_app.logger.info("admin.notifications.send user_id=%s kind=%s only=%s queued=%s",
+                            session.get("user_id"), kind, data.get("only", "unsent"), queued)
+    return jsonify({"ok": True, "kind": kind, "queued": queued})
 
 
 @admin_bp.get("/api/admin/email")
@@ -455,6 +492,7 @@ def db_restore():
                 conn.execute("DELETE FROM user_sessions")
                 conn.execute("DELETE FROM login_links")  # they point at user ids, which the restore replaces
                 conn.execute("DELETE FROM email_login_tokens")
+                conn.execute("DELETE FROM notifications")          # they point at user ids too
                 # A backup that replaces users or films but lacks a dependent table would leave
                 # that table's rows attached to the wrong people or films.
                 if tables_data.get("films") is not None or tables_data.get("users") is not None:

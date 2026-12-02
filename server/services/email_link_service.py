@@ -84,10 +84,12 @@ class EmailLinkService:
             raise EmailNotConfigured("Email is not set up: " + "; ".join(st["missing"]) + " must be set.")
         return st["public_url"]
 
-    def send_link(self, user_id: int, kind: str, fallback_url: Optional[str] = None) -> dict:
-        """Email the person a fresh one-time link. kind: "invite" (first time) or "link" (another one).
-        Raises LookupError (no such user), EmailNotConfigured, EmailThrottled or MailError (not sent:
-        the token is then thrown away, so no undelivered link exists)."""
+    def prepare_link(self, user_id: int, fallback_url: Optional[str] = None) -> dict:
+        """Make the person a fresh one-time link (7 days, works once) and return it with the person's row:
+        `{"user", "link", "token", "expires_at"}`. Their earlier unused one-time links stop working. The
+        throttle (1 a minute, 5 an hour per person) is checked and the token recorded in one step.
+        Raises LookupError (no such user), EmailNotConfigured or EmailThrottled. The caller must send the
+        link and call `discard(token)` if it could not be sent, so no undelivered link stays alive."""
         base = self.ensure_ready(fallback_url)
         user = self.users.get_by_id(user_id)
         if not user:
@@ -99,15 +101,27 @@ class EmailLinkService:
             if self.tokens.recent_count(user_id, 3600) >= MAX_PER_HOUR:
                 raise EmailThrottled("Too many links were emailed to this person in the last hour. Try again later.")
             token = self.tokens.issue(user_id, expires)
-        link = f"{base}/signin#{token}"
+        return {"user": user, "link": f"{base}/signin#{token}", "token": token, "expires_at": to_iso(expires)}
+
+    def discard(self, token: str) -> None:
+        """Throw away a prepared link that was not sent."""
+        self.tokens.discard(token)
+
+    def send_link(self, user_id: int, kind: str, fallback_url: Optional[str] = None) -> dict:
+        """Email the person a fresh one-time link. kind: "invite" (first time) or "link" (another one).
+        Raises LookupError (no such user), EmailNotConfigured, EmailThrottled or MailError (not sent:
+        the token is then thrown away, so no undelivered link exists)."""
+        prepared = self.prepare_link(user_id, fallback_url)
+        user = prepared["user"]
+        expires = prepared["expires_at"]
         roles = UserRepository.roles_of(user)
-        subject, text, html = self._compose(kind, link, expires, roles)
+        subject, text, html = self._compose(kind, prepared["link"], datetime.strptime(expires, "%Y-%m-%dT%H:%M:%SZ").strftime(_DB_FORMAT), roles)
         try:
             self.mailer.send(user["email"], subject, text, html)
         except MailError:
-            self.tokens.discard(token)
+            self.discard(prepared["token"])
             raise
-        return {"to": user["email"], "expires_at": to_iso(expires)}
+        return {"to": user["email"], "expires_at": expires}
 
     def request_link(self, email: str, fallback_url: Optional[str] = None) -> None:
         """Self-service: queue a link for whoever owns this address, if anyone does. Never reports

@@ -13,7 +13,14 @@ _ADDRESS_RE = re.compile(r"[^<>\r\n]{1,150}<[^<>@\s]+@[^<>@\s]+\.[^<>@\s]+>|[^<>
 
 
 class MailError(RuntimeError):
-    """The message could not be sent. `str(exc)` is safe to show an admin (never holds the API key)."""
+    """The message could not be sent. `str(exc)` is safe to show an admin (never holds the API key).
+    `status` is Resend's HTTP status when it answered, and `retry_after` the seconds it asked us to
+    wait (a 429), so a sender that has many messages to send can slow down and try again."""
+
+    def __init__(self, message: str, status: "int | None" = None, retry_after: "float | None" = None):
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
 
 
 def valid_sender(value: str) -> bool:
@@ -60,7 +67,13 @@ class ResendMailer:
         logger.warning("mail.failed status=%s detail=%s", r.status_code, detail)
         if r.status_code in (401, 403) and not detail:
             detail = "the API key was refused"
-        raise MailError(f"Resend refused the message ({r.status_code}): {detail}" if detail else f"Resend refused the message ({r.status_code})")
+        retry_after = None
+        try:
+            retry_after = float(getattr(r, "headers", {}).get("retry-after"))
+        except (TypeError, ValueError):
+            pass
+        raise MailError(f"Resend refused the message ({r.status_code}): {detail}" if detail else f"Resend refused the message ({r.status_code})",
+                        status=r.status_code, retry_after=retry_after)
 
 
 class ConsoleMailer:

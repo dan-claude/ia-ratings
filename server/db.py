@@ -8,7 +8,7 @@ from typing import Any, Iterable, Optional
 # v1-v9 were deleted): `_SCHEMA` below is version 1 and must never change, because production
 # databases were created from it. Every later change is a step in `_MIGRATIONS`, applied in
 # order to a database at the previous version (a new database gets the baseline and then all steps).
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Tables the old (pre-rewrite) app created and the new schema does not have.
 # Finding one means the file is from the old app.
@@ -198,7 +198,25 @@ DROP TABLE ratings;
 ALTER TABLE ratings_new RENAME TO ratings;
 CREATE INDEX idx_ratings_film ON ratings(film_id);
 """
-_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3}
+# Version 4: the record of the automatic emails (films ready, all films reviewed, ...). One row per email
+# the app intends to send to one person, so each is sent once: `(kind, user_id)` is unique. Internal:
+# never dumped, browsed or backed up (see _HIDDEN_TABLES in routes/admin.py).
+_MIGRATION_4 = """
+CREATE TABLE notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'sent', 'failed')),
+  error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  sent_at TEXT,
+  UNIQUE (kind, user_id),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE INDEX idx_notifications_status ON notifications(status, id);
+"""
+
+_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4}
 
 
 class Database:

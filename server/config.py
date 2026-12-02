@@ -21,6 +21,13 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        return max(0.0, float(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class Settings:
     db_path: str = _env("DB_PATH", _DEFAULT_DB_PATH)
@@ -42,6 +49,10 @@ class Settings:
     # also be set, because links in emails are built from it.
     resend_api_key: str = _env("RESEND_API_KEY", "")
     email_from: str = _env("EMAIL_FROM", "")
+
+    # Seconds to wait between two automatic emails (films ready, ...), so a hundred of them don't
+    # exceed Resend's requests-per-second limit. Tests set it to 0.
+    email_min_interval: float = field(default_factory=lambda: _env_float("EMAIL_MIN_INTERVAL", 0.6))
 
     # How many reverse proxies sit in front of the app (Railway: 1). Only then is the
     # X-Forwarded-For header trusted, so the login rate limit sees each client's own

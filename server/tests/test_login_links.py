@@ -18,7 +18,7 @@ def token_of(res):
 
 
 def invite(admin, email="new@example.com", roles=("reviewer",), **extra):
-    return admin.post("/api/admin/users", json={"email": email, "roles": list(roles), **extra})
+    return admin.post("/api/admin/users", json={"email": email, "roles": list(roles), "show_link": True, **extra})
 
 
 def expire(app, token_hash_like=None, when="-1 day"):

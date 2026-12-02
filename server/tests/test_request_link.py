@@ -90,7 +90,7 @@ def test_the_answer_does_not_wait_for_the_send(mail):
 
 def test_it_keeps_the_users_existing_link_and_logins(mail):
     app, fake, admin = mail
-    r = admin.post("/api/admin/users", json={"email": "new@example.org", "roles": ["reviewer"]})
+    r = admin.post("/api/admin/users", json={"email": "new@example.org", "roles": ["reviewer"], "show_link": True})
     old_token = r.get_json()["link"]["token"]
     person = app.test_client()
     assert person.post("/api/auth/signin", json={"token": old_token}).status_code == 200

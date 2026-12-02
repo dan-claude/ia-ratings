@@ -54,8 +54,9 @@ Used by the Railway health check.
 
 ## Sign-in and session
 
-Sign-in is by **magic link** only. An admin invites a person (`POST /api/admin/users`) and
-passes them a link of the form `https://<site>/signin#<secret>`. The secret is in the URL
+Sign-in is by **magic link** only. An admin adds a person (`POST /api/admin/users`), which by itself sends nothing;
+the person gets a link when the films are handed out (an automatic email, see *Automatic emails*), or when the admin
+chooses `show_link` / `send_email`. A link looks like `https://<site>/signin#<secret>`. The secret is in the URL
 fragment (never sent to the server on page load). The `/signin` page shows a **Sign in**
 button, and only pressing it calls `POST /api/auth/signin`. A link can be used repeatedly
 until it expires or is cancelled; a new link cancels the old one.
@@ -540,26 +541,27 @@ secret is never included. Each row also has `email_link`: `null`, or `{ "state":
 "expired", "sent_at": "2026-12-01T10:00:00Z" }` for the most recent one-time link emailed to them.
 
 #### POST /api/admin/users — admin
-Invites a person: creates the account and gives them a way in. By default that is a first
-(reusable) link which is returned once for the admin to pass on. With `"send_email": true`
-no such link is made: a **one-time** link is emailed to the person instead (see below).
+Adds a person: creates the account. **By default nothing else happens**: no link is made and nothing is
+emailed (`link` is `null`). Two separate opt-ins: `"show_link": true` makes a first (reusable) link, returned
+once for the admin to pass on; `"send_email": true` emails the person a **one-time** link instead (see below).
+Both may be given.
 ```json
-{ "email": "rev@example.com", "roles": ["reviewer"], "expires_at": "2026-12-25" }
+{ "email": "rev@example.com", "roles": ["reviewer"], "show_link": true, "expires_at": "2026-12-25" }
 ```
 `email` is required (stored lower-case). `roles` (default none) are from `admin`, `reviewer`,
 `judge`. `expires_at` is optional: a date `YYYY-MM-DD` (end of that day, UTC) or an ISO-8601
-date-time; it must be in the future; the default is 30 days from now.
+date-time; it must be in the future; the default is 30 days from now (only used with `show_link`).
 
-201 — the secret appears **only here**:
+201 with `show_link: true` — the secret appears **only here**:
 ```json
 { "ok": true, "user": { "id": 2, "email": "rev@example.com", "roles": ["reviewer"] },
   "link": { "token": "<secret>", "path": "/signin#<secret>", "expires_at": "2026-12-25T23:59:59Z" } }
 ```
 The client builds the address as its own origin plus `path`.
-Errors: 400 (invalid email, unknown role, bad `expires_at`, `send_email` not a boolean), 409 (the email
+Errors: 400 (invalid email, unknown role, bad `expires_at`, `send_email` or `show_link` not a boolean), 409 (the email
 already has an account, or `send_email` is true and email is not set up: `code` `email_not_configured`).
 
-**With `"send_email": true`** (`expires_at` is ignored) the account is created, `link` is `null`, and the
+**With `"send_email": true`** (and no `show_link`) the account is created, `link` is `null`, and the
 response has the outcome of the email:
 ```json
 { "ok": true, "user": { "id": 3, "email": "new@example.com", "roles": ["reviewer"] }, "link": null,
@@ -570,6 +572,33 @@ If Resend refuses the message or can't be reached the account still exists and t
 The emailed link is `<PUBLIC_URL>/signin#<secret>`; it works **once** and for 7 days. Opening it only shows the
 Sign in page; pressing the button (`POST /api/auth/signin`) uses it up. The address in it is always the
 configured `PUBLIC_URL`, never taken from the request.
+
+#### GET /api/admin/users — the `emails` field
+Each user also has `emails`: the automatic emails sent or queued for them, `[ { "kind": "reviewers_ready",
+"status": "sent", "error": null, "sent_at": "2026-12-02T10:02:00Z" } ]` (`status` is `waiting`, `sent` or `failed`).
+
+### Automatic emails
+
+Some emails are sent by the app itself: *films are ready* (to each reviewer), *all films reviewed* (to each admin),
+*films to judge* (to each judge), *judges are done* (to each admin). Each is one row per person in a record, so it
+is sent **once**. They are queued and sent in the background, one at a time with a short pause (Resend limits
+requests per second; a 429 is waited out and retried), each with that person's **own** one-time sign-in link.
+Kinds: `reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`.
+
+#### GET /api/admin/notifications — admin
+```json
+{ "configured": true,
+  "kinds": { "reviewers_ready": { "waiting": 0, "sent": 22, "failed": 2,
+      "people": [ { "user_id": 5, "email": "bob@example.org", "status": "failed",
+                    "error": "Resend refused the message (422): the address is not valid.", "sent_at": null } ] },
+    "all_reviewed": { "waiting": 0, "sent": 0, "failed": 0, "people": [] }, "...": "..." } }
+```
+
+#### POST /api/admin/notifications/<kind>/send — admin
+Send, or send again: `{ "only": "unsent" | "failed" | "all", "user_ids": [5] }` (both optional; the default
+`only` is `unsent`: people who have none of this kind yet). 200 `{ "ok": true, "kind": "...", "queued": 2 }`.
+`failed` retries failed ones; `all` redoes everyone, even those already sent (each gets a fresh link). Errors:
+400 (unknown kind, `only` or `user_ids`), 409 `email_not_configured`.
 
 #### POST /api/admin/users/<id>/email-link — admin
 Emails the person a fresh one-time link (no body). Their existing reusable link and logins are left alone;

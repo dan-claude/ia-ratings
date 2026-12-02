@@ -65,6 +65,11 @@ class AssignmentRepository:
             (int(user_id),),
         )
 
+    def user_ids_in_round(self, round: str) -> list[int]:
+        """Everyone who holds at least one film in this round."""
+        return [int(r["user_id"]) for r in self.db.fetchall(
+            "SELECT DISTINCT user_id FROM assignments WHERE round = ?", (round,))]
+
     def count_by_round(self, user_id: int) -> dict[str, int]:
         """How many assignments the person holds in each round, e.g. {"reviewers": 25, "judges": 20}
         (a round they have nothing in is missing)."""

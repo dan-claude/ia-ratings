@@ -40,6 +40,7 @@ from server.repositories.assignment_repo import AssignmentRepository
 from server.repositories.film_repo import FilmRepository
 from server.repositories.email_token_repo import EmailTokenRepository
 from server.repositories.login_link_repo import LoginLinkRepository
+from server.repositories.notification_repo import NotificationRepository
 from server.repositories.rating_repo import RatingRepository
 from server.repositories.session_repo import SessionRepository
 from server.repositories.user_repo import UserRepository
@@ -51,6 +52,7 @@ from server.services.import_service import ImportService
 from server.services.job_service import JobService
 from server.services.login_link_service import LoginLinkService
 from server.services.mailer import ConsoleMailer, ResendMailer, valid_sender
+from server.services.notification_service import NotificationService
 from server.services.ranking_service import RankingService
 from server.services.rating_service import RatingService
 from server.services.summary_service import SummaryService
@@ -156,6 +158,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     sessions = SessionRepository(db)
     login_links = LoginLinkRepository(db)
     email_tokens = EmailTokenRepository(db)
+    notification_repo = NotificationRepository(db)
 
     # --- Services ---
     ia = InternetArchiveService()
@@ -174,6 +177,9 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         if settings.resend_api_key:
             logger.warning("RESEND_API_KEY is set but EMAIL_FROM is missing or not a valid address: email is off")
     email_links = EmailLinkService(users, email_tokens, mailer, settings.public_url, settings.email_from)
+    notifications = NotificationService(notification_repo, users, assignments, email_links, mailer,
+                                        min_interval=settings.email_min_interval)
+    notifications.resume()    # carry on with emails that were still waiting when the app last stopped
     distribution = DistributionService(users, films, assignments)
     ranking = RankingService(users, films, assignments, ratings, distribution)
 
@@ -188,6 +194,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         "sessions": sessions,
         "login_links": login_links,
         "email_tokens": email_tokens,
+        "notifications": notification_repo,
     }
     app.services = {
         "ia": ia,
@@ -197,6 +204,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         "summary": summary,
         "links": links,
         "email_links": email_links,
+        "notifications": notifications,
         "distribution": distribution,
         "ranking": ranking,
     }
