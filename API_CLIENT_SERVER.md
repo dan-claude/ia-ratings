@@ -146,6 +146,12 @@ Keys: `aesthetic`, `sound`, `appeal`. Every score is a whole number `min`–`max
 People only ever see films **assigned to them** (by the admin's distribution button or by hand). Each assignment has a
 status: `assigned` (handed out, not opened), `seen` (opened) or `rated` (submitted).
 
+Assignments and ratings are **per round**: `reviewers` (the large pool) or `judges` (the judges' pool). A person who is both
+a reviewer and a judge holds a pool film **twice**, once in each round, and rates each copy separately; the two ratings are
+never added or averaged together. Where a route takes a `round` and it is omitted, it means the person's reviewing copy if
+they have one, otherwise their judging copy. A `round` other than `reviewers` / `judges` is a 400; a round the person
+doesn't hold is a 404.
+
 Film object:
 ```json
 {
@@ -157,17 +163,20 @@ Film object:
   "aiDisclosure": "Suno for the music",
   "archiveUrl": "https://archive.org/details/example_film_1923",
   "embedUrl": "https://archive.org/embed/example_film_1923",
-  "status": "seen"
+  "status": "seen",
+  "round": "reviewers"
 }
 ```
+`round` says which copy this is (see below).
 `title` falls back to the identifier. A film whose status is `rated` also has
 `"rating": { "scores": { "aesthetic": 10, "sound": 5, "appeal": 1 }, "comment": "…" }`
 (the caller's own submitted rating).
 
 ### GET /api/films/next — user
 The film to rate next, from the caller's own assignments with status `assigned` or
-`seen`: a film they opened but did not submit comes back first (oldest first);
-otherwise a **random** unopened one. Returning a film marks it `seen` (first time only).
+`seen`. The **reviewing round comes before the judging round**; within a round, a film they opened but did not
+submit comes back first (oldest first), otherwise a **random** unopened one. Returning a film marks that copy
+`seen` (first time only). The response carries the copy's `round`.
 
 Errors (all 404, with a machine-readable `code`; they are not failures as such and
 the client shows them as notices):
@@ -181,7 +190,8 @@ the client shows them as notices):
 ```
 
 ### GET /api/me/films — user (reviewers and judges)
-Every film assigned to the caller with its status, alphabetical by title (case-insensitive). 403
+Every assignment of the caller with its status, alphabetical by title (case-insensitive; one row per assignment, so a pool
+film held in both rounds is listed twice, reviewing first). 403
 `{ "error": "Forbidden" }` if the caller holds neither the reviewer nor the judge role. Listing does
 **not** mark anything as seen.
 ```json
@@ -189,15 +199,15 @@ Every film assigned to the caller with its status, alphabetical by title (case-i
                "round": "reviewers", "in_judges_pool": false } ] }
 ```
 `status` is `assigned`, `seen` or `rated` (the client labels them *unseen*, *seen*, *rated*).
-`round` is `reviewers` or `judges` (the assignment's round; a judge who reviewed a pool film keeps
-`reviewers`) and `in_judges_pool` says whether the film is in the judges' pool; the client uses them
-for the per-round progress bars and round labels.
+`round` is `reviewers` or `judges` (the assignment's round) and `in_judges_pool` says whether the film is in the
+judges' pool; the client uses `round` for the per-round progress bars, round labels and the link to each copy.
 
 ### GET /api/films/<identifier> — user
-One of the caller's own films (marks an unopened one `seen`).
+One of the caller's own films (marks an unopened one `seen`). Optional `?round=reviewers|judges` picks the copy
+(default: the reviewing copy if they have one, else the judging copy).
 
-Errors: 404 `{ "error": "Film not found" }` — no such film, not assigned to the
-caller, or the caller has no reviewer/judge role.
+Errors: 400 for a bad `round`; 404 `{ "error": "Film not found" }` — no such film, not assigned to the
+caller (in that round), or the caller has no reviewer/judge role.
 
 ### POST /api/films/<identifier>/ratings — user
 Submits the caller's **final** rating of one of their films. The rating, its three
@@ -206,8 +216,9 @@ rating cannot be changed afterwards.
 
 Request:
 ```json
-{ "scores": { "aesthetic": 10, "sound": 5, "appeal": 1 }, "comment": "Optional text" }
+{ "scores": { "aesthetic": 10, "sound": 5, "appeal": 1 }, "comment": "Optional text", "round": "judges" }
 ```
+`round` is optional (see above); it says which copy is being rated.
 Every category must be present, each a whole number (JSON integer, not a string,
 float or boolean) from 1 to 10; unknown category keys are rejected. `comment` is
 optional plain text (trimmed, at most 1000 characters; never shown to other
@@ -223,18 +234,18 @@ Errors:
   `"Missing score for: <key>"`, `"Score for <key> must be a whole number"`,
   `"Score for <key> must be 1-10"`, `"comment must be text"`,
   `"comment is too long (maximum 1000 characters)"`
-- 404 — `"Film not found"` (no such film, not assigned to the caller, or no role)
-- 409 — `"You have already submitted this film. Ratings can't be changed."`
+- 400 — also `"round must be 'reviewers' or 'judges'"`
+- 404 — `"Film not found"` (no such film, not assigned to the caller in that round, or no role)
+- 409 — `"You have already submitted this film. Ratings can't be changed."` (that copy; the person's other round is unaffected)
 
 ---
 
 ### Judge results (judges only)
 
-A judge's own ranked list of the **judges' pool** films they have rated. Requires the `judge` role
+A judge's own ranked list of the **judges' pool** films they have rated **in the judging round**. Requires the `judge` role
 (401 if not logged in, 403 `{ "error": "Forbidden" }` otherwise; admins and reviewers without the
-judge role are refused). A judge who reviewed a pool film in the reviewing round has that rating
-in their list (they don't rate it again). Only the caller's own scores are returned: nothing about
-other people's ratings or any averages.
+judge role are refused). A judge's reviewing-round rating of a pool film is separate and is not in this list.
+Only the caller's own scores are returned: nothing about other people's ratings or any averages.
 
 #### GET /api/me/results — judge
 ```json
@@ -244,8 +255,7 @@ other people's ratings or any averages.
                "scores": { "aesthetic": 10, "sound": 9, "appeal": 8 }, "total": 27,
                "comment": "Lovely work.", "round": "judges" } ] }
 ```
-`round` is `reviewers` for a film the judge rated in the reviewing round (kept as their judges' rating),
-otherwise `judges`. Highest `total` first; equal totals share a rank (1, 2, 2, 4) and are listed alphabetically by
+`round` is always `judges` here. Highest `total` first; equal totals share a rank (1, 2, 2, 4) and are listed alphabetically by
 title. `complete` is true when the judge has rated every pool film (the client then shows this
 list right after their last submit). With no pool yet, `pool_size` is 0 and `films` is empty.
 
@@ -389,8 +399,9 @@ they already had it. Errors: 400 (bad body, or the user holds neither role), 404
 Hand-assigned films count as extra reviews; they don't change the "2 per film" rule.
 
 #### DELETE /api/admin/assignments/<user_id>/<identifier> — admin
-Takes a film off a person's list. 200 `{ "ok": true }`. Errors: 404 (unknown film, or not assigned
-to them), 409 (they have already rated it: ratings are final).
+Takes a film off a person's list. 200 `{ "ok": true }`. A person who holds the film in **both rounds** needs
+`?round=reviewers` or `?round=judges`. Errors: 400 (bad `round`, or `round` missing when they hold both), 404
+(unknown film, or not assigned to them), 409 (they have already rated it: ratings are final).
 
 ### Rankings and the judges' pool
 
@@ -401,8 +412,8 @@ never as rounded decimals. Equal averages share a rank (1, 2, 2, 4) and are list
 Judges never see any scores or averages (no judge-facing route returns them).
 
 Assignments carry a `round`: `reviewers` (distribution, hand-assigned) or `judges` (the pool).
-A person has one assignment per film, so a **judge who already reviewed a pool film keeps that
-rating and does not rate it again** (confirming the pool leaves their assignment untouched).
+A person has one assignment per film **per round**, so a **judge who also reviewed a pool film gets a separate
+judging copy and rates it again**; their reviewing rating is untouched and never counted as a judging rating.
 
 #### GET /api/admin/rankings — admin
 ```json
@@ -429,8 +440,8 @@ only (judges never see averages). 409 `no_pool` before a pool is set.
 ```
 Only ratings submitted so far count, so `reviews` is how many judges have rated the film (`average` is
 `total / reviews` for display; ranking compares the exact fraction; films no judge has rated come
-last with `rank` and `average` null). A judge's rating counts whichever round it was made in (a judge
-who reviewed a pool film keeps that rating) and only people who currently hold the judge role count.
+last with `rank` and `average` null). Only **judging-round** ratings count (a judge's reviewing rating of the same
+film is separate) and only people who currently hold the judge role count.
 `ratings` is the number of judge ratings in, `complete` is true when every judge has rated every pool film.
 
 #### GET /api/admin/judges-pool/results.csv — admin
@@ -495,9 +506,10 @@ submitted rating, newest first. Text cells (`user_email`, `identifier`, `title`,
 that start with `=`, `+`, `-` or `@` are prefixed with `'` so spreadsheet apps don't
 evaluate them. Columns:
 
-`created_at, user_email, identifier, title, aesthetic, sound, appeal, total, comment`
+`created_at, user_email, round, identifier, title, aesthetic, sound, appeal, total, comment`
 
-(`total` is the sum of the three scores.)
+(`round` is `reviewers` or `judges`: a person who is both has one row per round for a pool film; `total` is the sum
+of the three scores.)
 
 ### User management
 
@@ -623,12 +635,13 @@ Downloads the whole database as JSON
 {
   "app": "ia_ratings",
   "format_version": 2,
-  "schema_version": 1,
+  "schema_version": 3,
   "exported_at": "2026-11-03T19:00:00Z",
   "tables": { "users": [ { "id": 1, "...": "..." } ], "films": [] }
 }
 ```
-Backups of the old app (`format_version` 1) cannot be restored (400 with an explanatory message). Login sessions and
+Restore also accepts backups from earlier schema versions (1 and 2). A backup older than version 3 has no `round` on
+its ratings: each rating takes the round of its assignment. Backups of the old app (`format_version` 1) cannot be restored (400 with an explanatory message). Login sessions and
 magic links are never included.
 
 #### POST /api/admin/db/restore — admin, destructive

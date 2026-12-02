@@ -95,8 +95,8 @@ def test_ratings_csv_has_scores_totals_and_comments(app):
     r = admin.get("/api/admin/ratings.csv")
     assert r.mimetype == "text/csv"
     rows = list(csv.reader(io.StringIO(r.get_data(as_text=True))))
-    assert rows[0] == ["created_at", "user_email", "identifier", "title", "aesthetic", "sound", "appeal", "total", "comment"]
-    assert rows[1][1:] == ["r@example.com", "f1", "Film One", "10", "5", "1", "16", "Nice, \"quoted\"\nline"]
+    assert rows[0] == ["created_at", "user_email", "round", "identifier", "title", "aesthetic", "sound", "appeal", "total", "comment"]
+    assert rows[1][1:] == ["r@example.com", "reviewers", "f1", "Film One", "10", "5", "1", "16", "Nice, \"quoted\"\nline"]
     assert len(rows) == 2
 
 
@@ -107,7 +107,7 @@ def test_backup_and_restore_round_trip(app):
     assign(app, rid, fid)
     rev.post("/api/films/f1/ratings", json={"scores": all_scores(), "comment": "hi"})
     backup = json.loads(admin.get("/api/admin/db/backup").data)
-    assert backup["format_version"] == 2 and backup["schema_version"] == 2
+    assert backup["format_version"] == 2 and backup["schema_version"] == 3
     assert set(backup["tables"]) == {"schema_migrations", "users", "films", "assignments", "ratings", "rating_scores"}
     assert "password_hash" in backup["tables"]["users"][0]       # (existing behaviour: column exists, always empty now)
 

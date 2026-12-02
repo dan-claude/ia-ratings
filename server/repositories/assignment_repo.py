@@ -6,16 +6,20 @@ from ..db import Database
 # Order of progress. `assigned` -> `seen` -> `rated`; a status never goes backwards.
 STATUSES = ("assigned", "seen", "rated")
 
+# The two rounds. A person can hold one assignment per film *per round* (a reviewer and judge
+# gets a pool film twice, once in each round, and rates it separately each time).
+ROUNDS = ("reviewers", "judges")
+
 
 class AssignmentRepository:
-    """Which films each person has to rate, and how far they are (assigned / seen / rated)."""
+    """Which films each person has to rate, per round, and how far they are (assigned / seen / rated)."""
 
     def __init__(self, db: Database):
         self.db = db
 
     def add(self, user_id: int, film_id: int, round: str = "reviewers") -> bool:
-        """Give `film_id` to `user_id`. False if they already had it (their existing assignment,
-        status and rating are left exactly as they are)."""
+        """Give `film_id` to `user_id` in `round`. False if they already had it in that round (their
+        existing assignment, status and rating are left exactly as they are)."""
         conn = self.db.connect()
         try:
             with conn:
@@ -27,10 +31,19 @@ class AssignmentRepository:
         finally:
             conn.close()
 
-    def get(self, user_id: int, film_id: int) -> Optional[sqlite3.Row]:
+    def get(self, user_id: int, film_id: int, round: str = "reviewers") -> Optional[sqlite3.Row]:
+        """The person's assignment of a film in one round, or None."""
         return self.db.fetchone(
-            "SELECT user_id, film_id, status, assigned_at, seen_at, rated_at "
-            "FROM assignments WHERE user_id = ? AND film_id = ?",
+            "SELECT user_id, film_id, round, status, assigned_at, seen_at, rated_at "
+            "FROM assignments WHERE user_id = ? AND film_id = ? AND round = ?",
+            (int(user_id), int(film_id), round),
+        )
+
+    def rounds_for(self, user_id: int, film_id: int) -> list[sqlite3.Row]:
+        """All the person's assignments of a film (one per round), reviewers' round first."""
+        return self.db.fetchall(
+            "SELECT user_id, film_id, round, status, assigned_at, seen_at, rated_at "
+            "FROM assignments WHERE user_id = ? AND film_id = ? ORDER BY (round = 'judges')",
             (int(user_id), int(film_id)),
         )
 
@@ -39,42 +52,44 @@ class AssignmentRepository:
         return int(row["n"]) if row else 0
 
     def list_for_user(self, user_id: int) -> list[sqlite3.Row]:
-        """The person's films with their status, alphabetical by title."""
+        """The person's assignments with their status, alphabetical by title (one row per assignment,
+        so a pool film a reviewer-and-judge holds in both rounds appears twice, reviewers' round first)."""
         return self.db.fetchall(
             """
             SELECT f.ia_identifier, f.title, f.creator, f.in_judges_pool, a.status, a.round
             FROM assignments a
             JOIN films f ON f.id = a.film_id
             WHERE a.user_id = ?
-            ORDER BY LOWER(COALESCE(f.title, f.ia_identifier)), f.ia_identifier
+            ORDER BY LOWER(COALESCE(f.title, f.ia_identifier)), f.ia_identifier, (a.round = 'judges')
             """,
             (int(user_id),),
         )
 
     def next_for_user(self, user_id: int) -> Optional[sqlite3.Row]:
-        """The film to show next: one the person opened but did not finish (oldest first),
-        otherwise a random one that has not been opened yet. None when nothing is left."""
+        """The assignment to show next. The reviewers' round comes before the judges' round; within a
+        round, one the person opened but did not finish (oldest first), otherwise a random one that
+        has not been opened yet. None when nothing is left."""
         return self.db.fetchone(
             """
-            SELECT f.id AS film_id, a.status
+            SELECT f.id AS film_id, a.status, a.round
             FROM assignments a
             JOIN films f ON f.id = a.film_id
             WHERE a.user_id = ? AND a.status IN ('assigned', 'seen')
-            ORDER BY (a.status = 'seen') DESC, a.seen_at ASC, RANDOM()
+            ORDER BY (a.round = 'judges') ASC, (a.status = 'seen') DESC, a.seen_at ASC, RANDOM()
             LIMIT 1
             """,
             (int(user_id),),
         )
 
-    def mark_seen(self, user_id: int, film_id: int) -> None:
-        """First time a person opens a film: assigned -> seen. Does nothing otherwise."""
+    def mark_seen(self, user_id: int, film_id: int, round: str) -> None:
+        """First time a person opens a film in a round: assigned -> seen. Does nothing otherwise."""
         conn = self.db.connect()
         try:
             with conn:
                 conn.execute(
                     "UPDATE assignments SET status = 'seen', seen_at = datetime('now') "
-                    "WHERE user_id = ? AND film_id = ? AND status = 'assigned'",
-                    (int(user_id), int(film_id)),
+                    "WHERE user_id = ? AND film_id = ? AND round = ? AND status = 'assigned'",
+                    (int(user_id), int(film_id), round),
                 )
         finally:
             conn.close()
@@ -97,20 +112,26 @@ class AssignmentRepository:
         finally:
             conn.close()
 
-    def remove_unrated(self, user_id: int, film_id: int) -> str:
-        """Take a film off a person's list. Returns "removed", "missing", or "rated" (a submitted
-        rating is final, so its assignment stays)."""
+    def remove_unrated(self, user_id: int, film_id: int, round: Optional[str] = None) -> str:
+        """Take a film off a person's list. Returns "removed", "missing", "rated" (a submitted
+        rating is final, so its assignment stays) or "ambiguous" (no round given, but the person
+        holds the film in both rounds)."""
         conn = self.db.connect()
         try:
             with conn:
-                row = conn.execute(
-                    "SELECT status FROM assignments WHERE user_id = ? AND film_id = ?", (int(user_id), int(film_id))
-                ).fetchone()
-                if row is None:
+                rows = conn.execute(
+                    "SELECT round, status FROM assignments WHERE user_id = ? AND film_id = ?", (int(user_id), int(film_id))
+                ).fetchall()
+                if round is not None:
+                    rows = [r for r in rows if r["round"] == round]
+                if not rows:
                     return "missing"
-                if row["status"] == "rated":
+                if len(rows) > 1:
+                    return "ambiguous"
+                if rows[0]["status"] == "rated":
                     return "rated"
-                conn.execute("DELETE FROM assignments WHERE user_id = ? AND film_id = ?", (int(user_id), int(film_id)))
+                conn.execute("DELETE FROM assignments WHERE user_id = ? AND film_id = ? AND round = ?",
+                             (int(user_id), int(film_id), rows[0]["round"]))
                 return "removed"
         finally:
             conn.close()
@@ -151,6 +172,6 @@ class AssignmentRepository:
             FROM assignments a
             JOIN users u ON u.id = a.user_id
             JOIN films f ON f.id = a.film_id
-            ORDER BY f.id, u.email
+            ORDER BY f.id, u.email, (a.round = 'judges')
             """
         )

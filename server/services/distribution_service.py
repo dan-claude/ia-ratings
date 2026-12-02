@@ -1,7 +1,7 @@
 import random
 from typing import Optional
 
-from ..repositories.assignment_repo import AssignmentRepository
+from ..repositories.assignment_repo import ROUNDS, AssignmentRepository
 from ..repositories.film_repo import FilmRepository
 from ..repositories.user_repo import UserRepository
 
@@ -89,11 +89,15 @@ class DistributionService:
         round_ = "judges" if film["in_judges_pool"] and "judge" in roles else "reviewers"
         return self.assignments.add(user_id, int(film["id"]), round_)
 
-    def unassign(self, user_id: int, identifier: str) -> str:
+    def unassign(self, user_id: int, identifier: str, round: Optional[str] = None) -> str:
+        """Take an unrated film off a person's list: "removed", "missing", "rated" or "ambiguous" (no
+        round given but they hold it in both). ValueError for a bad round; LookupError: no such film."""
+        if round is not None and round not in ROUNDS:
+            raise ValueError("round must be 'reviewers' or 'judges'")
         film = self.films.get_by_identifier(identifier)
         if not film:
             raise LookupError("Film not found")
-        return self.assignments.remove_unrated(user_id, int(film["id"]))
+        return self.assignments.remove_unrated(user_id, int(film["id"]), round)
 
     # -- progress ------------------------------------------------------------
 

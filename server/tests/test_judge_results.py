@@ -2,7 +2,7 @@
 import csv
 import io
 
-from server.tests.helpers import assign, login_as, make_user, seed_film
+from server.tests.helpers import all_scores, assign, login_as, make_user, seed_film
 
 
 def pool_setup(app, n_pool=4, judges=1):
@@ -69,7 +69,7 @@ def test_films_outside_the_pool_are_not_listed(app):
     assert [f["identifier"] for f in j.get("/api/me/results").get_json()["films"]] == []
 
 
-def test_a_judge_who_already_reviewed_a_pool_film_has_that_rating_in_their_list(app):
+def test_a_judge_who_also_reviewed_a_pool_film_rates_it_again_separately(app):
     admin, _ = make_user(app, "admin@example.com", ["admin"])
     a, aid = make_user(app, "a@example.com", ["reviewer"])
     b, bid = make_user(app, "b@example.com", ["reviewer"])
@@ -81,13 +81,23 @@ def test_a_judge_who_already_reviewed_a_pool_film_has_that_rating_in_their_list(
         c.post("/api/films/f1/ratings", json={"scores": {"aesthetic": 2, "sound": 2, "appeal": 2}})
     app.repos["users"].set_roles(aid, ["reviewer", "judge"])
     assert admin.post("/api/admin/judges-pool", json={"count": 1}).status_code == 201     # pool: f0
+    # Their reviewing rating is NOT their judging rating: the judging copy starts blank.
     d = a.get("/api/me/results").get_json()
-    assert d["complete"] is True and d["pool_size"] == 1
-    assert (d["films"][0]["identifier"], d["films"][0]["total"], d["films"][0]["comment"]) == ("f0", 24, "reviewing round")
-    assert d["films"][0]["round"] == "reviewers"      # rated as a reviewer, kept as their judges' rating
+    assert d["complete"] is False and d["pool_size"] == 1 and d["rated"] == 0 and d["films"] == []
     jl = a.get("/api/me/films").get_json()["films"]
-    assert [(f["identifier"], f["round"], f["in_judges_pool"], f["status"]) for f in jl] == [("f0", "reviewers", True, "rated"), ("f1", "reviewers", False, "rated")]
-    assert a.get("/api/films/next").get_json()["code"] == "all_rated"                      # nothing more to rate
+    assert [(f["identifier"], f["round"], f["in_judges_pool"], f["status"]) for f in jl] == [
+        ("f0", "reviewers", True, "rated"), ("f0", "judges", True, "assigned"), ("f1", "reviewers", False, "rated")]
+    nxt = a.get("/api/films/next").get_json()
+    assert (nxt["identifier"], nxt["round"], nxt["status"]) == ("f0", "judges", "seen")     # only the judging copy is left
+    # Posting without a round means the reviewing copy, which is already rated; the judging copy needs its round.
+    assert a.post("/api/films/f0/ratings", json={"scores": all_scores(1)}).status_code == 409
+    assert a.post("/api/films/f0/ratings", json={"scores": {"aesthetic": 10, "sound": 10, "appeal": 9}, "comment": "judging round", "round": "judges"}).status_code == 200
+    d = a.get("/api/me/results").get_json()
+    assert d["complete"] is True and d["rated"] == 1
+    assert (d["films"][0]["identifier"], d["films"][0]["total"], d["films"][0]["comment"], d["films"][0]["round"]) == ("f0", 29, "judging round", "judges")
+    # ... and the reviewing rating is exactly as it was
+    assert app.repos["ratings"].get_for_user_film(aid, 1, "reviewers") == {"scores": {"aesthetic": 8, "sound": 8, "appeal": 8}, "comment": "reviewing round"}
+    assert a.get("/api/films/next").get_json()["code"] == "all_rated"
 
 
 def test_judges_only(app, client):

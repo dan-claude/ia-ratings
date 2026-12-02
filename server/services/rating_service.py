@@ -3,7 +3,7 @@ from io import StringIO
 from typing import Optional
 
 from ..categories import CATEGORIES, CATEGORY_KEYS, MAX_COMMENT_LENGTH, MAX_SCORE, MIN_SCORE
-from ..repositories.assignment_repo import AssignmentRepository
+from ..repositories.assignment_repo import ROUNDS, AssignmentRepository
 from ..repositories.film_repo import FilmRepository
 from ..repositories.rating_repo import AlreadyRated, RatingRepository
 from ..repositories.user_repo import UserRepository
@@ -40,7 +40,18 @@ class RatingService:
         row = self.users.get_by_id(user_id)
         return bool(row) and bool(set(UserRepository.roles_of(row)) & {"reviewer", "judge"})
 
-    def _film_payload(self, film, user_id: int, status: str) -> dict:
+    def _resolve(self, user_id: int, film_id: int, round: Optional[str]):
+        """The person's assignment of a film in `round`, or None if they don't have it. With no round
+        given: their reviewing-round copy if they have one, otherwise their judging-round copy.
+        ValueError if `round` isn't a round."""
+        if round is not None and round not in ROUNDS:
+            raise ValueError("round must be 'reviewers' or 'judges'")
+        rows = self.assignments.rounds_for(user_id, film_id)      # reviewers' round first
+        if round is None:
+            return rows[0] if rows else None
+        return next((r for r in rows if r["round"] == round), None)
+
+    def _film_payload(self, film, user_id: int, status: str, round: str) -> dict:
         payload = {
             "identifier": film["ia_identifier"],
             "title": film["title"] or film["ia_identifier"],
@@ -51,9 +62,10 @@ class RatingService:
             "archiveUrl": f"https://archive.org/details/{film['ia_identifier']}",
             "embedUrl": f"https://archive.org/embed/{film['ia_identifier']}",
             "status": status,
+            "round": round,
         }
         if status == "rated":
-            payload["rating"] = self.ratings.get_for_user_film(user_id, int(film["id"]))
+            payload["rating"] = self.ratings.get_for_user_film(user_id, int(film["id"]), round)
         return payload
 
     def my_films(self, user_id: int) -> Optional[list[dict]]:
@@ -82,21 +94,23 @@ class RatingService:
         if not nxt:
             raise NothingToRate("all_rated", "You've rated every film assigned to you — thank you!")
         film = self.films.get_by_id(int(nxt["film_id"]))
-        self.assignments.mark_seen(user_id, int(film["id"]))
-        return self._film_payload(film, user_id, "seen")
+        self.assignments.mark_seen(user_id, int(film["id"]), nxt["round"])
+        return self._film_payload(film, user_id, "seen", nxt["round"])
 
-    def get_film(self, user_id: int, identifier: str) -> Optional[dict]:
-        """One of the person's own films (opening an unopened one marks it `seen`), else None."""
+    def get_film(self, user_id: int, identifier: str, round: Optional[str] = None) -> Optional[dict]:
+        """One of the person's own films in one round (opening an unopened one marks it `seen`), else
+        None. Without `round`: the reviewing copy if they have one, otherwise the judging copy.
+        ValueError for a bad round."""
         if not self._can_rate(user_id):
             return None
         film = self.films.get_by_identifier(identifier)
-        a = self.assignments.get(user_id, int(film["id"])) if film else None
+        a = self._resolve(user_id, int(film["id"]), round) if film else None
         if not a:
             return None
         if a["status"] == "assigned":
-            self.assignments.mark_seen(user_id, int(film["id"]))
+            self.assignments.mark_seen(user_id, int(film["id"]), a["round"])
         status = "seen" if a["status"] == "assigned" else a["status"]
-        return self._film_payload(film, user_id, status)
+        return self._film_payload(film, user_id, status, a["round"])
 
     def judge_results(self, user_id: int) -> dict:
         """A judge's own ranked list of the pool films they have rated (highest total first;
@@ -136,8 +150,9 @@ class RatingService:
         row = self.users.get_by_id(user_id)
         return bool(row) and "judge" in UserRepository.roles_of(row)
 
-    def submit_rating(self, user_id: int, identifier: str, scores, comment=None) -> int:
-        """Record the person's final rating. Returns their total (the sum of the categories).
+    def submit_rating(self, user_id: int, identifier: str, scores, comment=None, round: Optional[str] = None) -> int:
+        """Record the person's final rating of a film in one round. Returns their total (the sum of
+        the categories). Without `round` it is the reviewing copy if they have one, else the judging copy.
 
         ValueError: bad input (400). LookupError: not your film (404). AlreadyRated: (409).
         """
@@ -166,9 +181,10 @@ class RatingService:
             raise ValueError(f"comment is too long (maximum {MAX_COMMENT_LENGTH} characters)")
 
         film = self.films.get_by_identifier(identifier) if self._can_rate(user_id) else None
-        if not film:
+        a = self._resolve(user_id, int(film["id"]), round) if film else None
+        if not a:
             raise LookupError("Film not found")
-        self.ratings.submit(user_id, int(film["id"]), validated, comment)
+        self.ratings.submit(user_id, int(film["id"]), a["round"], validated, comment)
         return sum(validated.values())
 
 

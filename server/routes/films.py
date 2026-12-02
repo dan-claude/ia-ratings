@@ -28,7 +28,10 @@ def film(identifier: str):
     uid, err = _require_auth()
     if err:
         return err
-    film = current_app.services["rating"].get_film(uid, identifier)
+    try:
+        film = current_app.services["rating"].get_film(uid, identifier, request.args.get("round"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     if not film:
         return jsonify({"error": "Film not found"}), 404
     return jsonify(film)
@@ -40,7 +43,8 @@ def rate(identifier: str):
         return err
     data = request.get_json(silent=True) or {}
     try:
-        total = current_app.services["rating"].submit_rating(uid, identifier, data.get("scores"), data.get("comment"))
+        total = current_app.services["rating"].submit_rating(
+            uid, identifier, data.get("scores"), data.get("comment"), data.get("round"))
         return jsonify({"ok": True, "total": total})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400

@@ -189,19 +189,21 @@ def test_confirm_only_once(app):
     assert r.status_code == 409 and r.get_json()["code"] == "pool_already_set"
 
 
-def test_a_judge_who_already_reviewed_a_pool_film_keeps_that_rating_and_does_not_rate_it_again(app):
+def test_a_judge_who_also_reviewed_a_pool_film_gets_a_separate_judging_copy(app):
     admin, revs = build(app, [[5, 5], [9, 9]])
     rev_uid = app.repos["users"].get_by_email("r0@example.com")["id"]
     app.repos["users"].set_roles(rev_uid, ["reviewer", "judge"])      # r0 is a reviewer and a judge
     admin.post("/api/admin/judges-pool", json={"count": 1})           # pool: f1
-    a = app.repos["assignments"].get(rev_uid, 2)
-    assert a["status"] == "rated"                                      # their reviewing-round rating, untouched
-    assert app.db.fetchone("SELECT round FROM assignments WHERE user_id=? AND film_id=2", (rev_uid,))["round"] == "reviewers"
+    assert app.repos["assignments"].get(rev_uid, 2, "reviewers")["status"] == "rated"      # reviewing copy, untouched
+    assert app.repos["assignments"].get(rev_uid, 2, "judges")["status"] == "assigned"      # a separate judging copy
     assert app.repos["ratings"].get_for_user_film(rev_uid, 2)["scores"]["appeal"] == 9
     c = login_as(app, rev_uid)
-    assert c.get("/api/films/next").get_json()["code"] == "all_rated"          # nothing left to rate
-    assert c.post("/api/films/f1/ratings", json={"scores": all_scores(1)}).status_code == 409
-    assert app.repos["ratings"].get_for_user_film(rev_uid, 2)["scores"]["appeal"] == 9
+    nxt = c.get("/api/films/next").get_json()
+    assert (nxt["identifier"], nxt["round"]) == ("f1", "judges")
+    assert c.post("/api/films/f1/ratings", json={"scores": all_scores(1), "round": "judges"}).status_code == 200
+    assert c.post("/api/films/f1/ratings", json={"scores": all_scores(1), "round": "judges"}).status_code == 409
+    assert app.repos["ratings"].get_for_user_film(rev_uid, 2)["scores"]["appeal"] == 9                   # reviewing rating unchanged
+    assert app.repos["ratings"].get_for_user_film(rev_uid, 2, "judges")["scores"]["appeal"] == 1         # judging rating is its own
 
 
 def test_assigning_the_pool_again_reaches_judges_added_later_and_is_idempotent(app):
@@ -315,14 +317,21 @@ def test_only_people_with_the_judge_role_count_and_a_reviewers_rating_of_a_pool_
     assert d["judges"] == 0 and d["ratings"] == 0 and d["complete"] is False
 
 
-def test_a_judge_who_reviewed_a_pool_film_counts_with_that_rating(app):
+def test_a_judges_reviewing_rating_is_never_counted_as_a_judging_rating(app):
     admin, revs = build(app, [[2, 2], [9, 9]])
-    app.repos["users"].set_roles(app.repos["users"].get_by_email("r0@example.com")["id"], ["reviewer", "judge"])
+    rev_uid = app.repos["users"].get_by_email("r0@example.com")["id"]
+    app.repos["users"].set_roles(rev_uid, ["reviewer", "judge"])
     admin.post("/api/admin/judges-pool", json={"count": 1})                                # pool: f1
     d = admin.get("/api/admin/judges-pool/results").get_json()
     f1 = d["films"][0]
-    assert (f1["identifier"], f1["reviews"], f1["average"]) == ("f1", 1, 27.0)             # r0's reviewing-round rating
-    assert (d["judges"], d["ratings"], d["complete"]) == (1, 1, True)
+    assert (f1["identifier"], f1["reviews"], f1["average"]) == ("f1", 0, None)             # nothing judged yet
+    assert f1["reviewers_average"] == 27.0                                                 # the reviewers' average is untouched
+    assert (d["judges"], d["ratings"], d["complete"]) == (1, 0, False)
+    login_as(app, rev_uid).post("/api/films/f1/ratings", json={"scores": all_scores(4), "round": "judges"})
+    d = admin.get("/api/admin/judges-pool/results").get_json()
+    f1 = d["films"][0]
+    assert (f1["reviews"], f1["average"], f1["reviewers_average"]) == (1, 12.0, 27.0)      # two separate numbers
+    assert (d["ratings"], d["complete"]) == (1, True)
 
 
 def test_judges_results_need_a_pool_and_an_admin(app, client):

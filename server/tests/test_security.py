@@ -232,9 +232,9 @@ def test_ratings_csv_neutralises_formulas_in_titles_comments_and_emails(app):
     assign(app, 1, fid)
     admin.post("/api/films/f1/ratings", json={"scores": {"aesthetic": 4, "sound": 3, "appeal": 2}, "comment": "+SUM(A1)"})
     rows = list(csv.reader(io.StringIO(admin.get("/api/admin/ratings.csv").get_data(as_text=True))))
-    assert rows[1][3].startswith("'=HYPERLINK")
-    assert rows[1][4:8] == ["4", "3", "2", "9"]               # scores stay numeric
-    assert rows[1][8] == "'+SUM(A1)"
+    assert rows[1][4].startswith("'=HYPERLINK")
+    assert rows[1][5:9] == ["4", "3", "2", "9"]               # scores stay numeric
+    assert rows[1][9] == "'+SUM(A1)"
 
 
 def test_csv_safe_helper():

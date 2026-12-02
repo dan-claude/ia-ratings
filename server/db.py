@@ -8,7 +8,7 @@ from typing import Any, Iterable, Optional
 # v1-v9 were deleted): `_SCHEMA` below is version 1 and must never change, because production
 # databases were created from it. Every later change is a step in `_MIGRATIONS`, applied in
 # order to a database at the previous version (a new database gets the baseline and then all steps).
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Tables the old (pre-rewrite) app created and the new schema does not have.
 # Finding one means the file is from the old app.
@@ -151,7 +151,54 @@ CREATE TABLE email_login_tokens (
 CREATE INDEX idx_email_login_tokens_user ON email_login_tokens(user_id, created_at);
 """
 
-_MIGRATIONS = {2: _MIGRATION_2}
+# Version 3: separate ratings per round. A person who is both a reviewer and a judge rates a pool
+# film twice, once in each round, and the two are never added together. SQLite can't change a
+# primary key or a unique constraint in place, so both tables are rebuilt (create the new table,
+# copy every row, drop the old one, rename the new one; foreign keys are switched off around the
+# whole migration and checked at the end, see Database._init_schema).
+#   assignments: the key becomes (user_id, film_id, round)
+#   ratings:     gains `round` (copied from the person's assignment, 'reviewers' if there is none)
+#                and `updated_at` (= created_at for existing rows); unique on (user_id, film_id, round)
+_MIGRATION_3 = """
+CREATE TABLE assignments_new (
+  user_id INTEGER NOT NULL,
+  film_id INTEGER NOT NULL,
+  round TEXT NOT NULL DEFAULT 'reviewers' CHECK (round IN ('reviewers', 'judges')),
+  status TEXT NOT NULL DEFAULT 'assigned' CHECK (status IN ('assigned', 'seen', 'rated')),
+  assigned_at TEXT NOT NULL DEFAULT (datetime('now')),
+  seen_at TEXT,
+  rated_at TEXT,
+  PRIMARY KEY (user_id, film_id, round),
+  FOREIGN KEY(user_id) REFERENCES users(id),
+  FOREIGN KEY(film_id) REFERENCES films(id)
+);
+INSERT INTO assignments_new (user_id, film_id, round, status, assigned_at, seen_at, rated_at)
+  SELECT user_id, film_id, round, status, assigned_at, seen_at, rated_at FROM assignments;
+CREATE TABLE ratings_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  film_id INTEGER NOT NULL,
+  round TEXT NOT NULL DEFAULT 'reviewers' CHECK (round IN ('reviewers', 'judges')),
+  comment TEXT NOT NULL DEFAULT '' CHECK (length(comment) <= 1000),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (user_id, film_id, round),
+  FOREIGN KEY(user_id) REFERENCES users(id),
+  FOREIGN KEY(film_id) REFERENCES films(id)
+);
+INSERT INTO ratings_new (id, user_id, film_id, round, comment, created_at, updated_at)
+  SELECT r.id, r.user_id, r.film_id,
+         COALESCE((SELECT a.round FROM assignments a WHERE a.user_id = r.user_id AND a.film_id = r.film_id), 'reviewers'),
+         r.comment, r.created_at, r.created_at
+  FROM ratings r;
+DROP TABLE assignments;
+ALTER TABLE assignments_new RENAME TO assignments;
+CREATE INDEX idx_assignments_film ON assignments(film_id);
+DROP TABLE ratings;
+ALTER TABLE ratings_new RENAME TO ratings;
+CREATE INDEX idx_ratings_film ON ratings(film_id);
+"""
+_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3}
 
 
 class Database:
@@ -186,21 +233,40 @@ class Database:
                 for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
             }
             if not tables:
+                # Foreign keys are off while the schema is built or rebuilt (a table rebuild drops and
+                # recreates tables that others point at) and are checked before the commit.
+                conn.execute("PRAGMA foreign_keys = OFF")
                 with conn:  # one transaction: a half-built schema is never left behind
                     conn.execute("BEGIN")
                     for stmt in _split_statements(_SCHEMA):
                         conn.execute(stmt)
                     conn.execute("INSERT INTO schema_migrations (version) VALUES (1)")
                     self._migrate(conn, from_version=1)
+                    self._check_foreign_keys(conn)
                 return
             self._check_not_legacy(conn, tables)
             current = conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()["v"]
             if current < SCHEMA_VERSION:
+                conn.execute("PRAGMA foreign_keys = OFF")
+                already_broken = len(conn.execute("PRAGMA foreign_key_check").fetchall())
                 with conn:
                     conn.execute("BEGIN")
                     self._migrate(conn, from_version=current)
+                    self._check_foreign_keys(conn, already_broken)
         finally:
             conn.close()
+
+    @staticmethod
+    def _check_foreign_keys(conn: sqlite3.Connection, already_broken: int = 0) -> None:
+        """After a migration: it must not have left more rows pointing at missing data than the
+        database already had before it (`already_broken`, so a dangling row that was there all along
+        can't stop the app booting). Otherwise the whole migration is rolled back (call inside the
+        transaction)."""
+        broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if len(broken) > already_broken:
+            raise RuntimeError(f"Schema migration aborted: it would leave {len(broken) - already_broken} row(s) "
+                               f"pointing at missing data (first: table {broken[0][0]!r}, row {broken[0][1]}). "
+                               "The database was not changed.")
 
     @staticmethod
     def _migrate(conn: sqlite3.Connection, from_version: int) -> None:

@@ -5,15 +5,15 @@ from ..db import Database
 
 
 class AlreadyRated(Exception):
-    """The person has already submitted this film (ratings are final)."""
+    """The person has already submitted this film in this round (ratings are final)."""
 
 
 class RatingRepository:
     def __init__(self, db: Database):
         self.db = db
 
-    def submit(self, user_id: int, film_id: int, scores: dict[str, int], comment: str) -> int:
-        """Record a person's final rating for a film and mark their assignment `rated`.
+    def submit(self, user_id: int, film_id: int, round: str, scores: dict[str, int], comment: str) -> int:
+        """Record a person's final rating for a film in one round and mark that assignment `rated`.
 
         The rating row, its scores and the status change are one transaction, so a
         crash can't leave half of it. Returns the rating id.
@@ -26,16 +26,16 @@ class RatingRepository:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 a = conn.execute(
-                    "SELECT status FROM assignments WHERE user_id = ? AND film_id = ?",
-                    (user_id, film_id),
+                    "SELECT status FROM assignments WHERE user_id = ? AND film_id = ? AND round = ?",
+                    (user_id, film_id, round),
                 ).fetchone()
                 if a is None:
                     raise LookupError("This film is not assigned to you")
                 if a["status"] == "rated":
                     raise AlreadyRated()
                 cur = conn.execute(
-                    "INSERT INTO ratings (user_id, film_id, comment) VALUES (?, ?, ?)",
-                    (user_id, film_id, comment),
+                    "INSERT INTO ratings (user_id, film_id, round, comment) VALUES (?, ?, ?, ?)",
+                    (user_id, film_id, round, comment),
                 )
                 rating_id = int(cur.lastrowid)
                 conn.executemany(
@@ -44,8 +44,8 @@ class RatingRepository:
                 )
                 conn.execute(
                     "UPDATE assignments SET status = 'rated', rated_at = datetime('now'), "
-                    "seen_at = COALESCE(seen_at, datetime('now')) WHERE user_id = ? AND film_id = ?",
-                    (user_id, film_id),
+                    "seen_at = COALESCE(seen_at, datetime('now')) WHERE user_id = ? AND film_id = ? AND round = ?",
+                    (user_id, film_id, round),
                 )
                 conn.commit()
                 return rating_id
@@ -58,10 +58,10 @@ class RatingRepository:
         finally:
             conn.close()
 
-    def get_for_user_film(self, user_id: int, film_id: int) -> Optional[dict]:
-        """The person's submitted rating of a film: {"scores": {key: n}, "comment": str}, or None."""
+    def get_for_user_film(self, user_id: int, film_id: int, round: str = "reviewers") -> Optional[dict]:
+        """The person's submitted rating of a film in one round: {"scores": {key: n}, "comment": str}, or None."""
         row = self.db.fetchone(
-            "SELECT id, comment FROM ratings WHERE user_id = ? AND film_id = ?", (user_id, film_id)
+            "SELECT id, comment FROM ratings WHERE user_id = ? AND film_id = ? AND round = ?", (user_id, film_id, round)
         )
         if not row:
             return None
@@ -69,16 +69,16 @@ class RatingRepository:
         return {"scores": {r["category"]: int(r["score"]) for r in scores}, "comment": row["comment"]}
 
     def list_for_user_in_pool(self, user_id: int) -> list[dict]:
-        """One person's own submitted ratings of the films in the judges' pool (whichever round
-        they rated them in): film details, scores by category and the comment."""
+        """One person's own submitted judges'-round ratings (the pool films): film details, scores by
+        category and the comment. Their reviewing-round ratings of the same films are separate
+        and are not included."""
         rows = self.db.fetchall(
             """
             SELECT r.id AS rating_id, r.comment, f.ia_identifier AS identifier, f.title AS title, f.creator AS creator,
-                   COALESCE(a.round, 'reviewers') AS round
+                   r.round AS round
             FROM ratings r
             JOIN films f ON f.id = r.film_id AND f.in_judges_pool = 1
-            LEFT JOIN assignments a ON a.user_id = r.user_id AND a.film_id = r.film_id
-            WHERE r.user_id = ?
+            WHERE r.user_id = ? AND r.round = 'judges'
             """,
             (int(user_id),),
         )
@@ -101,8 +101,8 @@ class RatingRepository:
             """
             SELECT r.film_id AS film_id, COUNT(DISTINCT r.id) AS n, SUM(s.score) AS total
             FROM ratings r
-            JOIN assignments a ON a.user_id = r.user_id AND a.film_id = r.film_id AND a.round = 'reviewers'
             JOIN rating_scores s ON s.rating_id = r.id
+            WHERE r.round = 'reviewers'
             GROUP BY r.film_id
             """
         )
@@ -111,8 +111,8 @@ class RatingRepository:
     def judge_totals(self) -> dict[int, tuple[int, int]]:
         """film_id -> (number of judges' ratings, sum of all their scores) for judges' pool films.
 
-        A judge's rating counts whichever round it was made in (a judge who reviewed a pool film
-        keeps that rating as their judge rating). Only people who hold the judge role count.
+        Only judges'-round ratings count (a judge's reviewing-round rating of the same film is
+        separate and is never added in), and only people who still hold the judge role.
         """
         rows = self.db.fetchall(
             """
@@ -121,6 +121,7 @@ class RatingRepository:
             JOIN films f ON f.id = r.film_id AND f.in_judges_pool = 1
             JOIN users u ON u.id = r.user_id AND u.is_judge = 1
             JOIN rating_scores s ON s.rating_id = r.id
+            WHERE r.round = 'judges'
             GROUP BY r.film_id
             """
         )
@@ -130,7 +131,7 @@ class RatingRepository:
         """Every submitted rating, newest first: who, which film, scores by category, comment."""
         rows = self.db.fetchall(
             """
-            SELECT r.id AS rating_id, r.created_at, r.comment, u.email AS user_email,
+            SELECT r.id AS rating_id, r.created_at, r.updated_at, r.round, r.comment, u.email AS user_email,
                    f.ia_identifier AS identifier, f.title AS title
             FROM ratings r
             JOIN users u ON u.id = r.user_id

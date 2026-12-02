@@ -208,8 +208,9 @@ class RankingService:
         return {"count": pv["count"], "judges": assigned["judges"], "assigned": assigned["assigned"]}
 
     def assign_pool(self) -> dict:
-        """Give every pool film to every judge (idempotent). A judge who already has a film from
-        the reviewing round keeps that assignment and rating as they are; they don't rate it again."""
+        """Give every pool film to every judge in the judges' round (idempotent). A judge who also
+        reviewed a pool film still gets it here and rates it again, separately: their reviewing rating
+        stays as it is and is never added to their judging rating."""
         pool = [f for f in self.films.list_all() if f["in_judges_pool"]]
         if not pool:
             raise PoolError("no_pool", "There is no judges' pool yet.")
@@ -234,7 +235,8 @@ class RankingService:
         for f in progress["films"]:
             if f["identifier"] in pool_ids:
                 for a in f["assignees"]:
-                    per_judge.setdefault(a["user_id"], {})[f["identifier"]] = a["status"]
+                    if a["round"] == "judges":      # a judge's reviewing-round copy is a different assignment
+                        per_judge.setdefault(a["user_id"], {})[f["identifier"]] = a["status"]
         judges = []
         for u in self.users.list_with_role("judge"):
             statuses = per_judge.get(int(u["id"]), {})

@@ -496,6 +496,14 @@ def db_restore():
                             (table, max(ids)),
                         )
                     restored[table] = len(rows)
+                if backup["schema_version"] < 3 and tables_data.get("ratings"):
+                    # Backups made before schema version 3 have no `round` on ratings: each rating takes
+                    # the round of the assignment it was made under (the same fill-in the migration does).
+                    conn.execute(
+                        "UPDATE ratings SET updated_at = created_at, round = COALESCE("
+                        "(SELECT a.round FROM assignments a WHERE a.user_id = ratings.user_id "
+                        "AND a.film_id = ratings.film_id), 'reviewers')"
+                    )
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
         except (TypeError, sqlite3.Error) as exc:
@@ -583,14 +591,19 @@ def assign_film():
 
 @admin_bp.delete("/api/admin/assignments/<int:user_id>/<identifier>")
 def unassign_film(user_id: int, identifier: str):
-    """Take a film off a person's list (not once they have rated it: ratings are final)."""
+    """Take a film off a person's list (not once they have rated it: ratings are final). A person who
+    holds the film in both rounds needs `?round=reviewers|judges` to say which."""
     ok, err = _require_admin_user()
     if err:
         return err
     try:
-        outcome = current_app.services["distribution"].unassign(user_id, identifier)
+        outcome = current_app.services["distribution"].unassign(user_id, identifier, request.args.get("round"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     except LookupError as exc:
         return jsonify({"error": str(exc)}), 404
+    if outcome == "ambiguous":
+        return jsonify({"error": "That person holds this film in both rounds: add ?round=reviewers or ?round=judges"}), 400
     if outcome == "missing":
         return jsonify({"error": "That film is not assigned to that person"}), 404
     if outcome == "rated":

@@ -130,7 +130,7 @@ function ReviewsTab({ apiJson, onDataChanged }) {
 
   async function removeAssignment(film, a) {
     setMsg('')
-    const { ok, data: d } = await apiJson(`/api/admin/assignments/${a.user_id}/${encodeURIComponent(film.identifier)}`, { method: 'DELETE' })
+    const { ok, data: d } = await apiJson(`/api/admin/assignments/${a.user_id}/${encodeURIComponent(film.identifier)}${a.round ? `?round=${a.round}` : ''}`, { method: 'DELETE' })
     if (!ok) { setMsg(`Error: ${d?.error || 'Could not remove'}`); return }
     await load()
   }
@@ -141,7 +141,7 @@ function ReviewsTab({ apiJson, onDataChanged }) {
   const raters = data.people.filter((p) => p.roles.includes('reviewer') || p.roles.includes('judge'))
   const person = data.people.find((p) => p.id === openPerson)
   const personFilms = person
-    ? data.films.map((f) => ({ f, a: f.assignees.find((x) => x.user_id === person.id) })).filter((x) => x.a)
+    ? data.films.flatMap((f) => f.assignees.filter((x) => x.user_id === person.id).map((a) => ({ f, a })))
     : []
   const films = onlyNeeding ? data.films.filter((f) => !f.fully_reviewed) : data.films
 
@@ -204,7 +204,7 @@ function ReviewsTab({ apiJson, onDataChanged }) {
           <div style={{ marginTop: 10, border: '1px solid var(--border)', borderRadius: 8, padding: 10, maxWidth: 700 }}>
             <div style={{ fontWeight: 600, marginBottom: 6 }}>Films for {person.email}</div>
             <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
-              {personFilms.map(({ f, a }) => <li key={f.identifier}>{f.title} <StatusChip status={a.status} /></li>)}
+              {personFilms.map(({ f, a }) => <li key={`${f.identifier}:${a.round}`}>{f.title}{a.round === 'judges' && <span style={{ color: 'var(--muted)' }}> (judging)</span>} <StatusChip status={a.status} /></li>)}
             </ul>
           </div>
         )}
@@ -1523,6 +1523,7 @@ function ThemeToggle() {
 // real link (#/film/<identifier>) and the browser's back button works:
 //   #/ (or nothing)  rate: the next film        #/films    the list of my films
 //   #/film/<id>      one particular film         #/results  a judge's ranked list
+//   #/film/<id>/judges  the judging copy of a pool film (a person who reviews and judges rates it once in each round)
 //   #/admin[/page]   the admin pages (admins only): overview, films, people, progress, rankings, data
 // ---------------------------------------------------------------------------
 
@@ -1537,7 +1538,10 @@ function parseRoute() {
   if (h === 'films') return { view: 'films' }
   if (h === 'results') return { view: 'results' }
   if (h.startsWith('film/') && h.length > 5) {
-    try { return { view: 'film', id: decodeURIComponent(h.slice(5)) } } catch { /* fall through */ }
+    let rest = h.slice(5)
+    let round
+    if (rest.endsWith('/judges')) { round = 'judges'; rest = rest.slice(0, -'/judges'.length) }
+    try { return { view: 'film', id: decodeURIComponent(rest), round } } catch { /* fall through */ }
   }
   return { view: 'rate' }
 }
@@ -1550,7 +1554,7 @@ const MY_STATUS_LABEL = { assigned: 'unseen', seen: 'seen', rated: 'rated' }
 function roundsOf(films, me) {
   const rated = (list) => list.filter((f) => f.status === 'rated').length
   const reviewing = films.filter((f) => f.round === 'reviewers')
-  const judging = me.is_judge ? films.filter((f) => f.in_judges_pool) : []
+  const judging = films.filter((f) => f.round === 'judges')
   const out = []
   if (reviewing.length) out.push({ label: 'Reviewing', done: rated(reviewing), total: reviewing.length })
   if (judging.length) out.push({ label: "Judges' pool", done: rated(judging), total: judging.length })
@@ -1603,16 +1607,16 @@ function MyFilmsScreen({ films, me }) {
             <thead><tr><th>film</th>{bothRoles && <th>round</th>}<th>status</th></tr></thead>
             <tbody>
               {shown.map((f) => (
-                <tr key={f.identifier}>
-                  <td><a href={`#/film/${encodeURIComponent(f.identifier)}`}>{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
-                  {bothRoles && <td><RoundChip judges={f.in_judges_pool} /></td>}
+                <tr key={`${f.identifier}:${f.round}`}>
+                  <td><a href={`#/film/${encodeURIComponent(f.identifier)}${f.round === 'judges' ? '/judges' : ''}`}>{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
+                  {bothRoles && <td><RoundChip judges={f.round === 'judges'} /></td>}
                   <td><StatusChip status={f.status} label={MY_STATUS_LABEL[f.status]} /></td>
                 </tr>
               ))}
               {shown.length === 0 && <tr><td colSpan={bothRoles ? 3 : 2} style={{ color: 'var(--muted)' }}>You have rated every film.</td></tr>}
             </tbody>
           </table>
-          {bothRoles && <div style={{ fontSize: 13, color: 'var(--muted-2)', marginTop: 8 }}>A pool film you already rated in the reviewing round shows as rated and opens read-only. It isn't rated twice.</div>}
+          {bothRoles && <div style={{ fontSize: 13, color: 'var(--muted-2)', marginTop: 8 }}>A pool film is listed twice: once for reviewing and once for judging. Each is rated on its own and the two are never added together.</div>}
         </>
       )}
     </div>
@@ -1721,9 +1725,9 @@ export default function App() {
   }
 
   // One particular film, opened from the list (opening it marks it seen).
-  async function loadFilm(identifier) {
+  async function loadFilm(identifier, round) {
     setError(''); setNotice(null); setSubmitError('')
-    const { ok, data } = await apiJson(`/api/films/${encodeURIComponent(identifier)}`)
+    const { ok, data } = await apiJson(`/api/films/${encodeURIComponent(identifier)}${round ? `?round=${round}` : ''}`)
     if (ok) {
       setFilm(data); setScores({}); setComment('')
       window.scrollTo(0, 0)
@@ -1770,7 +1774,7 @@ export default function App() {
     const { ok, status, data } = await apiJson(`/api/films/${encodeURIComponent(film.identifier)}/ratings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scores, comment })
+      body: JSON.stringify({ scores, comment, round: film.round })
     })
 
     if (!ok && status !== 409) {
@@ -1829,7 +1833,7 @@ export default function App() {
   // film is loaded directly and `loadedFor` already says so, so nothing is fetched twice.)
   useEffect(() => {
     if (!me) return
-    const page = route.view === 'film' ? `film:${route.id}` : route.view   // (all admin pages count as one)
+    const page = route.view === 'film' ? `film:${route.id}:${route.round || ''}` : route.view   // (all admin pages count as one)
     const key = `${me.id}|${page}`
     if (loadedFor.current === key) return
     // An admin who doesn't rate lands on the admin pages instead (see the redirect below).
@@ -1844,13 +1848,13 @@ export default function App() {
     setLoading(true)
     const run = {
       rate: () => Promise.all([loadNextFilm(), loadMyFilms()]),
-      film: () => Promise.all([loadFilm(route.id), loadMyFilms()]),
+      film: () => Promise.all([loadFilm(route.id, route.round), loadMyFilms()]),
       admin: () => null,
       films: () => loadMyFilms(),
       results: () => loadResults(),
     }[route.view]
     Promise.all([newPerson ? loadCategories() : null, run()]).finally(() => setLoading(false))
-  }, [me?.id, route.view, route.id])
+  }, [me?.id, route.view, route.id, route.round])
 
   useEffect(() => {
     if (!me || window.location.pathname === '/signin' || (route.view !== 'rate' && route.view !== 'admin')) return   // (never while a sign-in link is open)
@@ -1867,7 +1871,6 @@ export default function App() {
 
   const inRateView = route.view === 'rate' || route.view === 'film'
   const myFilmList = myFilms && !myFilms.error ? myFilms.films : null
-  const thisFilmInfo = film && myFilmList ? myFilmList.find((f) => f.identifier === film.identifier) : null
   const canRate = !!me && (me.is_reviewer || me.is_judge)
   // A film the person has already rated opens read-only, showing their own submitted rating.
   const readOnly = film?.status === 'rated'
@@ -2009,7 +2012,7 @@ export default function App() {
           <h3 className="film-title">
             <a href={film.archiveUrl} target="_blank" rel="noreferrer">{film.title}</a>
             {film.creator ? <span style={{ fontWeight: 400 }}> by {film.creator}</span> : null}
-            {me.is_reviewer && me.is_judge && thisFilmInfo && <span style={{ marginLeft: 10, verticalAlign: 'middle' }}><RoundChip judges={thisFilmInfo.in_judges_pool} /></span>}
+            {me.is_reviewer && me.is_judge && film.round && <span style={{ marginLeft: 10, verticalAlign: 'middle' }}><RoundChip judges={film.round === 'judges'} /></span>}
           </h3>
 
           {film.description ? (
