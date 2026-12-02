@@ -234,7 +234,7 @@ reviewers or judges, only included in the admin export).
 
 Response 200 — `total` is the sum of the three scores (3–30); `saved` is `created`, `updated` or `unchanged`:
 ```json
-{ "ok": true, "total": 16, "saved": "created" }
+{ "ok": true, "total": 16, "saved": "created", "round": "reviewers" }
 ```
 
 Errors:
@@ -442,14 +442,16 @@ judging copy and rates it again**; their reviewing rating is untouched and never
 { "overall": { "films": 300, "fully_reviewed": 212, "needing_reviews": 88, "...": "as in /progress" },
   "films": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B",
                "description": "…", "public_domain_works": "…", "ai_disclosure": "…",
-               "in_judges_pool": false, "reviews": 2, "total": 48, "average": 24.0 } ] }
+               "in_judges_pool": false, "reviews": 2, "total": 48, "average": 24.0,
+               "category_averages": { "aesthetic": 9.5, "sound": 8.0, "appeal": 6.5 } } ] }
 ```
 Every film, highest average first. `average` is `total / reviews` rounded to 2 places, for display
-only. Films nobody has rated come last with `rank`, `average` `null`.
+only; `category_averages` are the average in each category the same way (all `null` when nobody has rated).
+Films nobody has rated come last with `rank`, `average` `null`.
 
 #### GET /api/admin/rankings.csv — admin
-Download `rankings.csv`: `rank, title, creator, average, reviews, total, identifier, description,
-public_domain_works, ai_disclosure, in_judges_pool` (formula-like cells are prefixed with `'`).
+Download `rankings.csv`: `rank, title, creator, average, aesthetic_average, sound_average, appeal_average, reviews,
+total, identifier, description, public_domain_works, ai_disclosure, in_judges_pool` (formula-like cells are prefixed with `'`).
 
 #### GET /api/admin/judges-pool/results — admin
 The pool films ranked by the **judges'** average score, with the reviewers' average beside it. Admin
@@ -458,17 +460,20 @@ only (judges never see averages). 409 `no_pool` before a pool is set.
 { "judges": 18, "pool_size": 20, "ratings": 311, "complete": false,
   "films": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B",
                "description": "…", "public_domain_works": "…", "ai_disclosure": "…",
-               "reviews": 17, "total": 459, "average": 27.0, "reviewers_average": 25.5 } ] }
+               "reviews": 17, "total": 459, "average": 27.0,
+               "category_averages": { "aesthetic": 9.1, "sound": 9.0, "appeal": 8.9 },
+               "reviewers_average": 25.5 } ] }
 ```
 Only ratings submitted so far count, so `reviews` is how many judges have rated the film (`average` is
-`total / reviews` for display; ranking compares the exact fraction; films no judge has rated come
-last with `rank` and `average` null). Only **judging-round** ratings count (a judge's reviewing rating of the same
+`total / reviews` for display; `category_averages` are the judges' average in each category; ranking compares the
+exact fraction; films no judge has rated come last with `rank` and `average` null). Only **judging-round** ratings count (a judge's reviewing rating of the same
 film is separate) and only people who currently hold the judge role count.
 `ratings` is the number of judge ratings in, `complete` is true when every judge has rated every pool film.
 
 #### GET /api/admin/judges-pool/results.csv — admin
-Download `judges_results.csv`: `rank, title, creator, judges_average, judges_rated, reviewers_average,
-identifier, description, public_domain_works, ai_disclosure`. 409 `no_pool` as above.
+Download `judges_results.csv`: `rank, title, creator, judges_average, judges_aesthetic_average,
+judges_sound_average, judges_appeal_average, judges_rated, reviewers_average, identifier, description,
+public_domain_works, ai_disclosure`. 409 `no_pool` as above.
 
 #### GET /api/admin/judges-pool/preview?count=N — admin
 The ranked list a pool of `N` films would be (default `min(20, number of films)`). Changes nothing.
@@ -594,14 +599,27 @@ is sent **once**. They are queued and sent in the background, one at a time with
 requests per second; a 429 is waited out and retried), each with that person's **own** one-time sign-in link.
 Kinds: `reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`.
 
+- `reviewers_ready`: when the films are handed out (`POST /api/admin/distribute`), to each reviewer who got films.
+- `judges_ready`: when the pool is confirmed (`POST /api/admin/judges-pool`, `.../assign`), to each judge who holds it
+  (alphabetical, no scores).
+- `all_reviewed`: when a reviewing rating is **saved for the first time** and every film then has all its reviews
+  (`POST /api/films/<id>/ratings`), to **every admin**: the ranked table with the average in each category, in the
+  message itself (HTML table plus a plain-text copy; **nothing is attached**). If the table would pass about 90 KB
+  (Gmail cuts messages off at about 102 KB) it shows the top rows and points to the Results page. Sent once: a later
+  edit or a late-added film does not send it again.
+- `judges_done`: when a judging rating is saved for the first time and every judge has then rated every pool film,
+  to every admin: the pool ranked by the judges' average with the reviewers' average beside it (in the message).
+
 #### GET /api/admin/notifications — admin
 ```json
 { "configured": true,
   "kinds": { "reviewers_ready": { "waiting": 0, "sent": 22, "failed": 2,
       "people": [ { "user_id": 5, "email": "bob@example.org", "status": "failed",
                     "error": "Resend refused the message (422): the address is not valid.", "sent_at": null } ] },
-    "all_reviewed": { "waiting": 0, "sent": 0, "failed": 0, "people": [] }, "...": "..." } }
+    "all_reviewed": { "waiting": 0, "sent": 0, "failed": 0, "audience": 3, "people": [] }, "...": "..." } }
 ```
+`audience` is how many people should get that kind (the people with films, or every admin), so a client can offer
+"send the ones that are missing".
 
 #### POST /api/admin/notifications/<kind>/send — admin
 Send, or send again: `{ "only": "unsent" | "failed" | "all", "user_ids": [5] }` (both optional; the default

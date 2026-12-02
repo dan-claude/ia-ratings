@@ -204,9 +204,9 @@ export function ClearPoolControl({ apiJson, onDataChanged }) {
 }
 
 // "Emails to reviewers" / "Emails to judges": how an automatic email is going, with the reason for each
-// failure and buttons to send the missing ones, the failed ones, or everyone again. `audience` is how many
-// people should get it; `refreshKey` changes when something that queues emails has just happened.
-export function NotificationPanel({ apiJson, kind, title, blurb, audience, unsentLabel, refreshKey = 0 }) {
+// failure and buttons to send the missing ones, the failed ones, or everyone again. The server says how many
+// people should get it (`audience`); `refreshKey` changes when something that queues emails has just happened.
+export function NotificationPanel({ apiJson, kind, title, blurb, unsentLabel, refreshKey = 0 }) {
   const [info, setInfo] = useState(null)      // GET /api/admin/notifications
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState('')
@@ -237,7 +237,7 @@ export function NotificationPanel({ apiJson, kind, title, blurb, audience, unsen
 
   if (!info || !k) return null
   const rows = k.sent + k.failed + k.waiting
-  const unsent = Math.max(0, (audience || 0) - rows)
+  const unsent = Math.max(0, (k.audience || 0) - rows)       // people who should get it but have no row yet
   if (rows === 0 && unsent === 0) return null
   const failed = k.people.filter((p) => p.status === 'failed')
   const configured = info.configured

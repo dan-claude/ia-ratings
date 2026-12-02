@@ -284,7 +284,8 @@ def test_the_status_route_lists_every_kind_and_person(n):
     k = d["kinds"]["reviewers_ready"]
     assert (k["sent"], k["failed"], k["waiting"]) == (2, 0, 0)
     assert {p["email"] for p in k["people"]} == {"rev0@example.org", "rev1@example.org"}
-    assert d["kinds"]["judges_done"] == {"waiting": 0, "sent": 0, "failed": 0, "people": []}
+    assert d["kinds"]["judges_done"] == {"waiting": 0, "sent": 0, "failed": 0, "audience": 1, "people": []}    # the one admin
+    assert k["audience"] == 2                                                                              # two reviewers hold films
     people = {u["email"]: u["emails"] for u in admin.get("/api/admin/users").get_json()}
     assert people["rev0@example.org"][0]["kind"] == "reviewers_ready" and people["rev0@example.org"][0]["status"] == "sent"
     assert people["admin@example.org"] == []

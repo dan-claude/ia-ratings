@@ -8,6 +8,7 @@ from ..repositories.film_repo import FilmRepository
 from ..repositories.rating_repo import RatingRepository
 from ..repositories.user_repo import UserRepository
 from .csv_utils import csv_safe
+from ..categories import CATEGORY_KEYS
 from .distribution_service import REVIEWS_PER_FILM, DistributionService
 
 DEFAULT_POOL_SIZE = 20
@@ -20,6 +21,11 @@ class PoolError(Exception):
         super().__init__(message)
         self.code = code
         self.extra = extra or {}
+
+
+def _category_averages(sums: dict[str, int], n: int) -> dict:
+    """{category: average} for display (two decimals), or None for each when nobody has rated."""
+    return {k: (round(sums.get(k, 0) / n, 2) if n else None) for k in CATEGORY_KEYS}
 
 
 def _ranked(rows: list[dict]) -> list[dict]:
@@ -57,9 +63,11 @@ class RankingService:
     def rankings(self) -> list[dict]:
         """Every film with its reviewers' average (highest first) and all its details."""
         totals = self.ratings.review_totals()
+        by_category = self.ratings.review_category_sums()
         rows = []
         for f in self.films.list_all():
             n, total = totals.get(int(f["id"]), (0, 0))
+            cats = by_category.get(int(f["id"]), (0, {}))[1]
             rows.append({
                 "id": int(f["id"]),
                 "identifier": f["ia_identifier"],
@@ -73,18 +81,21 @@ class RankingService:
                 "total": total,
                 # For display only; compare with total / reviews (exact), never with this.
                 "average": round(total / n, 2) if n else None,
+                "category_averages": _category_averages(cats, n),
             })
         return _ranked(rows)
 
     def rankings_csv(self) -> str:
         out = StringIO()
         w = csv.writer(out)
-        w.writerow(["rank", "title", "creator", "average", "reviews", "total", "identifier",
-                    "description", "public_domain_works", "ai_disclosure", "in_judges_pool"])
+        w.writerow(["rank", "title", "creator", "average", *[f"{k}_average" for k in CATEGORY_KEYS], "reviews", "total",
+                    "identifier", "description", "public_domain_works", "ai_disclosure", "in_judges_pool"])
         for r in self.rankings():
             w.writerow([
                 "" if r["rank"] is None else r["rank"], csv_safe(r["title"]), csv_safe(r["creator"] or ""),
-                "" if r["average"] is None else r["average"], r["reviews"], r["total"], csv_safe(r["identifier"]),
+                "" if r["average"] is None else r["average"],
+                *["" if r["category_averages"][k] is None else r["category_averages"][k] for k in CATEGORY_KEYS],
+                r["reviews"], r["total"], csv_safe(r["identifier"]),
                 csv_safe(r["description"] or ""), csv_safe(r["public_domain_works"] or ""),
                 csv_safe(r["ai_disclosure"] or ""), "yes" if r["in_judges_pool"] else "no",
             ])
@@ -100,16 +111,19 @@ class RankingService:
         if not pool:
             raise PoolError("no_pool", "There is no judges' pool yet.")
         totals = self.ratings.judge_totals()
+        by_category = self.ratings.judge_category_sums()
         judges = len(self.users.list_with_role("judge"))
         rows = []
         for r in pool:
             n, total = totals.get(r["id"], (0, 0))
+            cats = by_category.get(r["id"], (0, {}))[1]
             rows.append({
                 "id": r["id"], "identifier": r["identifier"], "title": r["title"], "creator": r["creator"],
                 "description": r["description"], "public_domain_works": r["public_domain_works"],
                 "ai_disclosure": r["ai_disclosure"],
                 "reviews": n, "total": total,                       # the judges' ratings: count and sum
                 "average": round(total / n, 2) if n else None,      # display only; compare total / reviews
+                "category_averages": _category_averages(cats, n),   # the judges' average in each category
                 "reviewers_average": r["average"],
             })
         ranked = _ranked(rows)
@@ -123,13 +137,15 @@ class RankingService:
     def judge_rankings_csv(self) -> str:
         out = StringIO()
         w = csv.writer(out)
-        w.writerow(["rank", "title", "creator", "judges_average", "judges_rated", "reviewers_average", "identifier",
-                    "description", "public_domain_works", "ai_disclosure"])
+        w.writerow(["rank", "title", "creator", "judges_average", *[f"judges_{k}_average" for k in CATEGORY_KEYS],
+                    "judges_rated", "reviewers_average", "identifier", "description", "public_domain_works", "ai_disclosure"])
         data = self.judge_rankings()
         for r in data["films"]:
             w.writerow([
                 "" if r["rank"] is None else r["rank"], csv_safe(r["title"]), csv_safe(r["creator"] or ""),
-                "" if r["average"] is None else r["average"], r["reviews"],
+                "" if r["average"] is None else r["average"],
+                *["" if r["category_averages"][k] is None else r["category_averages"][k] for k in CATEGORY_KEYS],
+                r["reviews"],
                 "" if r["reviewers_average"] is None else r["reviewers_average"], csv_safe(r["identifier"]),
                 csv_safe(r["description"] or ""), csv_safe(r["public_domain_works"] or ""), csv_safe(r["ai_disclosure"] or ""),
             ])

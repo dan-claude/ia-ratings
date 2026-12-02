@@ -121,6 +121,35 @@ class RatingRepository:
         )
         return {int(r["film_id"]): (int(r["n"]), int(r["total"])) for r in rows}
 
+    def _category_sums(self, round: str) -> dict[int, tuple[int, dict[str, int]]]:
+        # The judging round only counts pool films and people who still hold the judge role (as judge_totals does).
+        extra = ("JOIN users u ON u.id = r.user_id AND u.is_judge = 1 "
+                 "JOIN films f ON f.id = r.film_id AND f.in_judges_pool = 1") if round == "judges" else ""
+        rows = self.db.fetchall(
+            f"""
+            SELECT r.film_id AS film_id, s.category AS category, COUNT(DISTINCT r.id) AS n, SUM(s.score) AS total
+            FROM ratings r
+            {extra}
+            JOIN rating_scores s ON s.rating_id = r.id
+            WHERE r.round = ?
+            GROUP BY r.film_id, s.category
+            """,
+            (round,),
+        )
+        out: dict[int, tuple[int, dict[str, int]]] = {}
+        for r in rows:
+            n, cats = out.get(int(r["film_id"]), (0, {}))
+            out[int(r["film_id"])] = (int(r["n"]), {**cats, r["category"]: int(r["total"])})
+        return out
+
+    def review_category_sums(self) -> dict[int, tuple[int, dict[str, int]]]:
+        """film_id -> (number of reviewers'-round ratings, {category: sum of that category's scores})."""
+        return self._category_sums("reviewers")
+
+    def judge_category_sums(self) -> dict[int, tuple[int, dict[str, int]]]:
+        """The same for the judging round (pool films, people who still hold the judge role)."""
+        return self._category_sums("judges")
+
     def judge_totals(self) -> dict[int, tuple[int, int]]:
         """film_id -> (number of judges' ratings, sum of all their scores) for judges' pool films.
 

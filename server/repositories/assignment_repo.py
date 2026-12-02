@@ -65,6 +65,19 @@ class AssignmentRepository:
             (int(user_id),),
         )
 
+    def count_films_needing_reviews(self, reviews_per_film: int) -> int:
+        """How many films have fewer than `reviews_per_film` submitted reviewing-round ratings (a film
+        nobody holds counts). Zero, with at least one film, means every film has all its reviews."""
+        row = self.db.fetchone(
+            """
+            SELECT COUNT(*) AS n FROM films f
+            WHERE (SELECT COUNT(*) FROM assignments a
+                   WHERE a.film_id = f.id AND a.round = 'reviewers' AND a.status = 'rated') < ?
+            """,
+            (int(reviews_per_film),),
+        )
+        return int(row["n"])
+
     def user_ids_in_round(self, round: str) -> list[int]:
         """Everyone who holds at least one film in this round."""
         return [int(r["user_id"]) for r in self.db.fetchall(

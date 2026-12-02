@@ -121,11 +121,11 @@ def test_a_rating_is_stored_and_a_second_save_replaces_it(app):
     fid = seed_film(app, "f1")
     assign(app, rid, fid)
     r = rev.post("/api/films/f1/ratings", json={"scores": {"aesthetic": 10, "sound": 5, "appeal": 1}, "comment": "  Lovely  "})
-    assert r.status_code == 200 and r.get_json() == {"ok": True, "total": 16, "saved": "created"}
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "total": 16, "saved": "created", "round": "reviewers"}
     stored = app.repos["ratings"].get_for_user_film(rid, fid)
     assert stored == {"scores": {"aesthetic": 10, "sound": 5, "appeal": 1}, "comment": "Lovely"}
     again = rev.post("/api/films/f1/ratings", json={"scores": all_scores(2), "comment": "Changed my mind"})
-    assert again.status_code == 200 and again.get_json() == {"ok": True, "total": 6, "saved": "updated"}
+    assert again.status_code == 200 and again.get_json() == {"ok": True, "total": 6, "saved": "updated", "round": "reviewers"}
     assert app.repos["ratings"].get_for_user_film(rid, fid) == {"scores": all_scores(2), "comment": "Changed my mind"}
     # the rated film still opens, showing the person's own rating
     f = rev.get("/api/films/f1").get_json()

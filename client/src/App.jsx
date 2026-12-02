@@ -201,8 +201,7 @@ function ReviewsTab({ apiJson, onDataChanged }) {
       )}
 
       {o.distributed && <NotificationPanel apiJson={apiJson} kind="reviewers_ready" title="Emails to reviewers" refreshKey={panelKey}
-        blurb="“Your films are ready to review”: each reviewer's own link and film list."
-        audience={data.people.filter((p) => p.roles.includes('reviewer') && p.total > 0).length} unsentLabel="Send the lists now" />}
+        blurb="“Your films are ready to review”: each reviewer's own link and film list." unsentLabel="Send the lists now" />}
 
       <div>
         <div style={{ fontWeight: 600, marginBottom: 6 }}>People</div>
@@ -500,9 +499,14 @@ function RankingsTab({ apiJson, onDataChanged }) {
         )}
       </div>
 
+      {o.films > 0 && o.fully_reviewed === o.films && <NotificationPanel apiJson={apiJson} kind="all_reviewed" title="Email to admins: all films reviewed"
+        blurb="Sent automatically when the last film got its last review: every admin gets the ranked table with the average in each category, and their own sign-in link." unsentLabel="Send it now" />}
+
       {pool.exists && <NotificationPanel apiJson={apiJson} kind="judges_ready" title="Emails to judges" refreshKey={panelKey}
-        blurb="“Films to judge”: each judge's own link and the pool films (alphabetical, no scores)."
-        audience={pool.judges.filter((j) => j.films > 0).length} unsentLabel="Send the films now" />}
+        blurb="“Films to judge”: each judge's own link and the pool films (alphabetical, no scores)." unsentLabel="Send the films now" />}
+
+      {pool.exists && jres?.complete && <NotificationPanel apiJson={apiJson} kind="judges_done" title="Email to admins: the judges have finished"
+        blurb="Sent automatically when the last judge rated the last film: every admin gets the judges' table and their own sign-in link." unsentLabel="Send it now" />}
 
       {pool.exists && jres && <JudgeResults res={jres} openId={openJudgeId} setOpenId={setOpenJudgeId} />}
 

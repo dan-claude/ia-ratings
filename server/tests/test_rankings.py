@@ -86,9 +86,9 @@ def test_rankings_csv_has_every_film_detail(app):
     r = admin.get("/api/admin/rankings.csv")
     assert r.mimetype == "text/csv" and "rankings.csv" in r.headers["Content-Disposition"]
     rows = list(csv.reader(io.StringIO(r.get_data(as_text=True))))
-    assert rows[0] == ["rank", "title", "creator", "average", "reviews", "total", "identifier", "description",
-                       "public_domain_works", "ai_disclosure", "in_judges_pool"]
-    assert rows[1] == ["", "'=Evil", "Sam", "", "0", "0", "f0", "Desc", "Nosferatu", "Suno", "no"]
+    assert rows[0] == ["rank", "title", "creator", "average", "aesthetic_average", "sound_average", "appeal_average", "reviews",
+                       "total", "identifier", "description", "public_domain_works", "ai_disclosure", "in_judges_pool"]
+    assert rows[1] == ["", "'=Evil", "Sam", "", "", "", "", "0", "0", "f0", "Desc", "Nosferatu", "Suno", "no"]
 
 
 def test_fully_reviewed_counts_only_the_reviewers_round(app):
@@ -354,8 +354,9 @@ def test_judges_results_csv(app):
     r = admin.get("/api/admin/judges-pool/results.csv")
     assert r.mimetype == "text/csv" and "judges_results.csv" in r.headers["Content-Disposition"]
     rows = list(csv.reader(io.StringIO(r.get_data(as_text=True))))
-    assert rows[0] == ["rank", "title", "creator", "judges_average", "judges_rated", "reviewers_average", "identifier",
-                       "description", "public_domain_works", "ai_disclosure"]
-    assert rows[1][:6] == ["1", "Film 0", "", "27.0", "2", "3.0"]
+    assert rows[0] == ["rank", "title", "creator", "judges_average", "judges_aesthetic_average", "judges_sound_average",
+                       "judges_appeal_average", "judges_rated", "reviewers_average", "identifier", "description",
+                       "public_domain_works", "ai_disclosure"]
+    assert rows[1][:9] == ["1", "Film 0", "", "27.0", "9.0", "9.0", "9.0", "2", "3.0"]
     assert rows[2][0] == "" and rows[2][3] == ""                 # unrated films have no rank or average
     assert len(rows) == 4

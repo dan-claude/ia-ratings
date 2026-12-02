@@ -243,7 +243,7 @@ class RatingService:
         if self._locked(a["round"]):
             raise RatingLocked()
         result = self.ratings.submit(user_id, int(film["id"]), a["round"], validated, comment)
-        return {"total": sum(validated.values()), "saved": result["saved"]}
+        return {"total": sum(validated.values()), "saved": result["saved"], "round": a["round"]}
 
 
 __all__ = ["RatingService", "NothingToRate", "RatingLocked"]

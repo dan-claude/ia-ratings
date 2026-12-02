@@ -178,14 +178,16 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         if settings.resend_api_key:
             logger.warning("RESEND_API_KEY is set but EMAIL_FROM is missing or not a valid address: email is off")
     email_links = EmailLinkService(users, email_tokens, mailer, settings.public_url, settings.email_from)
-    notifications = NotificationService(notification_repo, users, assignments, email_links, mailer,
-                                        min_interval=settings.email_min_interval)
-    emails = NotificationEmails(rating)
-    notifications.register("reviewers_ready", emails.reviewers_ready)
-    notifications.register("judges_ready", emails.judges_ready)
-    notifications.resume()    # carry on with emails that were still waiting when the app last stopped
     distribution = DistributionService(users, films, assignments)
     ranking = RankingService(users, films, assignments, ratings, distribution)
+    notifications = NotificationService(notification_repo, users, assignments, email_links, mailer,
+                                        min_interval=settings.email_min_interval, films=films, ranking=ranking)
+    emails = NotificationEmails(rating, ranking)
+    notifications.register("reviewers_ready", emails.reviewers_ready)
+    notifications.register("judges_ready", emails.judges_ready)
+    notifications.register("all_reviewed", emails.all_reviewed)
+    notifications.register("judges_done", emails.judges_done)
+    notifications.resume()    # carry on with emails that were still waiting when the app last stopped
 
     # Expose for tests / routes
     app.settings = settings

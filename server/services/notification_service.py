@@ -10,8 +10,10 @@ import time
 from typing import Callable, Optional
 
 from ..repositories.assignment_repo import AssignmentRepository
+from ..repositories.film_repo import FilmRepository
 from ..repositories.notification_repo import NotificationRepository
 from ..repositories.user_repo import UserRepository
+from .distribution_service import REVIEWS_PER_FILM
 from .email_link_service import EmailLinkService, EmailNotConfigured, EmailThrottled
 from .login_link_service import to_iso
 from .mailer import MailError
@@ -28,10 +30,13 @@ Builder = Callable[[object, str, str], tuple]
 
 class NotificationService:
     def __init__(self, repo: NotificationRepository, users: UserRepository, assignments: AssignmentRepository,
-                 email_links: EmailLinkService, mailer, min_interval: float = 0.6, sleep=time.sleep):
+                 email_links: EmailLinkService, mailer, min_interval: float = 0.6, sleep=time.sleep,
+                 films: Optional[FilmRepository] = None, ranking=None):
         self.repo = repo
         self.users = users
         self.assignments = assignments
+        self.films = films
+        self.ranking = ranking
         self.email_links = email_links
         self.mailer = mailer
         self.min_interval = min_interval
@@ -88,6 +93,40 @@ class NotificationService:
             self._ensure_worker()
         return queued
 
+    # -- what fires the emails to admins -------------------------------------------------------
+
+    def after_rating(self, round: str, fallback_url: Optional[str] = None) -> None:
+        """Called after a person's rating was saved for the first time. When the last film gets its last
+        review, every admin is emailed the table (once); when the last judge finishes the pool, every admin is
+        emailed the judges' table (once). Never raises: a rating must not fail because an email could not be
+        queued. (Changing a saved rating does not call this: nothing is sent again for an edit.)"""
+        try:
+            if round == "reviewers" and not self.repo.exists("all_reviewed") and self._all_reviewed():
+                self._fire("all_reviewed", fallback_url)
+            elif round == "judges" and not self.repo.exists("judges_done") and self._judges_done():
+                self._fire("judges_done", fallback_url)
+        except Exception:
+            logger.exception("notification.trigger_failed round=%s", round)
+
+    def _all_reviewed(self) -> bool:
+        return (self.films is not None and self.films.count() > 0
+                and self.assignments.count_films_needing_reviews(REVIEWS_PER_FILM) == 0)
+
+    def _judges_done(self) -> bool:
+        from .ranking_service import PoolError
+        try:
+            return bool(self.ranking is not None and self.ranking.judge_rankings()["complete"])
+        except PoolError:
+            return False
+
+    def _fire(self, kind: str, fallback_url: Optional[str]) -> None:
+        try:
+            queued = self.queue(kind, "unsent", None, fallback_url)
+        except EmailNotConfigured:
+            logger.info("notification.skipped kind=%s reason=email_not_configured", kind)    # the admin can send it later
+            return
+        logger.info("notification.fired kind=%s queued=%s", kind, queued)
+
     def reset(self, kinds) -> None:
         """Forget these kinds (so they can be sent again): after the distribution or the pool is reset."""
         self.repo.delete_kinds(kinds)
@@ -95,7 +134,7 @@ class NotificationService:
     # -- what the admin sees ---------------------------------------------------------------
 
     def status(self) -> dict:
-        out = {k: {"waiting": 0, "sent": 0, "failed": 0, "people": []} for k in KINDS}
+        out = {k: {"waiting": 0, "sent": 0, "failed": 0, "audience": len(self.audience(k)), "people": []} for k in KINDS}
         for r in self.repo.list_all():
             k = out.get(r["kind"])
             if k is None:

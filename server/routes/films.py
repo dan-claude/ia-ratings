@@ -1,6 +1,7 @@
 from flask import Blueprint, jsonify, current_app, request
 
 from ..auth_session import current_user_id
+from .auth import dev_url
 from ..services.rating_service import NothingToRate, RatingLocked
 
 films_bp = Blueprint("films", __name__)
@@ -44,6 +45,8 @@ def rate(identifier: str):
     try:
         result = current_app.services["rating"].submit_rating(
             uid, identifier, data.get("scores"), data.get("comment"), data.get("round"))
+        if result["saved"] == "created":
+            current_app.services["notifications"].after_rating(result["round"], dev_url())    # may email the admins
         return jsonify({"ok": True, **result})
     except ValueError as e:
         return jsonify({"error": str(e)}), 400
