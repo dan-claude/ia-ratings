@@ -738,6 +738,39 @@ omit `password_hash` (columns: `id, email, is_admin, is_reviewer, is_judge, crea
 
 Errors: 400 (bad `order_by`), 404 `{ "error": "Unknown table: <name>" }`.
 
+### Emailed backups
+
+Each admin can have a backup of the whole database emailed to **their own address**, on a schedule and on demand. The
+attachment is a single `.html` file holding the same data as the Backup download, compressed and encrypted
+(AES-256-GCM, key from the password by PBKDF2-SHA256 with 600,000 rounds); a person opens it in any browser, types the
+password, and downloads the JSON (then uses Restore). The password is never stored: the server keeps only a key made
+from it, and never returns it. It is the only email with an attachment. All three routes are admin-only and about the
+**calling admin's own** settings.
+
+#### GET /api/admin/backup-email — admin
+```json
+{ "email_configured": true, "enabled": true, "frequency": "weekly", "password_set": true,
+  "next_due_at": "2026-12-07T03:00:00Z", "last_sent_at": "2026-11-30T03:00:00Z",
+  "last_status": "sent", "last_error": null, "last_bytes": 41200 }
+```
+`last_status` is `sent` or `failed` (with `last_error`, Resend's reason), `null` before the first.
+
+#### PUT /api/admin/backup-email — admin
+`{ "enabled": true, "frequency": "daily" | "weekly", "password": "..." }`, each optional (leave `password` out to keep
+the old one; a new one replaces the key, and backups already sent stay under the old password). The password must be
+12 to 200 characters. Turning it on sets `next_due_at` to the next 03:00 UTC (weekly: the next Monday 03:00 UTC); changing
+`frequency` recomputes it; turning it off clears it. 200 returns the settings as above. Errors: 400 (bad value, password
+length), 409 `no_password` (turning it on with no password saved).
+
+#### POST /api/admin/backup-email/send — admin
+Emails the caller a backup now. 200 `{ "ok": true, "sent": true, "to": "...", "bytes": 5000, "settings": { ... } }`.
+Errors: 409 `no_password` / `email_not_configured`, 502 (Resend refused or couldn't be reached, or the backup is too big
+to email, over 30 MB; `error` says why and the failure is shown in the settings).
+
+**Schedule.** One in-process timer checks every few minutes (`BACKUP_CHECK_SECONDS`). A backup missed while the app was
+down is sent once when it is next running; a failed one is recorded and tried again in an hour; a person who is no
+longer an admin has theirs switched off.
+
 ### Backup and restore
 
 #### GET /api/admin/db/backup — admin
@@ -747,7 +780,7 @@ Downloads the whole database as JSON
 {
   "app": "ia_ratings",
   "format_version": 2,
-  "schema_version": 3,
+  "schema_version": 5,
   "exported_at": "2026-11-03T19:00:00Z",
   "tables": { "users": [ { "id": 1, "...": "..." } ], "films": [] }
 }

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetDistributionControl } from './AdminExtras.jsx'
+import { BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetDistributionControl } from './AdminExtras.jsx'
 import { ResultsTab } from './AdminResults.jsx'
 
 function linkifyText(text) {
@@ -1273,6 +1273,11 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                 </div>
               )}
             </div>
+
+            <hr style={{ border: 0, borderTop: '1px solid var(--border-soft)' }} />
+
+            {/* Emailed backups (each admin's own) */}
+            <BackupEmailCard apiJson={apiJson} />
 
             <hr style={{ border: 0, borderTop: '1px solid var(--border-soft)' }} />
 

@@ -12,6 +12,8 @@ from ..services.ranking_service import PoolError
 from ..services import import_service
 from ..services.email_link_service import EmailNotConfigured, EmailThrottled
 from ..services.login_link_service import to_iso
+from ..services.backup_email_service import BackupError
+from ..services.backup_service import BACKUP_FORMAT_VERSION, HIDDEN_TABLES, build_backup, list_tables
 from ..services.mailer import MailError
 from .auth import dev_url
 
@@ -45,14 +47,9 @@ def _db_conn():
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
 
-# Internal tables that must never be dumped, browsed or backed up (live logins and magic links).
-_HIDDEN_TABLES = {"user_sessions", "login_links", "email_login_tokens", "notifications"}
-
-
-def _list_tables(conn):
-    return [r[0] for r in conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-    ).fetchall() if r[0] not in _HIDDEN_TABLES]
+# Internal tables that must never be dumped, browsed or backed up: see services/backup_service.py.
+_HIDDEN_TABLES = HIDDEN_TABLES
+_list_tables = list_tables
 
 @admin_bp.get("/api/admin/db/tables")
 def db_tables():
@@ -277,6 +274,55 @@ def notifications_send(kind: str):
     return jsonify({"ok": True, "kind": kind, "queued": queued})
 
 
+@admin_bp.get("/api/admin/backup-email")
+def backup_email_get():
+    """The calling admin's own emailed-backup settings (never the password or the key it makes)."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    return jsonify(current_app.services["backup_email"].get(current_user_id()))
+
+
+@admin_bp.put("/api/admin/backup-email")
+def backup_email_put():
+    """Change the calling admin's emailed-backup settings: `{"enabled": bool, "frequency": "daily"|"weekly",
+    "password": "..."}`, each optional. Turning it on needs a password (this request or an earlier one). The password
+    is never stored, only a key derived from it. 400 bad value, 409 `no_password`."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Request body must be a JSON object"}), 400
+    try:
+        result = current_app.services["backup_email"].save(
+            current_user_id(), data.get("enabled"), data.get("frequency"), data.get("password"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except BackupError as exc:
+        return jsonify({"error": str(exc), "code": exc.code}), 409
+    current_app.logger.info("admin.backup_email.saved user_id=%s enabled=%s frequency=%s password_changed=%s",
+                            session.get("user_id"), result["enabled"], result["frequency"], "password" in data)
+    return jsonify(result)
+
+
+@admin_bp.post("/api/admin/backup-email/send")
+def backup_email_send():
+    """Email the calling admin a backup now (the encrypted file is attached). 409 `email_not_configured` /
+    `no_password`, 502 if Resend refuses or can't be reached."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    try:
+        result = current_app.services["backup_email"].send_now(current_user_id())
+    except BackupError as exc:
+        return jsonify({"error": str(exc), "code": exc.code}), 409
+    except MailError as exc:
+        return jsonify({"error": str(exc)}), 502
+    current_app.logger.info("admin.backup_email.sent_now user_id=%s", session.get("user_id"))
+    return jsonify({"ok": True, **result, "settings": current_app.services["backup_email"].get(current_user_id())})
+
+
 @admin_bp.get("/api/admin/email")
 def email_status():
     """Whether emailing works here (no secrets): configured, the sender address, what is missing."""
@@ -396,9 +442,6 @@ _RESTORE_ORDER = [
 # restoring these would leave rows attached to the wrong people or films.
 _DEPENDENT_TABLES = ("assignments", "ratings", "rating_scores")
 
-# BACKUP_FORMAT_VERSION (2) is the layout after the "major changes" rewrite; backups of the old app (1)
-# can't be restored. Backups from any schema version this code can upgrade from (1..SCHEMA_VERSION) can.
-BACKUP_FORMAT_VERSION = 2
 
 
 @admin_bp.get("/api/admin/db/backup")
@@ -407,39 +450,13 @@ def db_backup():
     ok, err = _require_admin_user()
     if err:
         return err
-    conn = _db_conn()
-    try:
-        # Resolve schema version from migrations table.
-        try:
-            row = conn.execute("SELECT MAX(version) AS v FROM schema_migrations").fetchone()
-            schema_version = int(row["v"]) if row and row["v"] is not None else 0
-        except Exception:
-            schema_version = 0
-
-        exported_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        tables = _list_tables(conn)
-        tables_data = {}
-        for t in tables:
-            rows = conn.execute(f"SELECT * FROM {t}").fetchall()
-            tables_data[t] = [{k: r[k] for k in r.keys()} for r in rows]
-
-        backup = {
-            "app": "ia_ratings",
-            "format_version": BACKUP_FORMAT_VERSION,
-            "schema_version": schema_version,
-            "exported_at": exported_at,
-            "tables": tables_data,
-        }
-
-        filename = f"ia_ratings_backup_{exported_at.replace(':', '-')}.json"
-        return Response(
-            json.dumps(backup, indent=2, ensure_ascii=False),
-            mimetype="application/json",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-        )
-    finally:
-        conn.close()
+    backup = build_backup(current_app.db)
+    filename = f"ia_ratings_backup_{backup['exported_at'].replace(':', '-')}.json"
+    return Response(
+        json.dumps(backup, indent=2, ensure_ascii=False),
+        mimetype="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @admin_bp.post("/api/admin/db/restore")
@@ -493,6 +510,7 @@ def db_restore():
                 conn.execute("DELETE FROM login_links")  # they point at user ids, which the restore replaces
                 conn.execute("DELETE FROM email_login_tokens")
                 conn.execute("DELETE FROM notifications")          # they point at user ids too
+                conn.execute("DELETE FROM admin_backup_settings")  # and so do the emailed-backup settings
                 # A backup that replaces users or films but lacks a dependent table would leave
                 # that table's rows attached to the wrong people or films.
                 if tables_data.get("films") is not None or tables_data.get("users") is not None:

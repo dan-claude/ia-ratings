@@ -8,7 +8,7 @@ from typing import Any, Iterable, Optional
 # v1-v9 were deleted): `_SCHEMA` below is version 1 and must never change, because production
 # databases were created from it. Every later change is a step in `_MIGRATIONS`, applied in
 # order to a database at the previous version (a new database gets the baseline and then all steps).
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Tables the old (pre-rewrite) app created and the new schema does not have.
 # Finding one means the file is from the old app.
@@ -216,7 +216,27 @@ CREATE TABLE notifications (
 CREATE INDEX idx_notifications_status ON notifications(status, id);
 """
 
-_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4}
+# Version 5: each admin's emailed-backup settings. The password is never stored: only a key derived from it
+# (PBKDF2-SHA256, `key_salt` + `key_iterations`), which is enough to encrypt each scheduled backup the way the
+# password would. Internal: never dumped, browsed or backed up (see HIDDEN_TABLES in services/backup_service.py).
+_MIGRATION_5 = """
+CREATE TABLE admin_backup_settings (
+  user_id INTEGER PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  frequency TEXT NOT NULL DEFAULT 'weekly' CHECK (frequency IN ('daily', 'weekly')),
+  key_salt TEXT,
+  key_iterations INTEGER,
+  key_hex TEXT,
+  next_due_at TEXT,
+  last_sent_at TEXT,
+  last_status TEXT CHECK (last_status IN ('sent', 'failed')),
+  last_error TEXT,
+  last_bytes INTEGER,
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+"""
+
+_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5}
 
 
 class Database:

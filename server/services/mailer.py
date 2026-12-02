@@ -1,5 +1,6 @@
 """Sending email. Two senders with the same interface: `ResendMailer` (the real one, through
 Resend's HTTP API) and `ConsoleMailer` (local development: prints the message instead)."""
+import base64
 import logging
 import re
 import uuid
@@ -35,12 +36,17 @@ class ResendMailer:
         self.http = http
         self.timeout = timeout
 
-    def send(self, to: str, subject: str, text: str, html: str) -> str:
-        """Send one message and return Resend's id for it. Raises MailError."""
+    def send(self, to: str, subject: str, text: str, html: str, attachments=None) -> str:
+        """Send one message and return Resend's id for it. Raises MailError. `attachments` is a list of
+        `{"filename": str, "content": bytes}` (only the emailed backup has one)."""
+        body = {"from": self.sender, "to": [to], "subject": subject, "text": text, "html": html}
+        if attachments:
+            body["attachments"] = [{"filename": a["filename"], "content": base64.b64encode(a["content"]).decode("ascii")}
+                                   for a in attachments]
         try:
             r = self.http.post(
                 RESEND_URL,
-                json={"from": self.sender, "to": [to], "subject": subject, "text": text, "html": html},
+                json=body,
                 headers={
                     "Authorization": f"Bearer {self.api_key}",
                     "Content-Type": "application/json",
@@ -79,6 +85,7 @@ class ResendMailer:
 class ConsoleMailer:
     """Local development: log the message instead of sending it (so the link can be copied)."""
 
-    def send(self, to: str, subject: str, text: str, html: str) -> str:
-        logger.info("mail.dev (not sent) to=%s subject=%r\n%s", to, subject, text)
+    def send(self, to: str, subject: str, text: str, html: str, attachments=None) -> str:
+        files = "".join(f"\n[attachment {a['filename']}, {len(a['content'])} bytes]" for a in (attachments or []))
+        logger.info("mail.dev (not sent) to=%s subject=%r\n%s%s", to, subject, text, files)
         return "dev"

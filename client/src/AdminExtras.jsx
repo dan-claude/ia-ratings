@@ -273,3 +273,116 @@ export function NotificationPanel({ apiJson, kind, title, blurb, unsentLabel, re
     </div>
   )
 }
+
+// Emailed backups: the calling admin's own setting. A backup of the whole database arrives in their inbox as an
+// encrypted web page (open it in any browser, type the password, download). The password is never stored by the
+// app, only a key made from it, so it can't be shown again.
+export function BackupEmailCard({ apiJson }) {
+  const [s, setS] = useState(null)
+  const [wantOn, setWantOn] = useState(false)
+  const [freq, setFreq] = useState('weekly')
+  const [pw, setPw] = useState('')
+  const [pw2, setPw2] = useState('')
+  const [changing, setChanging] = useState(false)
+  const [busy, setBusy] = useState('')
+  const [note, setNote] = useState('')
+
+  async function load() {
+    const { ok, data } = await apiJson('/api/admin/backup-email')
+    if (ok) { setS(data); setWantOn(data.enabled); setFreq(data.frequency) }
+  }
+  useEffect(() => { load() }, [])
+  if (!s) return null
+
+  const showPassword = !s.password_set || changing
+  const when = (iso) => new Date(iso).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' })
+
+  async function save() {
+    setNote('')
+    if (showPassword && (pw || wantOn) && !s.password_set && !pw) { setNote('Error: set a backup password first.'); return }
+    if (pw) {
+      if (pw.length < 12) { setNote('Error: the backup password must be at least 12 characters.'); return }
+      if (pw !== pw2) { setNote('Error: the two passwords are not the same.'); return }
+    }
+    setBusy('save')
+    const body = { enabled: wantOn, frequency: freq, ...(pw ? { password: pw } : {}) }
+    const { ok, data } = await apiJson('/api/admin/backup-email', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    setBusy('')
+    if (!ok) { setNote(`Error: ${data?.error || 'Could not save'}`); return }
+    setPw(''); setPw2(''); setChanging(false)
+    setS(data); setWantOn(data.enabled); setFreq(data.frequency)
+    setNote('Saved.')
+  }
+
+  async function sendNow() {
+    setBusy('send'); setNote('')
+    const { ok, data } = await apiJson('/api/admin/backup-email/send', { method: 'POST' })
+    setBusy('')
+    if (ok) { setS(data.settings); setNote(`Sent to ${data.to} (${Math.round(data.bytes / 1024)} KB). It can take a minute to arrive.`) }
+    else { setNote(`Error: ${data?.error || 'Could not send'}`); load() }
+  }
+
+  const input = { width: 240 }
+  return (
+    <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, maxWidth: 720 }}>
+      <div style={{ fontWeight: 600, marginBottom: 2 }}>Emailed backups: for you</div>
+      <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>
+        Get a backup of the whole database in your inbox, protected by a password. This is your own setting; other admins set theirs.
+      </div>
+      {!s.email_configured && <div style={{ fontSize: 13, color: 'var(--warn)', marginTop: 6 }}>Email is not set up (see the People page), so backups can't be emailed yet.</div>}
+
+      <label style={{ display: 'block', margin: '10px 0 6px', fontSize: 14 }}>
+        <input type="checkbox" checked={wantOn} onChange={(e) => setWantOn(e.target.checked)} /> Email me a backup regularly
+      </label>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 13 }}>
+        <label>How often{' '}
+          <select value={freq} onChange={(e) => setFreq(e.target.value)} aria-label="How often">
+            <option value="daily">Daily</option><option value="weekly">Weekly</option>
+          </select>
+        </label>
+        {s.enabled && s.next_due_at && <span style={{ color: 'var(--muted-2)' }}>Next one: {when(s.next_due_at)} UTC</span>}
+      </div>
+
+      <div style={{ marginTop: 10, fontSize: 13 }}>
+        {showPassword ? (
+          <>
+            <label style={{ display: 'block', marginBottom: 4 }}>Backup password <span style={{ color: 'var(--danger)' }}>{s.password_set ? '(new)' : '(required)'}</span></label>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <input type="password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder="At least 12 characters" autoComplete="new-password" style={input} aria-label="Backup password" />
+              <input type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} placeholder="Type it again" autoComplete="new-password" style={input} aria-label="Backup password again" />
+              {changing && <button onClick={() => { setChanging(false); setPw(''); setPw2('') }}>Cancel</button>}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--muted-2)', marginTop: 4 }}>
+              You need this password to open the backup. It is <strong>not</strong> put in the email, and the app keeps only a key made from it, so it can't show it to you again. If you forget it, set a new one.
+            </div>
+          </>
+        ) : (
+          <div><span style={{ color: 'var(--ok)' }}>Backup password is set.</span>{' '}<button style={{ fontSize: 12 }} onClick={() => setChanging(true)}>Change password</button></div>
+        )}
+      </div>
+
+      {s.last_status && (
+        <div role="status" style={{ marginTop: 10, padding: '8px 10px', borderRadius: 6, fontSize: 13,
+          border: `1px solid ${s.last_status === 'sent' ? 'var(--ok-border)' : 'var(--danger-border)'}`, background: s.last_status === 'sent' ? 'var(--ok-bg)' : 'var(--danger-bg)' }}>
+          {s.last_status === 'sent'
+            ? <>Last backup: {when(s.last_sent_at)} UTC · {Math.round((s.last_bytes || 0) / 1024)} KB · <strong>sent</strong></>
+            : <><strong>The last backup could not be sent:</strong> {s.last_error}</>}
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 10 }}>
+        <button className="btn-primary" onClick={save} disabled={busy === 'save'}>{busy === 'save' ? 'Saving…' : 'Save'}</button>
+        <button onClick={sendNow} disabled={busy === 'send' || !s.password_set || !s.email_configured}
+          title={!s.password_set ? 'Save a backup password first' : !s.email_configured ? 'Email is not set up' : 'Email yourself a backup right now'}>
+          {busy === 'send' ? 'Sending…' : 'Send me one now'}
+        </button>
+        {!s.password_set && <span style={{ fontSize: 12, color: 'var(--muted)' }}>Save a password first.</span>}
+        {note && <span style={{ fontSize: 13, color: note.startsWith('Error') ? 'var(--danger)' : 'var(--ok)' }}>{note}</span>}
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--muted-2)', marginTop: 8 }}>
+        The attachment is an encrypted web page holding the same data as the Download backup button: every person's email address, score and comment.
+        Save it, double-click it, type your password, and download the backup file (then use Restore below if you ever need it). It works offline in any current browser.
+      </div>
+    </div>
+  )
+}

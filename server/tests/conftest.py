@@ -25,3 +25,6 @@ def _no_real_email_settings(monkeypatch):
     for name in ("RESEND_API_KEY", "EMAIL_FROM", "PUBLIC_URL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("EMAIL_MIN_INTERVAL", "0")         # no pause between automatic emails in tests
+    monkeypatch.setenv("BACKGROUND_WORKERS", "0")         # no timer threads in tests (they call run_due() themselves)
+    from server.services import backup_file
+    monkeypatch.setattr(backup_file, "ITERATIONS", 2000)  # a cheap key derivation (production uses 600,000)

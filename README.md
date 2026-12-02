@@ -47,7 +47,7 @@ Production runs on Railway (new deployment being set up; URL to follow).
   - *Progress* — hand the films out to reviewers (every film to 2 different reviewers, at random, once), the "N of M films fully reviewed" counter, a per-person table and a per-film table showing who still owes a review, with hand assign / remove
   - *Results* — three tables you can search, sort and download (each **Download CSV** has the filters and order you are looking at): **Films** (rank, average in each category and in total, reviews), **Ratings** (every rating: last saved, person, round, film, three scores, total, comment, with an *edited* mark; filter by person, round and "has a comment"; pages of 50) and **Judges' results** (the pool by the judges' own average, with the reviewers' beside it). Comments are visible to admins only
   - *Rankings and pool* — choose the **judges' pool**: preview the top N, with a check that the cut-off isn't a tie, blocked until every film has both its reviews; confirming gives every judge all the pool films (judges never see scores)
-  - *Exports and safety* — `ratings.csv` and `rankings.csv`, backup and restore, the database browser, and the **danger zone**: empty the film database, reset the distribution, clear the judges' pool (each says what it deletes and needs a typed confirmation)
+  - *Exports and safety* — `ratings.csv` and `rankings.csv`, backup and restore, **emailed backups** (each admin can have a password-protected backup sent to their own inbox daily or weekly, or right now; it arrives as an encrypted web page that opens in any browser, offline, with no extra software), the database browser, and the **danger zone**: empty the film database, reset the distribution, clear the judges' pool (each says what it deletes and needs a typed confirmation)
 - Cookie sessions backed by a server-side record (8-hour lifetime, `HttpOnly`,
   `SameSite=Lax`, `Secure`): logging out really ends the session, and restoring a
   backup logs everyone else out.
@@ -131,6 +131,8 @@ address, to open the dev page.)
 | `LEGACY_DB` | *(unset)* | One-time: `move-aside` renames an old-style database to `<DB_PATH>.legacy-<time>` (nothing is deleted) and starts a fresh one; see `CLAUDE.md` "Resetting production" |
 | `PUBLIC_URL` | *(unset)* | Site address (`https://…`), used by `tools/print_db.py --invite` to print full links and **required to email links** |
 | `RESEND_API_KEY` / `EMAIL_FROM` | *(unset)* | Turn on emailed one-time sign-in links ([Resend](https://resend.com)): the API key (a secret) and a sender address on a domain verified in Resend, e.g. `IA Film Rater <login@example.org>`. In Resend, turn **click tracking off** for the domain. Without them the People page says email is not set up and invites give the admin a link as before. Locally (`python -m server.app`) with no key, the email is printed in the server log |
+| `EMAIL_MIN_INTERVAL` | `0.6` | Seconds to pause between two automatic emails, so many of them stay under Resend's requests-per-second limit |
+| `BACKGROUND_WORKERS` / `BACKUP_CHECK_SECONDS` | `1` / `300` | `0` turns off the emailed-backup timer; how often (seconds) it looks for backups that are due |
 | `LOG_LEVEL` | `INFO` | Server log level |
 | `FLASK_RUN_HOST` / `FLASK_RUN_PORT` | `127.0.0.1` / `5000` | Defaults for `--host` / `--port` (local only by default) |
 | `FLASK_DEBUG` | `0` | `1` enables the Werkzeug debugger (dev only) |

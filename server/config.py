@@ -54,6 +54,11 @@ class Settings:
     # exceed Resend's requests-per-second limit. Tests set it to 0.
     email_min_interval: float = field(default_factory=lambda: _env_float("EMAIL_MIN_INTERVAL", 0.6))
 
+    # Background threads (the emailed-backup timer). Tests turn them off.
+    background_workers: bool = field(default_factory=lambda: os.environ.get("BACKGROUND_WORKERS", "1").strip().lower() not in ("0", "false", "no", "off"))
+    # How often (seconds) the timer looks for emailed backups that are due.
+    backup_check_seconds: int = field(default_factory=lambda: max(5, _env_int("BACKUP_CHECK_SECONDS", 300)))
+
     # How many reverse proxies sit in front of the app (Railway: 1). Only then is the
     # X-Forwarded-For header trusted, so the login rate limit sees each client's own
     # address instead of the proxy's. Leave 0 when clients connect directly: otherwise

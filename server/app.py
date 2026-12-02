@@ -37,6 +37,7 @@ from server.db import Database, LegacyDatabaseError, move_legacy_aside
 from server.logging_config import configure_logging
 
 from server.repositories.assignment_repo import AssignmentRepository
+from server.repositories.backup_settings_repo import BackupSettingsRepository
 from server.repositories.film_repo import FilmRepository
 from server.repositories.email_token_repo import EmailTokenRepository
 from server.repositories.login_link_repo import LoginLinkRepository
@@ -46,6 +47,7 @@ from server.repositories.session_repo import SessionRepository
 from server.repositories.user_repo import UserRepository
 
 from server.services.ia_service import InternetArchiveService
+from server.services.backup_email_service import BackupEmailService, BackupScheduler
 from server.services.distribution_service import DistributionService
 from server.services.email_link_service import EmailLinkService
 from server.services.import_service import ImportService
@@ -160,6 +162,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     login_links = LoginLinkRepository(db)
     email_tokens = EmailTokenRepository(db)
     notification_repo = NotificationRepository(db)
+    backup_settings = BackupSettingsRepository(db)
 
     # --- Services ---
     ia = InternetArchiveService()
@@ -188,6 +191,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     notifications.register("all_reviewed", emails.all_reviewed)
     notifications.register("judges_done", emails.judges_done)
     notifications.resume()    # carry on with emails that were still waiting when the app last stopped
+    backup_email = BackupEmailService(db, backup_settings, users, mailer, settings.email_from)
 
     # Expose for tests / routes
     app.settings = settings
@@ -201,6 +205,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         "login_links": login_links,
         "email_tokens": email_tokens,
         "notifications": notification_repo,
+        "backup_settings": backup_settings,
     }
     app.services = {
         "ia": ia,
@@ -211,9 +216,15 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         "links": links,
         "email_links": email_links,
         "notifications": notifications,
+        "backup_email": backup_email,
         "distribution": distribution,
         "ranking": ranking,
     }
+    # The emailed-backup timer (not in tests: they call run_due() themselves). One in-process thread, which is
+    # why production keeps a single gunicorn worker.
+    app.scheduler = BackupScheduler(backup_email, settings.backup_check_seconds)
+    if settings.background_workers:
+        app.scheduler.start()
 
     # --- Request logging + request id ---
     @app.before_request
