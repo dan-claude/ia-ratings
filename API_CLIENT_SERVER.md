@@ -425,6 +425,47 @@ Takes a film off a person's list. 200 `{ "ok": true }`. A person who holds the f
 `?round=reviewers` or `?round=judges`. Errors: 400 (bad `round`, or `round` missing when they hold both), 404
 (unknown film, or not assigned to them), 409 (they have already rated it: rated films stay on the person's list).
 
+### Results
+
+The admin's tables. Every table has a CSV that applies **the same filters and order**. Comments are visible to admins
+only (these routes are 401 without a login and 403 for anyone who isn't an admin). A bad parameter is a 400 with
+`{ "error": "..." }`.
+
+#### GET /api/admin/results/films — admin
+Every film with the reviewers' averages. `?q=` (title, creator or identifier, ignoring case), `?sort=` one of `rank`
+(default), `title`, `creator`, `reviews`, `aesthetic`, `sound`, `appeal`, `total`, `?dir=asc|desc` (default: ascending for
+`rank`, `title`, `creator`, descending for the numbers). Equal values are alphabetical by title whichever way; films
+with no value for the sort come last.
+```json
+{ "total_films": 300, "shown": 1,
+  "rows": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B", "reviews": 2, "average": 27.0,
+              "category_averages": { "aesthetic": 9.5, "sound": 9.0, "appeal": 8.5 }, "in_judges_pool": true } ] }
+```
+#### GET /api/admin/results/films.csv — admin
+`rank, title, creator, reviews, aesthetic_average, sound_average, appeal_average, total_average, identifier`
+(formula-like cells are prefixed with `'`), same `q`, `sort`, `dir`.
+
+#### GET /api/admin/results/ratings — admin
+Every rating, one page at a time. Filters: `?person=<user id>`, `?round=reviewers|judges`, `?q=` (the film's title or
+identifier, the person's email, or the comment; ignoring case; `%` and `_` match themselves), `?has_comment=1`.
+`?sort=` one of `updated` (default), `created`, `person`, `round`, `film`, `total`, `aesthetic`, `sound`, `appeal`;
+`?dir=asc|desc` (default `desc`); `?limit=` 1 to 200 (default 50); `?offset=`.
+```json
+{ "total": 600, "limit": 50, "offset": 0,
+  "people": [ { "id": 2, "email": "ann@example.org" } ],
+  "rows": [ { "id": 41, "user_id": 2, "email": "ann@example.org", "round": "reviewers",
+              "identifier": "film-a", "title": "A Film", "scores": { "aesthetic": 10, "sound": 9, "appeal": 8 },
+              "total": 27, "comment": "Lovely.", "created_at": "2026-12-01T10:00:00Z",
+              "updated_at": "2026-12-02T09:30:00Z", "edited": true } ] }
+```
+`total` is how many ratings match the filters (before paging); `people` is everyone who has rated, for a person filter.
+`edited` is true when the rating was changed after it was first saved. A person who is both reviewer and judge has a
+separate row per round.
+
+#### GET /api/admin/results/ratings.csv — admin
+**Every** rating that matches the filters (paging parameters are ignored), in the order shown:
+`last_saved, first_saved, edited (yes/no), person, round, identifier, title, aesthetic, sound, appeal, total, comment`.
+
 ### Rankings and the judges' pool
 
 A film's score is the **average** of its reviewers' scores (a person's score is the sum of their

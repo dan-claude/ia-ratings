@@ -101,6 +101,48 @@ class RankingService:
             ])
         return out.getvalue()
 
+    # -- the Results page: the films table ---------------------------------------------------------
+
+    FILM_SORTS = ("rank", "title", "creator", "reviews", "aesthetic", "sound", "appeal", "total")
+
+    def results_films(self, q: str = "", sort: str = "rank", direction: Optional[str] = None) -> dict:
+        """Every film with its reviewers' averages, for the Results table: filtered by `q` (title, creator or
+        identifier, ignoring case) and sorted by `sort` (a key of FILM_SORTS). `direction` asc/desc defaults to
+        ascending for rank, title and creator and descending for the numbers. Films with no value sort last."""
+        if sort not in self.FILM_SORTS:
+            raise ValueError(f"sort must be one of: {', '.join(self.FILM_SORTS)}")
+        if direction not in (None, "asc", "desc"):
+            raise ValueError("dir must be asc or desc")
+        direction = direction or ("asc" if sort in ("rank", "title", "creator") else "desc")
+        everything = self.rankings()
+        q = (q or "").strip().lower()
+        rows = [r for r in everything if not q or q in (r["title"] or "").lower() or q in (r["creator"] or "").lower()
+                or q in r["identifier"].lower()]
+
+        def value(r):
+            return {"rank": r["rank"], "title": (r["title"] or "").lower(), "creator": (r["creator"] or "").lower(),
+                    "reviews": r["reviews"], "total": r["average"], **{k: r["category_averages"][k] for k in CATEGORY_KEYS}}[sort]
+
+        present = [r for r in rows if value(r) is not None]
+        missing = [r for r in rows if value(r) is None]
+        present.sort(key=lambda r: (r["title"].lower(), r["identifier"]))        # equal values stay alphabetical, whichever way
+        present.sort(key=value, reverse=direction == "desc")                     # (a stable sort keeps that order for ties)
+        rows = present + missing
+        return {"total_films": len(everything), "shown": len(rows), "rows": [
+            {"rank": r["rank"], "identifier": r["identifier"], "title": r["title"], "creator": r["creator"],
+             "reviews": r["reviews"], "average": r["average"], "category_averages": r["category_averages"],
+             "in_judges_pool": r["in_judges_pool"]} for r in rows]}
+
+    def results_films_csv(self, q: str = "", sort: str = "rank", direction: Optional[str] = None) -> str:
+        out = StringIO()
+        w = csv.writer(out)
+        w.writerow(["rank", "title", "creator", "reviews", *[f"{k}_average" for k in CATEGORY_KEYS], "total_average", "identifier"])
+        for r in self.results_films(q, sort, direction)["rows"]:
+            w.writerow(["" if r["rank"] is None else r["rank"], csv_safe(r["title"]), csv_safe(r["creator"] or ""), r["reviews"],
+                        *["" if r["category_averages"][k] is None else r["category_averages"][k] for k in CATEGORY_KEYS],
+                        "" if r["average"] is None else r["average"], csv_safe(r["identifier"])])
+        return out.getvalue()
+
     # -- the judges' own ranking of the pool ------------------------------------
 
     def judge_rankings(self) -> dict:

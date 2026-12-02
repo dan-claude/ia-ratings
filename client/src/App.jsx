@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import { ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetDistributionControl } from './AdminExtras.jsx'
+import { ResultsTab } from './AdminResults.jsx'
 
 function linkifyText(text) {
   const urlRegex = /(https?:\/\/[^\s]+)/g
@@ -313,47 +314,6 @@ function RankingTable({ films, openId, setOpenId }) {
 }
 
 // The judges' own ranking of the pool films (admin only; judges never see this).
-function JudgeResults({ res, openId, setOpenId }) {
-  return (
-    <div style={{ marginTop: 4 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 6, flexWrap: 'wrap' }}>
-        <span style={{ fontWeight: 600 }}>Judges' results</span>
-        <span style={{ fontSize: 13, color: 'var(--muted-2)' }}>
-          {res.ratings} of {res.judges * res.pool_size} judge ratings in{res.complete ? ' (all judges are done)' : ''}. Averages use the ratings submitted so far.
-        </span>
-        <a href="/api/admin/judges-pool/results.csv" style={{ fontSize: 13 }}>⬇ Download judges_results.csv</a>
-      </div>
-      <div style={{ overflowX: 'auto' }}>
-        <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13 }}>
-          <thead><tr><th>rank</th><th>film</th><th>judges' average</th><th>judges rated</th><th>reviewers' average</th><th></th></tr></thead>
-          <tbody>
-            {res.films.map((f) => (
-              <Fragment key={f.identifier}>
-                <tr>
-                  <td>{f.rank ?? '—'}</td>
-                  <td>{f.title}{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
-                  <td>{f.average === null ? <span style={{ color: 'var(--faint)' }}>—</span> : <strong>{f.average.toFixed(2)}</strong>}</td>
-                  <td>{f.reviews} of {res.judges}</td>
-                  <td>{f.reviewers_average === null ? '—' : f.reviewers_average.toFixed(2)}</td>
-                  <td><button style={{ fontSize: 12 }} onClick={() => setOpenId(openId === f.identifier ? null : f.identifier)}>{openId === f.identifier ? 'Hide details' : 'Details'}</button></td>
-                </tr>
-                {openId === f.identifier && (
-                  <tr><td colSpan={6} style={{ whiteSpace: 'pre-wrap', background: 'var(--surface-alt)', fontSize: 13 }}>
-                    <div><strong>Archive.org:</strong> <a href={`https://archive.org/details/${f.identifier}`} target="_blank" rel="noreferrer">{f.identifier}</a></div>
-                    {f.description && <div style={{ marginTop: 6 }}><strong>Description</strong>{'\n'}{f.description}</div>}
-                    {f.public_domain_works && <div style={{ marginTop: 6 }}><strong>Public domain works used</strong>{'\n'}{f.public_domain_works}</div>}
-                    {f.ai_disclosure && <div style={{ marginTop: 6 }}><strong>AI disclosure</strong>{'\n'}{f.ai_disclosure}</div>}
-                  </td></tr>
-                )}
-              </Fragment>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  )
-}
-
 function RankingsTab({ apiJson, onDataChanged }) {
   const [rank, setRank] = useState(null)       // { films, overall }
   const [pool, setPool] = useState(null)       // { exists, films, judges }
@@ -365,7 +325,6 @@ function RankingsTab({ apiJson, onDataChanged }) {
   const [confirming, setConfirming] = useState(false)
   const [openId, setOpenId] = useState(null)
   const [jres, setJres] = useState(null)       // the judges' own ranking, once a pool exists
-  const [openJudgeId, setOpenJudgeId] = useState(null)
   const [mailInfo, setMailInfo] = useState(null)   // GET /api/admin/email
   const [emailThem, setEmailThem] = useState(null) // "email each judge" tick-box (null = on when email is set up)
   const [panelKey, setPanelKey] = useState(0)
@@ -508,16 +467,9 @@ function RankingsTab({ apiJson, onDataChanged }) {
       {pool.exists && jres?.complete && <NotificationPanel apiJson={apiJson} kind="judges_done" title="Email to admins: the judges have finished"
         blurb="Sent automatically when the last judge rated the last film: every admin gets the judges' table and their own sign-in link." unsentLabel="Send it now" />}
 
-      {pool.exists && jres && <JudgeResults res={jres} openId={openJudgeId} setOpenId={setOpenJudgeId} />}
-
-      <div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14, marginBottom: 6, flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 600 }}>All films by the reviewers' average score</span>
-          <span style={{ fontSize: 13, color: 'var(--muted-2)' }}>{o.fully_reviewed} of {o.films} fully reviewed</span>
-          <a href="/api/admin/rankings.csv" style={{ fontSize: 13 }}>⬇ Download rankings.csv</a>
-          <button onClick={load} style={{ fontSize: 12 }}>↻ Update</button>
-        </div>
-        {rank.films.length === 0 ? <p style={{ color: 'var(--muted)', margin: 0 }}>No films yet.</p> : <RankingTable films={rank.films} openId={openId} setOpenId={setOpenId} />}
+      <div style={{ fontSize: 14 }}>
+        The ranked tables, with the average in each category, every rating and comment, and downloads, are on <a href="#/admin/results">Results</a>.
+        {' '}{o.fully_reviewed} of {o.films} films are fully reviewed.
       </div>
     </div>
   )
@@ -926,6 +878,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     ['films', 'Films', 'Set up'],
     ['people', 'People', null],
     ['progress', 'Progress', 'Reviewing'],
+    ['results', 'Results', null],
     ['rankings', 'Rankings and pool', null],
     ['data', 'Exports and safety', 'Data'],
   ]
@@ -933,7 +886,8 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     films: ['Films', 'Import adds or updates films from the spreadsheet.'],
     people: ['People', 'Invite people, set roles, and manage sign-in links.'],
     progress: ['Progress', 'Hand the films out and see who still owes reviews.'],
-    rankings: ['Rankings and pool', "Every film by average score, and the judges' pool chosen from the top."],
+    results: ['Results', 'Every score and comment, as tables you can search, sort and download.'],
+    rankings: ['Rankings and pool', "Choose the judges' pool from the top films by average score. The tables are on Results."],
     data: ['Exports and safety', "Downloads, backups, and the actions that can't be undone."],
   }
 
@@ -964,6 +918,9 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
 
         {/* ── Rankings ── */}
         {tab === 'rankings' && <RankingsTab apiJson={apiJson} onDataChanged={onDataChanged} />}
+
+        {/* ── Results: the films and every rating as tables ── */}
+        {tab === 'results' && <ResultsTab apiJson={apiJson} />}
 
         {/* ── Films: count, background job, import ── */}
         {tab === 'films' && (() => {
@@ -1625,7 +1582,7 @@ function ThemeToggle() {
 //   #/admin[/page]   the admin pages (admins only): overview, films, people, progress, rankings, data
 // ---------------------------------------------------------------------------
 
-const ADMIN_PAGES = ['overview', 'films', 'people', 'progress', 'rankings', 'data']
+const ADMIN_PAGES = ['overview', 'films', 'people', 'progress', 'results', 'rankings', 'data']
 
 function parseRoute() {
   const h = window.location.hash.replace(/^#\/?/, '')

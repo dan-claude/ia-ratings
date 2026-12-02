@@ -923,6 +923,96 @@ def import_films():
     return jsonify({"ok": True, "result": result, "summary": summary, "skipped": skipped})
 
 
+# ---------------------------------------------------------------------------
+# Results: the films and every rating as tables, each with a CSV of what is shown
+# ---------------------------------------------------------------------------
+
+def _csv_response(text: str, filename: str):
+    return Response(text, mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+def _int_arg(name: str, default=None):
+    raw = request.args.get(name)
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a whole number")
+
+
+def _ratings_args(paged: bool) -> dict:
+    """The filters of the ratings table from the query string (ValueError if one is bad)."""
+    args = {
+        "person": _int_arg("person"),
+        "round": request.args.get("round") or None,
+        "q": request.args.get("q", ""),
+        "has_comment": request.args.get("has_comment", "").lower() in ("1", "true", "yes"),
+        "sort": request.args.get("sort", "updated"),
+        "direction": request.args.get("dir", "desc"),
+    }
+    if paged:
+        args["limit"] = _int_arg("limit", 50)
+        args["offset"] = _int_arg("offset", 0)
+    return args
+
+
+@admin_bp.get("/api/admin/results/films")
+def results_films():
+    """Every film with its reviewers' averages (per category and in total): `?q=` (title, creator or identifier),
+    `?sort=rank|title|creator|reviews|aesthetic|sound|appeal|total`, `?dir=asc|desc`."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    try:
+        return jsonify(current_app.services["ranking"].results_films(
+            request.args.get("q", ""), request.args.get("sort", "rank"), request.args.get("dir")))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@admin_bp.get("/api/admin/results/films.csv")
+def results_films_csv():
+    """The films table as a CSV, with the same filter and order."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    try:
+        text = current_app.services["ranking"].results_films_csv(
+            request.args.get("q", ""), request.args.get("sort", "rank"), request.args.get("dir"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return _csv_response(text, "results_films.csv")
+
+
+@admin_bp.get("/api/admin/results/ratings")
+def results_ratings():
+    """Every rating, one page at a time: `?person=<user id>`, `?round=reviewers|judges`, `?q=` (film, person or
+    comment), `?has_comment=1`, `?sort=updated|created|person|round|film|total|aesthetic|sound|appeal`,
+    `?dir=asc|desc`, `?limit=` (1-200, default 50), `?offset=`."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    try:
+        return jsonify(current_app.services["summary"].ratings_table(**_ratings_args(paged=True)))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@admin_bp.get("/api/admin/results/ratings.csv")
+def results_ratings_csv():
+    """The ratings table as a CSV: every rating that matches the filters (not just one page), in the order shown."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    try:
+        text = current_app.services["summary"].ratings_table_csv(**_ratings_args(paged=False))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return _csv_response(text, "results_ratings.csv")
+
+
 @admin_bp.get("/api/admin/ratings.csv")
 def ratings_csv():
     ok, err = _require_admin_user()

@@ -169,6 +169,58 @@ class RatingRepository:
         )
         return {int(r["film_id"]): (int(r["n"]), int(r["total"])) for r in rows}
 
+    # Columns the ratings table can be sorted by (the value is the SQL used, on the inner query's columns).
+    SORTS = {"updated": "updated_at", "created": "created_at", "person": "LOWER(email)", "round": "round",
+             "film": "LOWER(title)", "total": "total", "aesthetic": "aesthetic", "sound": "sound", "appeal": "appeal"}
+
+    def search(self, person: Optional[int] = None, round: Optional[str] = None, q: str = "", has_comment: bool = False,
+               sort: str = "updated", direction: str = "desc", limit: Optional[int] = 50, offset: int = 0) -> tuple[list[dict], int]:
+        """Every rating, filtered, sorted and paged, for the admin's Results table. Returns (rows, how many match
+        before paging). `q` matches the film's title or identifier, the person's email or the comment, ignoring case.
+        `sort` must be a key of SORTS and `direction` asc or desc (ValueError otherwise); `limit` None means all."""
+        if sort not in self.SORTS:
+            raise ValueError(f"sort must be one of: {', '.join(self.SORTS)}")
+        if direction not in ("asc", "desc"):
+            raise ValueError("dir must be asc or desc")
+        where, params = ["1 = 1"], []
+        if person is not None:
+            where.append("r.user_id = ?"); params.append(int(person))
+        if round is not None:
+            where.append("r.round = ?"); params.append(round)
+        if has_comment:
+            where.append("r.comment != ''")
+        q = (q or "").strip().lower()
+        if q:
+            like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append("(LOWER(f.title) LIKE ? ESCAPE '\\' OR LOWER(f.ia_identifier) LIKE ? ESCAPE '\\' "
+                         "OR LOWER(u.email) LIKE ? ESCAPE '\\' OR LOWER(r.comment) LIKE ? ESCAPE '\\')")
+            params += [like] * 4
+        base = f"""
+            FROM ratings r JOIN users u ON u.id = r.user_id JOIN films f ON f.id = r.film_id
+            WHERE {' AND '.join(where)}
+        """
+        total = int(self.db.fetchone("SELECT COUNT(*) AS n " + base, params)["n"])
+        score = "(SELECT score FROM rating_scores s WHERE s.rating_id = r.id AND s.category = '{}')"
+        inner = f"""
+            SELECT r.id AS id, r.user_id AS user_id, u.email AS email, r.round AS round, r.comment AS comment,
+                   r.created_at AS created_at, r.updated_at AS updated_at,
+                   f.ia_identifier AS identifier, COALESCE(NULLIF(f.title, ''), f.ia_identifier) AS title,
+                   {score.format('aesthetic')} AS aesthetic, {score.format('sound')} AS sound, {score.format('appeal')} AS appeal
+            {base}
+        """
+        sql = (f"SELECT *, COALESCE(aesthetic, 0) + COALESCE(sound, 0) + COALESCE(appeal, 0) AS total FROM ({inner}) "
+               f"ORDER BY {self.SORTS[sort]} {direction.upper()}, id DESC")
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params = params + [int(limit), int(offset)]
+        rows = [{**{k: r[k] for k in r.keys()}, "edited": r["updated_at"] != r["created_at"]} for r in self.db.fetchall(sql, params)]
+        return rows, total
+
+    def people_with_ratings(self) -> list[dict]:
+        """Everyone who has submitted a rating (id and email), for the Results table's person filter."""
+        return [{"id": int(r["id"]), "email": r["email"]} for r in self.db.fetchall(
+            "SELECT DISTINCT u.id AS id, u.email AS email FROM ratings r JOIN users u ON u.id = r.user_id ORDER BY LOWER(u.email)")]
+
     def list_for_export(self) -> list[dict]:
         """Every submitted rating, newest first: who, which film, scores by category, comment."""
         rows = self.db.fetchall(
