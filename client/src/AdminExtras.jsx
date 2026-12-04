@@ -317,10 +317,10 @@ export function NotificationPanel({ apiJson, kind, title, blurb, unsentLabel, re
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8, alignItems: 'center' }}>
         {unsent > 0 && <button className="btn-primary" disabled={busy || !configured} onClick={() => send('unsent')}>{unsentLabel} ({unsent})</button>}
         {k.failed > 0 && <button disabled={busy || !configured} onClick={() => send('failed')}>Send again to the {k.failed} failed</button>}
-        {rows > 0 && <button disabled={busy || !configured} onClick={() => { if (window.confirm('Send this email to everyone again? Each person gets a fresh link and their older unused link stops working.')) send('all') }}>Send to everyone again</button>}
+        {rows > 0 && <button disabled={busy || !configured} onClick={() => { if (window.confirm('Send this email to everyone again? Each person gets a fresh link; their earlier link still works until it is used or expires.')) send('all') }}>Send to everyone again</button>}
         {note && <span style={{ fontSize: 13, color: note.startsWith('Error') ? 'var(--danger)' : 'var(--ok)' }}>{note}</span>}
       </div>
-      {k.failed > 0 && <div style={{ fontSize: 12, color: 'var(--muted-2)', marginTop: 6 }}>Fix a wrong address on the People page first, then send again. Each person is emailed at most once a minute.</div>}
+      {k.failed > 0 && <div style={{ fontSize: 12, color: 'var(--muted-2)', marginTop: 6 }}>Fix a wrong address on the People page first, then send again.</div>}
     </div>
   )
 }

@@ -84,10 +84,14 @@ class EmailLinkService:
             raise EmailNotConfigured("Email is not set up: " + "; ".join(st["missing"]) + " must be set.")
         return st["public_url"]
 
-    def prepare_link(self, user_id: int, fallback_url: Optional[str] = None) -> dict:
+    def prepare_link(self, user_id: int, fallback_url: Optional[str] = None, system: bool = False) -> dict:
         """Make the person a fresh one-time link (7 days, works once) and return it with the person's row:
-        `{"user", "link", "token", "expires_at"}`. Their earlier unused one-time links stop working. The
-        throttle (1 a minute, 5 an hour per person) is checked and the token recorded in one step.
+        `{"user", "link", "token", "expires_at"}`. The throttle (1 a minute, 5 an hour per person) is checked
+        and the token recorded in one step, and their earlier unused one-time links stop working.
+        `system=True` is for the automatic emails (films ready, ...): those are sent by the app itself, paced
+        and once per kind, and one person can legitimately get several close together (an admin who is also a
+        judge), so there is no throttle and earlier links stay valid until used or expired. The throttle is for
+        the public "Email me a link" box and the admin's Email link button.
         Raises LookupError (no such user), EmailNotConfigured or EmailThrottled. The caller must send the
         link and call `discard(token)` if it could not be sent, so no undelivered link stays alive."""
         base = self.ensure_ready(fallback_url)
@@ -96,11 +100,12 @@ class EmailLinkService:
             raise LookupError("User not found")
         expires = (datetime.now(timezone.utc) + timedelta(days=LINK_DAYS)).strftime(_DB_FORMAT)
         with self._issue_lock:                       # (only the database work is under the lock, not the send)
-            if self.tokens.recent_count(user_id, MIN_SECONDS_BETWEEN) >= 1:
-                raise EmailThrottled("A link was emailed to this person less than a minute ago. Wait a moment and try again.")
-            if self.tokens.recent_count(user_id, 3600) >= MAX_PER_HOUR:
-                raise EmailThrottled("Too many links were emailed to this person in the last hour. Try again later.")
-            token = self.tokens.issue(user_id, expires)
+            if not system:
+                if self.tokens.recent_count(user_id, MIN_SECONDS_BETWEEN) >= 1:
+                    raise EmailThrottled("A link was emailed to this person less than a minute ago. Wait a moment and try again.")
+                if self.tokens.recent_count(user_id, 3600) >= MAX_PER_HOUR:
+                    raise EmailThrottled("Too many links were emailed to this person in the last hour. Try again later.")
+            token = self.tokens.issue(user_id, expires, cancel_earlier=not system)
         return {"user": user, "link": f"{base}/signin#{token}", "token": token, "expires_at": to_iso(expires)}
 
     def discard(self, token: str) -> None:

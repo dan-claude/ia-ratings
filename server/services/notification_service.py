@@ -88,6 +88,7 @@ class NotificationService:
         if user_ids is not None:
             ids = [u for u in ids if u in set(user_ids)]
         queued = self.repo.queue(kind, ids, mode)
+        logger.info("notification.queued kind=%s mode=%s queued=%s audience=%s", kind, mode, queued, len(ids))
         if queued:
             self._fallback_url = fallback_url
             self._ensure_worker()
@@ -187,25 +188,31 @@ class NotificationService:
             try:
                 self._deliver(row)
             except Exception:                # a bug must not leave the row waiting or stop the others
-                logger.exception("notification.failed id=%s kind=%s", row["id"], row["kind"])
+                logger.exception("notification.crashed id=%s kind=%s user_id=%s", row["id"], row["kind"], row["user_id"])
                 self.repo.mark_failed(row["id"], "Unexpected error. See the server log.")
             if self.min_interval:
                 self._sleep(self.min_interval)
+
+    def _fail(self, nid: int, kind: str, uid: int, reason: str) -> None:
+        """Record why an email was not sent, on the page *and in the log* (the person is identified by id, never by
+        address, and the reason never holds a link or a key)."""
+        logger.warning("notification.failed kind=%s user_id=%s reason=%s", kind, uid, reason)
+        self.repo.mark_failed(nid, reason)
 
     def _deliver(self, row) -> None:
         nid, kind, uid = int(row["id"]), row["kind"], int(row["user_id"])
         builder = self.builders.get(kind)
         if builder is None:
-            return self.repo.mark_failed(nid, "No email is defined for this notification.")
+            return self._fail(nid, kind, uid, "No email is defined for this notification.")
         user = self.users.get_by_id(uid)
         if user is None:
-            return self.repo.mark_failed(nid, "This person no longer exists.")
+            return self._fail(nid, kind, uid, "This person no longer exists.")
         if self.mailer is None:
-            return self.repo.mark_failed(nid, "Email is not set up.")
+            return self._fail(nid, kind, uid, "Email is not set up.")
         try:
-            prepared = self.email_links.prepare_link(uid, self._fallback_url)
+            prepared = self.email_links.prepare_link(uid, self._fallback_url, system=True)
         except (EmailNotConfigured, EmailThrottled, LookupError) as exc:
-            return self.repo.mark_failed(nid, str(exc))
+            return self._fail(nid, kind, uid, str(exc))
         try:
             subject, text, html = builder(user, prepared["link"], prepared["expires_at"])
         except Exception:
@@ -219,6 +226,6 @@ class NotificationService:
                     self._sleep(min(exc.retry_after or 2.0, 30.0))     # Resend asked us to slow down
                     continue
                 self.email_links.discard(prepared["token"])
-                return self.repo.mark_failed(nid, str(exc))
+                return self._fail(nid, kind, uid, str(exc))
             logger.info("notification.sent kind=%s user_id=%s", kind, uid)
             return self.repo.mark_sent(nid)

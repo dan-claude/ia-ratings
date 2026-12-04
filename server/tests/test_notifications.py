@@ -213,15 +213,86 @@ def test_the_sender_pauses_between_emails(n):
     assert sleeps == [0.6, 0.6, 0.6]
 
 
-def test_a_person_who_was_just_emailed_a_link_is_reported_not_skipped_silently(n):
+def test_one_person_can_get_several_automatic_emails_close_together(n):
+    """An admin who is also a judge (or you, testing alone) gets "all films reviewed" and "films to judge" seconds
+    apart. The once-a-minute rule is for the public link box and the admin's button, not for these."""
     app, fake, admin, svc = n
-    people = reviewers(app, count=1)
-    admin.post(f"/api/admin/users/{people[0][1]}/email-link")                                # an admin just sent them a link
-    svc.queue("reviewers_ready")
+    fid = seed_film(app, "f1", "Film 1")
+    app.repos["users"].set_roles(1, ["admin", "judge"])                                     # the admin is a judge too
+    app.repos["assignments"].add(1, fid, "judges")
+    svc.queue("all_reviewed")
+    svc.queue("judges_ready")
+    svc.wait_idle()
+    assert [c["json"]["to"][0] for c in fake.calls] == ["admin@example.org", "admin@example.org"]
+    for kind in ("all_reviewed", "judges_ready"):
+        assert svc.status()[kind]["sent"] == 1 and svc.status()[kind]["failed"] == 0
+
+
+def test_the_earlier_automatic_link_still_works_after_a_later_one(n):
+    """A person with two roles gets two emails; opening the first one later must not say "not valid any more"."""
+    app, fake, admin, svc = n
+    fid = seed_film(app, "f1", "Film 1")
+    app.repos["users"].set_roles(1, ["admin", "judge"])
+    app.repos["assignments"].add(1, fid, "judges")
+    svc.queue("all_reviewed"); svc.wait_idle()
+    svc.queue("judges_ready"); svc.wait_idle()
+    first, second = (token_from(c) for c in fake.calls)
+    assert first != second
+    assert app.test_client().post("/api/auth/signin", json={"token": first}).status_code == 200      # the older one
+    assert app.test_client().post("/api/auth/signin", json={"token": second}).status_code == 200     # and the newer one
+    assert app.test_client().post("/api/auth/signin", json={"token": first}).status_code == 401      # (each still works once)
+
+
+def test_pressing_send_again_right_after_a_send_works(n):
+    app, fake, admin, svc = n
+    reviewers(app, count=2)
+    svc.queue("reviewers_ready"); svc.wait_idle()
+    assert svc.queue("reviewers_ready", "all") == 2                                         # straight away, no wait
     svc.wait_idle()
     st = svc.status()["reviewers_ready"]
-    assert st["failed"] == 1 and "minute" in st["people"][0]["error"]                       # the throttle's reason is shown
-    assert len(fake.calls) == 1
+    assert (st["sent"], st["failed"]) == (2, 0) and len(fake.calls) == 4
+
+
+def test_the_admin_email_link_button_and_the_public_box_are_still_throttled(n):
+    app, fake, admin, svc = n
+    people = reviewers(app, count=1)
+    uid = people[0][1]
+    assert admin.post(f"/api/admin/users/{uid}/email-link").status_code == 200
+    assert admin.post(f"/api/admin/users/{uid}/email-link").status_code == 429               # one a minute per person
+    svc.queue("reviewers_ready"); svc.wait_idle()
+    assert svc.status()["reviewers_ready"]["sent"] == 1                                     # but the automatic email goes out
+
+
+def test_every_failure_is_written_to_the_log_with_its_reason(n, caplog):
+    app, fake, admin, svc = n
+    people = reviewers(app, count=2)
+    fake.status, fake.body = 422, {"message": "domain not verified"}
+    with caplog.at_level("INFO"):
+        svc.queue("reviewers_ready"); svc.wait_idle()
+    text = caplog.text
+    uids = sorted(uid for _, uid in people)
+    assert "notification.queued kind=reviewers_ready mode=unsent queued=2" in text
+    for uid in uids:
+        assert f"notification.failed kind=reviewers_ready user_id={uid} reason=Resend refused the message (422): domain not verified" in text
+    assert "rev0@example.org" not in text and "/signin#" not in text                         # no addresses and no links in the log
+
+
+def test_failures_that_are_not_resends_are_logged_too(mail, caplog):
+    app, fake, admin = mail
+    reviewers(app, count=1)
+    svc = app.services["notifications"]
+    svc.builders.pop("reviewers_ready")
+    with caplog.at_level("INFO"):
+        svc.queue("reviewers_ready"); svc.wait_idle()
+    assert "notification.failed kind=reviewers_ready" in caplog.text and "No email is defined" in caplog.text
+
+
+def test_a_success_is_logged_without_the_address(n, caplog):
+    app, fake, admin, svc = n
+    reviewers(app, count=1)
+    with caplog.at_level("INFO"):
+        svc.queue("reviewers_ready"); svc.wait_idle()
+    assert "notification.sent kind=reviewers_ready user_id=" in caplog.text and "rev0@example.org" not in caplog.text
 
 
 def test_a_kind_without_an_email_defined_fails_with_that_reason(mail):

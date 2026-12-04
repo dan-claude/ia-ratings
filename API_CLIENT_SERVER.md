@@ -637,7 +637,9 @@ Each user also has `emails`: the automatic emails sent or queued for them, `[ { 
 Some emails are sent by the app itself: *films are ready* (to each reviewer), *all films reviewed* (to each admin),
 *films to judge* (to each judge), *judges are done* (to each admin). Each is one row per person in a record, so it
 is sent **once**. They are queued and sent in the background, one at a time with a short pause (Resend limits
-requests per second; a 429 is waited out and retried), each with that person's **own** one-time sign-in link.
+requests per second; a 429 is waited out and retried), each with that person's **own** one-time sign-in link. Unlike the
+admin's *Email link* button and the public "Email me a link" box, they are **not** limited to one a minute per person
+and don't cancel the person's earlier links (one person can get several: an admin who is also a judge).
 Kinds: `reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`.
 
 - `reviewers_ready`: when the films are handed out (`POST /api/admin/distribute`), to each reviewer who got films.
@@ -665,7 +667,7 @@ Kinds: `reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`.
 #### POST /api/admin/notifications/<kind>/send — admin
 Send, or send again: `{ "only": "unsent" | "failed" | "all", "user_ids": [5] }` (both optional; the default
 `only` is `unsent`: people who have none of this kind yet). 200 `{ "ok": true, "kind": "...", "queued": 2 }`.
-`failed` retries failed ones; `all` redoes everyone, even those already sent (each gets a fresh link). Errors:
+`failed` retries failed ones; `all` redoes everyone, even those already sent (each gets a fresh link; their earlier link still works until it is used or expires). Errors:
 400 (unknown kind, `only` or `user_ids`), 409 `email_not_configured`.
 
 #### POST /api/admin/users/<id>/email-link — admin

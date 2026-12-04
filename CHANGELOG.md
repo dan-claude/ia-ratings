@@ -1,3 +1,7 @@
+## Unreleased (branch `fix-email-throttle`)
+- **Fix: "A link was emailed to this person less than a minute ago" on the automatic emails.** The once-a-minute and five-an-hour limit per person is meant for the public "Email me a link" box and the admin's *Email link* button, but it also applied to the automatic emails. So anyone who got two of them close together (an admin who is also a judge, or someone testing alone), or who pressed *Send again* soon after a successful send, had the second one refused. The automatic emails are now exempt (they are sent by the app itself, paced and once per kind), and **they no longer cancel the person's earlier links** (a person with two roles can open either email). The throttle still applies to the button and the box.
+- **Every email failure is now logged.** A failure was shown on the admin page but written to the log only when Resend itself refused. Now each is a `WARNING` line (`notification.failed kind=… user_id=… reason=…`), queueing is logged (`notification.queued …`), and a failed emailed backup logs its reason. People are identified by id, never address; links and keys are never logged. A new "Reading the logs (Railway)" section in `CLAUDE.md` says where to look and what to search for.
+
 ## Unreleased (branch `round-2-emails`, round-2 steps 12 to 17)
 Everything from your list of 2026-12-02: automatic emails, Results tables and emailed backups. One commit per step.
 

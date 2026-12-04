@@ -20,16 +20,18 @@ class EmailTokenRepository:
     def __init__(self, db: Database):
         self.db = db
 
-    def issue(self, user_id: int, expires_at: str) -> str:
-        """Create a token for the user; their earlier unused tokens stop working. Returns the secret."""
+    def issue(self, user_id: int, expires_at: str, cancel_earlier: bool = True) -> str:
+        """Create a token for the user. By default their earlier unused tokens stop working; with
+        `cancel_earlier=False` (the automatic emails) they stay valid until used or expired. Returns the secret."""
         token = secrets.token_urlsafe(32)
         conn = self.db.connect()
         try:
             with conn:
-                conn.execute(
-                    "UPDATE email_login_tokens SET used_at = datetime('now') WHERE user_id = ? AND used_at IS NULL",
-                    (int(user_id),),
-                )
+                if cancel_earlier:
+                    conn.execute(
+                        "UPDATE email_login_tokens SET used_at = datetime('now') WHERE user_id = ? AND used_at IS NULL",
+                        (int(user_id),),
+                    )
                 conn.execute(
                     "INSERT INTO email_login_tokens (token_hash, user_id, expires_at) VALUES (?, ?, ?)",
                     (_hash(token), int(user_id), expires_at),

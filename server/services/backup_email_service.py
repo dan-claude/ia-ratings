@@ -130,7 +130,7 @@ class BackupEmailService:
                              attachments=[{"filename": f"ia-film-rater-backup-{day}.html", "content": content}])
         except MailError as exc:
             self.repo.record(int(user["id"]), "failed", str(exc), None)
-            logger.warning("backup.email.failed user_id=%s", user["id"])
+            logger.warning("backup.email.failed user_id=%s reason=%s", user["id"], exc)
             raise
         except Exception:
             self.repo.record(int(user["id"]), "failed", "Unexpected error. See the server log.", None)
