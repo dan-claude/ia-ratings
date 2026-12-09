@@ -49,7 +49,7 @@ def test_a_populated_version_2_database_is_upgraded_in_place_and_nothing_is_lost
     path = str(tmp_path / "v2.db")
     make_v2_database(path)
     db = Database(path)
-    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5]
+    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6]
 
     # assignments: every row, every date and status
     rows = db.fetchall("SELECT user_id, film_id, round, status, assigned_at, seen_at, rated_at FROM assignments ORDER BY user_id, film_id")
@@ -83,7 +83,7 @@ def test_a_populated_version_2_database_is_upgraded_in_place_and_nothing_is_lost
     assert new_id > 9                                                            # ids keep counting up
 
     Database(path)                                                               # a second start changes nothing
-    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 5
+    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 6
     assert db.fetchone("SELECT COUNT(*) AS n FROM assignments")["n"] == 6
 
 
@@ -95,7 +95,7 @@ def test_a_row_that_was_already_dangling_does_not_stop_the_upgrade(tmp_path):
     conn.execute("INSERT INTO rating_scores (rating_id, category, score) VALUES (999, 'appeal', 5)")   # points nowhere
     conn.commit(); conn.close()
     db = Database(path)                                                          # still boots and upgrades
-    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 5
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 6
     assert db.fetchone("SELECT COUNT(*) AS n FROM rating_scores WHERE rating_id = 999")["n"] == 1   # left as found
 
 
@@ -243,7 +243,7 @@ def test_a_backup_with_two_rounds_round_trips(app):
     c.post("/api/films/f1/ratings", json={"scores": all_scores(8), "comment": "r", "round": "reviewers"})
     c.post("/api/films/f1/ratings", json={"scores": all_scores(3), "comment": "j", "round": "judges"})
     backup = json.loads(admin.get("/api/admin/db/backup").data)
-    assert backup["schema_version"] == 5
+    assert backup["schema_version"] == 6
     assert sorted(r["round"] for r in backup["tables"]["ratings"]) == ["judges", "reviewers"]
     assert "updated_at" in backup["tables"]["ratings"][0]
     admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"})

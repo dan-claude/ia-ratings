@@ -83,6 +83,9 @@ export function OverviewTab({ apiJson }) {
     ['All films reviewed', 'admins', kinds.all_reviewed, o.distributed ? `waiting · ${o.fully_reviewed} of ${o.films} reviewed` : 'not yet', '#/admin/rankings', 'Rankings and pool'],
     ['Films to judge', 'judges', kinds.judges_ready, d.pool.exists ? 'not sent yet' : 'no pool yet', '#/admin/rankings', 'Rankings and pool'],
     ['Judges are done', 'admins', kinds.judges_done, d.pool.exists ? `waiting · ${judgeRated} of ${judgeTotal} rated` : 'not yet', '#/admin/rankings', 'Rankings and pool'],
+    // only once a restore has sent it
+    ...(kinds.restored && kinds.restored.sent + kinds.restored.failed + kinds.restored.waiting > 0
+      ? [['After the restore', 'everyone', kinds.restored, 'not sent', '#/admin/data', 'Exports and safety']] : []),
   ] : []
   const emailStatus = (k, none) => {
     const total = k.sent + k.failed + k.waiting
@@ -98,7 +101,7 @@ export function OverviewTab({ apiJson }) {
     }
   }
   const bk = d.backup
-  if (bk?.last_status === 'failed') attention.push({ text: `Your emailed backup could not be sent: ${bk.last_error}`, href: '#/admin/data', label: 'Exports and safety' })
+  if (bk?.last_status === 'failed') attention.push({ text: `Your emailed backups: ${bk.last_error}`, href: '#/admin/data', label: 'Exports and safety' })
   const TONE = { bad: { color: 'var(--danger)', background: 'var(--danger-bg)', border: '1px solid var(--danger-border)' }, ok: { color: 'var(--chip-rated-fg)', background: 'var(--chip-rated-bg)' }, wait: { color: 'var(--chip-seen-fg)', background: 'var(--chip-seen-bg)' }, none: { color: 'var(--chip-assigned-fg)', background: 'var(--chip-assigned-bg)' } }
 
   return (
@@ -417,7 +420,9 @@ export function BackupEmailCard({ apiJson }) {
           border: `1px solid ${s.last_status === 'sent' ? 'var(--ok-border)' : 'var(--danger-border)'}`, background: s.last_status === 'sent' ? 'var(--ok-bg)' : 'var(--danger-bg)' }}>
           {s.last_status === 'sent'
             ? <>Last backup: {when(s.last_sent_at)} UTC · {Math.round((s.last_bytes || 0) / 1024)} KB · <strong>sent</strong></>
-            : <><strong>The last backup could not be sent:</strong> {s.last_error}</>}
+            : s.password_set
+              ? <><strong>The last backup could not be sent:</strong> {s.last_error}</>
+              : <><strong>Emailed backups are off.</strong> {s.last_error}</>}
         </div>
       )}
 
@@ -434,6 +439,98 @@ export function BackupEmailCard({ apiJson }) {
         The attachment is an encrypted web page holding the same data as the Download backup button: every person's email address, score and comment.
         Save it, double-click it, type your password, and download the backup file (then use Restore below if you ever need it). It works offline in any current browser.
       </div>
+    </div>
+  )
+}
+
+// What a restore did, shown right after it: the counts before and after, who has to redo what, who no longer has an
+// account, the judges' pool, the emails that went out (with their progress) and a message to pass on yourself.
+const ROUND = { reviewers: 'Reviewing', judges: "Judges' round" }
+const POOL_LINE = {
+  gone: "The judges' pool is no longer in place, so reviewing is open again until it is chosen once more.",
+  new: "The judges' pool is now in place, so reviewing is closed.",
+  changed: "The judges' pool is not the same as before.",
+}
+
+export function RestoreReport({ apiJson, result }) {
+  const [copied, setCopied] = useState(false)
+  const r = result.report
+  if (!r) {
+    return (
+      <div role="status" style={{ marginTop: 10, padding: '8px 10px', borderRadius: 6, fontSize: 13, border: '1px solid var(--warn-strong-border)', background: 'var(--warn-bg)' }}>
+        {result.report_error || 'The report of what changed could not be made.'} Everyone except you was signed out; they can use “Email me a link” on the sign-in page.
+      </div>
+    )
+  }
+  const COUNT_ROWS = [['People', 'people'], ['Films', 'films'], ['Films handed out', 'assignments'], ['Ratings', 'ratings'], ["Films in the judges' pool", 'pool']]
+  const emails = r.emails || result.emails || {}
+  async function copy() {
+    try { await navigator.clipboard.writeText(r.message); setCopied(true); setTimeout(() => setCopied(false), 2000) } catch { /* the text is selectable below */ }
+  }
+  const list = (items) => items.map((f) => `${f.title} (${ROUND[f.round] || f.round})`).join(', ')
+  return (
+    <div style={{ marginTop: 12, border: '1px solid var(--border)', borderRadius: 8, padding: 12, maxWidth: 760 }}>
+      <div style={{ fontWeight: 600, marginBottom: 2 }}>What the restore changed</div>
+      <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
+        Restored from the backup made {r.exported_at ? new Date(r.exported_at).toLocaleString() : 'at an unknown time'}. {r.need_new_link ? `${plural(r.need_new_link, 'person was', 'people were')} signed out and need a new sign-in link.` : 'Nobody else needed a new link.'}
+      </div>
+
+      <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13, marginBottom: 10 }}>
+        <thead><tr><th></th><th>Before</th><th>After</th></tr></thead>
+        <tbody>
+          {COUNT_ROWS.map(([label, key]) => (
+            <tr key={key}><td>{label}</td><td>{r.counts.before[key]}</td><td>{r.counts.after[key]}</td></tr>
+          ))}
+        </tbody>
+      </table>
+
+      <div style={{ fontSize: 13, marginBottom: 8 }}>
+        {emails.queued ? <><strong>{plural(emails.queued, 'email is', 'emails are')} being sent</strong>, each with the person's own sign-in link and only what applies to them (progress below).</>
+          : emails.skipped === 'not_configured' ? <span style={{ color: 'var(--warn)' }}>Email is not set up, so nothing was sent. Pass on the message below.</span>
+          : <>No emails were sent (you chose not to). Pass on the message below.</>}
+      </div>
+
+      {r.lost.length > 0 && (
+        <div style={{ marginBottom: 8 }}>
+          <div style={{ fontWeight: 600, fontSize: 13 }}>Have to rate again ({plural(r.lost.length, 'person', 'people')})</div>
+          <div style={{ fontSize: 12, color: 'var(--muted-2)' }}>These ratings were made after the backup. They still hold the films, so they can redo them.</div>
+          {r.lost.map((p) => <div key={p.email} style={{ fontSize: 13 }}><strong style={{ wordBreak: 'break-all' }}>{p.email}</strong>: {list(p.films)}</div>)}
+        </div>
+      )}
+      {r.changed.length > 0 && (
+        <div style={{ marginBottom: 8 }}>
+          <div style={{ fontWeight: 600, fontSize: 13 }}>Scores that went back to an earlier version ({plural(r.changed.length, 'person', 'people')})</div>
+          {r.changed.map((p) => (
+            <div key={p.email} style={{ fontSize: 13 }}><strong style={{ wordBreak: 'break-all' }}>{p.email}</strong>: {p.films.map((f) => `${f.title} (${ROUND[f.round] || f.round}, total ${f.before} → ${f.after}${f.before === f.after ? ', comment or a category differs' : ''})`).join('; ')}</div>
+          ))}
+        </div>
+      )}
+      {r.missing_people.length > 0 && (
+        <div style={{ marginBottom: 8 }}>
+          <div style={{ fontWeight: 600, fontSize: 13, color: 'var(--danger)' }}>No longer have an account ({plural(r.missing_people.length, 'person', 'people')})</div>
+          <div style={{ fontSize: 12, color: 'var(--muted-2)' }}>They were added after the backup. Add them again on the People page; their earlier ratings are gone.</div>
+          {r.missing_people.map((p) => <div key={p.email} style={{ fontSize: 13 }}><span style={{ wordBreak: 'break-all' }}>{p.email}</span> ({plural(p.ratings, 'rating', 'ratings')} lost)</div>)}
+        </div>
+      )}
+      {r.locked_lost > 0 && <div style={{ fontSize: 13, marginBottom: 6 }}>{plural(r.locked_lost, 'reviewing rating', 'reviewing ratings')} could not be asked for again, because reviewing is closed.</div>}
+      {r.films_gone > 0 && <div style={{ fontSize: 13, marginBottom: 6 }}>{plural(r.films_gone, 'rating belongs', 'ratings belong')} to films that are not in the backup.</div>}
+      {r.ratings_back > 0 && <div style={{ fontSize: 13, marginBottom: 6 }}>{plural(r.ratings_back, 'rating', 'ratings')} came back from the backup that were not there before.</div>}
+      {POOL_LINE[r.pool] && <div style={{ fontSize: 13, marginBottom: 6 }}>{POOL_LINE[r.pool]}</div>}
+      {r.backup_off.length > 0 && (
+        <div style={{ fontSize: 13, marginBottom: 6 }}>
+          Emailed backups were switched off for {r.backup_off.join(', ')}. Each needs to set the password again under Exports and safety.
+        </div>
+      )}
+      {r.notifications_kept > 0 && <div style={{ fontSize: 12, color: 'var(--muted-2)', marginBottom: 6 }}>{plural(r.notifications_kept, 'earlier automatic email is', 'earlier automatic emails are')} still marked as sent, so the pages won't offer them again.</div>}
+      {!r.lost.length && !r.changed.length && !r.missing_people.length && r.pool !== 'gone' && r.pool !== 'new' && r.pool !== 'changed' && <div style={{ fontSize: 13, marginBottom: 6, color: 'var(--ok)' }}>Nobody lost any ratings.</div>}
+
+      <div style={{ marginTop: 10 }}>
+        <div style={{ fontWeight: 600, fontSize: 13 }}>A message you can pass on</div>
+        <textarea readOnly value={r.message} rows={Math.min(10, r.message.split('\n').length + 2)} style={{ width: '100%', boxSizing: 'border-box', fontSize: 13, margin: '4px 0' }} aria-label="Message to pass on" onFocus={(e) => e.target.select()} />
+        <button onClick={copy}>{copied ? 'Copied' : 'Copy the message'}</button>
+      </div>
+
+      {emails.queued ? <div style={{ marginTop: 12 }}><NotificationPanel apiJson={apiJson} kind="restored" title="Emails after the restore" blurb="One email for each person with a role: their own sign-in link and what they need to redo." unsentLabel="Send" /></div> : null}
     </div>
   )
 }

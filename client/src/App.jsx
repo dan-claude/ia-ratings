@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetDistributionControl } from './AdminExtras.jsx'
+import { BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetDistributionControl, RestoreReport } from './AdminExtras.jsx'
 import { ResultsTab } from './AdminResults.jsx'
 
 function linkifyText(text) {
@@ -53,7 +53,7 @@ function describeLink(link) {
 
 // The last one-time link that was emailed to a person: waiting for its first use, used, or expired.
 // What each automatic email is called on the People page.
-const NOTIFICATION_LABEL = { reviewers_ready: 'Films ready', all_reviewed: 'All films reviewed', judges_ready: 'Films to judge', judges_done: 'Judges done' }
+const NOTIFICATION_LABEL = { reviewers_ready: 'Films ready', all_reviewed: 'All films reviewed', judges_ready: 'Films to judge', judges_done: 'Judges done', restored: 'Restore notice' }
 
 function describeEmailLink(e) {
   if (!e) return ''
@@ -508,6 +508,8 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   const [restoreStatus, setRestoreStatus] = useState('')
   const [restorePending, setRestorePending] = useState(null)  // parsed JSON waiting for confirm
   const [restoring, setRestoring] = useState(false)
+  const [restoreEmail, setRestoreEmail] = useState(null)      // the "email everyone" tick-box (null = on when email is set up)
+  const [restoreResult, setRestoreResult] = useState(null)    // the response of the last restore: report, report_error, emails
 
   // DB browser state
   const [tables, setTables] = useState(null)   // { tableName: rowCount }
@@ -728,6 +730,8 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         }
         setRestorePending(parsed)
         setRestoreStatus('')
+        setRestoreResult(null)
+        apiJson('/api/admin/email').then((m) => { if (m.ok) setEmailInfo(m.data) })
       } catch {
         setRestoreStatus('Error: could not parse JSON')
       }
@@ -740,7 +744,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     if (!restorePending) return
     setRestoring(true)
     setRestoreStatus('Restoring…')
-    const { ok, data } = await apiJson('/api/admin/db/restore', {
+    const { ok, data } = await apiJson(`/api/admin/db/restore?email=${restoreEmail ?? !!emailInfo?.configured}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(restorePending),
@@ -750,6 +754,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     if (ok) {
       const counts = Object.entries(data.restored || {}).map(([t, n]) => `${t}: ${n}`).join(', ')
       setRestoreStatus(`Restored from ${data.exported_at} — ${counts}`)
+      setRestoreResult(data)
       // Invalidate cached DB browser data
       setTables(null); setRows(null); setUsers(null)
     } else {
@@ -1307,6 +1312,18 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                     This will <strong>permanently replace</strong> all existing rows in every
                     table included in the backup. This cannot be undone.
                   </p>
+                  <p style={{ fontSize: 13, margin: '0 0 8px' }}>
+                    Everyone except you will be <strong>signed out</strong> and their sign-in links stop working. Anything saved after
+                    this backup was made is lost. When it is done you get a report of who lost what.
+                  </p>
+                  <label style={{ display: 'block', fontSize: 13, margin: '4px 0 10px' }} title={emailInfo?.configured ? undefined : 'Email is not set up (see the People page)'}>
+                    <input type="checkbox" checked={restoreEmail ?? !!emailInfo?.configured} disabled={!emailInfo?.configured} onChange={(e) => setRestoreEmail(e.target.checked)} />{' '}
+                    <strong>Email everyone who has a role</strong> a fresh sign-in link and what they need to redo
+                    <div style={{ fontSize: 12, color: 'var(--muted-2)', marginLeft: 22 }}>
+                      Each person gets their own email with their own one-time link, listing only their own ratings that were lost or went back.
+                      Unticked, nothing is sent and you can pass on the message in the report yourself.
+                    </div>
+                  </label>
                   <div style={{ display: 'flex', gap: 8 }}>
                     <button
                       onClick={confirmRestore}
@@ -1327,6 +1344,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                   {restoreStatus}
                 </div>
               )}
+              {restoreResult && <RestoreReport apiJson={apiJson} result={restoreResult} />}
             </div>
 
           </div>

@@ -782,12 +782,12 @@ Downloads the whole database as JSON
 {
   "app": "ia_ratings",
   "format_version": 2,
-  "schema_version": 5,
+  "schema_version": 6,
   "exported_at": "2026-11-03T19:00:00Z",
   "tables": { "users": [ { "id": 1, "...": "..." } ], "films": [] }
 }
 ```
-Restore also accepts backups from earlier schema versions (1 and 2). A backup older than version 3 has no `round` on
+Restore also accepts backups from earlier schema versions (1 to 6). A backup older than version 3 has no `round` on
 its ratings: each rating takes the round of its assignment. Backups of the old app (`format_version` 1) cannot be restored (400 with an explanatory message). Login sessions and
 magic links are never included.
 
@@ -798,13 +798,50 @@ that is present in the backup, all existing rows are deleted and replaced with t
 backup's rows. Tables missing from the backup are left alone, **except** that if the
 backup replaces `users` or `films`, any of `assignments, ratings, rating_scores`
 that it lacks is emptied (those rows would point at the wrong people or films).
-All login sessions and magic links are deleted.
+All login sessions and magic links are deleted, and so are the record of automatic emails and the emailed-backup
+settings (the record is rebuilt where it still holds, see below; the admins who had emailed backups on get a row that
+is off and says a restore did it).
+
+Query `email` (default `true`; `false`, `0`, `no` or `off` turn it off): email everyone who has a role a fresh one-time
+sign-in link and the part of the report that concerns them (kind `restored`). Not set up → no emails and `emails.skipped`
+says so; the restore still happens.
+
+Before the restore the server snapshots who has rated what; afterwards it compares, matching people by **email** and
+films by **identifier**.
 
 Response 200:
 ```json
-{ "ok": true, "exported_at": "...", "schema_version": 1,
-  "restored": { "users": 3, "films": 140 } }
+{ "ok": true, "exported_at": "2026-12-09T01:24:09Z", "schema_version": 6,
+  "restored": { "users": 3, "films": 140 },
+  "emails": { "queued": 11 },
+  "report_error": null,
+  "report": {
+    "exported_at": "2026-12-09T01:24:09Z",
+    "counts": { "before": { "people": 12, "films": 12, "assignments": 40, "ratings": 40, "pool": 4 },
+                "after":  { "people": 12, "films": 12, "assignments": 24, "ratings": 10, "pool": 0 } },
+    "need_new_link": 11,
+    "lost":    [ { "email": "a@example.org", "films": [ { "identifier": "f1", "title": "Film One", "round": "reviewers" } ] } ],
+    "changed": [ { "email": "b@example.org", "films": [ { "identifier": "f0", "title": "Film Zero", "round": "reviewers",
+                   "before": 20, "after": 18, "comment_changed": false } ] } ],
+    "missing_people": [ { "email": "late@example.org", "ratings": 1 } ],
+    "locked_lost": 0, "films_gone": 0, "ratings_back": 9,
+    "pool": "gone",
+    "backup_off": [ "admin@example.org" ],
+    "notifications_kept": 2,
+    "emails": { "queued": 11 },
+    "message": "The Film Rater was restored from a backup made on 9 December 2026, 01:24 UTC. ..." } }
 ```
+- `lost`: ratings in the old data but not in the backup, for people who still hold that film and can still rate it
+  (a reviewing rating can't be redone once the judges' pool exists: counted in `locked_lost` instead).
+- `changed`: the rating exists in both but the scores or comment differ; `before`/`after` are the totals.
+- `missing_people`: had an account (and `ratings` ratings) before the restore, none after (added after the backup).
+- `pool`: `none`, `same`, `gone`, `new` or `changed`. `emails.skipped` is `not_requested` or `not_configured`.
+- `report` is `null` and `report_error` says why if the comparison failed (the restore itself is committed).
+- `notifications_kept`: how many earlier automatic emails are still marked sent (the data still holds what they said).
+
+`GET /api/admin/notifications` has a fifth kind, `restored`, whose `audience` is the people the restore wrote notes
+for; `POST .../restored/send` with `only: failed` or `all` sends again with the same content, `unsent` queues nobody.
+The email's per-person content is never returned by the API.
 Errors: 400 (not a JSON object, wrong `app`, unsupported `format_version` or `schema_version`,
 `tables` not an object, a table that is not a list of row objects, a column that doesn't exist in the current schema,
 or rows that don't fit the schema, such as a wrong type or a failed CHECK; nothing is changed). On

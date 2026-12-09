@@ -79,6 +79,22 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+_ROUND_NAME = {"reviewers": "Reviewing", "judges": "Judges' round"}
+_POOL_TEXT = {
+    "judges_gone": "The judges' pool is no longer in place after the restore. You will get another email when the judges' round starts again.",
+    "judges_new": "The judges' pool is now in place. Open My films to see the films you are asked to judge.",
+    "judges_changed": "The films to judge are not the same as before the restore. Open My films for the current list.",
+    "reviewing_reopened": "The judges' pool is no longer in place, so reviewing is open again: you can change your scores until the pool is chosen once more.",
+    "reviewing_closed": "The judges' pool is now in place, so reviewing is closed: scores can be viewed but not changed.",
+}
+_BACKUP_TEXT = ("Your emailed backups were switched off by the restore. To get them again, open Admin, then Exports and safety, "
+                "set the backup password and turn them on.")
+
+
+def _film_url(site: str, item: dict) -> str:
+    return site + "/#/film/" + quote(item["identifier"], safe="") + ("/judges" if item["round"] == "judges" else "")
+
+
 class NotificationEmails:
     """Builds the emails. Needs the rating service to know which films each person holds."""
 
@@ -120,6 +136,54 @@ class NotificationEmails:
                 f"<p><strong>The films to judge</strong> (alphabetical)</p>{_films_table(_site(link), films, True)}"
                 f"<p>If you were not expecting this message, you can ignore it.</p>")
         return "Films to judge", text, html
+
+    def restored(self, user, link: str, expires_at: str, payload=None) -> tuple[str, str, str]:
+        """After a restore: what happened, how to sign in again, and only what applies to this person."""
+        p = payload or {}
+        site = _site(link)
+        from .restore_report import friendly
+        when = friendly(p.get("exported_at"))
+        notes_text, notes_html = _link_notes(link, expires_at)
+        signed_out = p.get("signed_out", True)
+        intro = (f"The Film Rater was restored from a backup made on {when}. Anything saved after that time is gone."
+                 + (" You were signed out." if signed_out else ""))
+        sign_in = ("To sign in again, open this link, then press the Sign in button:" if signed_out
+                   else "You are still signed in. If that changes, this link signs you back in:")
+        lost, changed = p.get("lost") or [], p.get("changed") or []
+        pool = [_POOL_TEXT[k] for k in (p.get("pool") or []) if k in _POOL_TEXT]
+        backup = _BACKUP_TEXT if p.get("backup_off") else ""
+
+        text = [f"Hello,\n\n{intro}\n\n{sign_in}\n{link}\n\n{notes_text}"]
+        html = [f"<p>Hello,</p><p>{escape(intro)}</p><p>{escape(sign_in.replace(':', '.'))}</p>"
+                f"{_button(link, 'Sign in')}{notes_html}"]
+        if lost:
+            text.append("These ratings were not in the backup. Please rate them again:\n"
+                        + "\n".join(f"- {i['title']} ({_ROUND_NAME.get(i['round'], i['round'])}): {_film_url(site, i)}" for i in lost))
+            html.append("<p><strong>These ratings were not in the backup. Please rate them again:</strong></p><ul>"
+                        + "".join(f'<li><a href="{escape(_film_url(site, i), quote=True)}">{escape(i["title"])}</a> '
+                                  f'({escape(_ROUND_NAME.get(i["round"], i["round"]))})</li>' for i in lost) + "</ul>")
+        if changed:
+            def line(i):
+                return (f"total {i['before']} before, {i['after']} now" if i["before"] != i["after"]
+                        else ("the comment or a score in a category is different"))
+            text.append("These saved scores went back to the version in the backup. Check them and change any that are not what you chose:\n"
+                        + "\n".join(f"- {i['title']} ({_ROUND_NAME.get(i['round'], i['round'])}): {line(i)}: {_film_url(site, i)}" for i in changed))
+            html.append("<p><strong>These saved scores went back to the version in the backup.</strong> Check them and change any "
+                        "that are not what you chose:</p><ul>"
+                        + "".join(f'<li><a href="{escape(_film_url(site, i), quote=True)}">{escape(i["title"])}</a> '
+                                  f'({escape(_ROUND_NAME.get(i["round"], i["round"]))}): {escape(line(i))}</li>' for i in changed) + "</ul>")
+        for t in pool:
+            text.append(t)
+            html.append(f"<p>{escape(t)}</p>")
+        if backup:
+            text.append(backup)
+            html.append(f"<p>{escape(backup)}</p>")
+        if not (lost or changed or pool or backup):
+            text.append("Nothing you saved was lost.")
+            html.append("<p>Nothing you saved was lost.</p>")
+        text.append("If you were not expecting this message, you can ignore it.")
+        html.append("<p>If you were not expecting this message, you can ignore it.</p>")
+        return "The Film Rater was restored from a backup", "\n\n".join(text), "".join(html)
 
     # -- the emails to admins: the tables are in the message itself, nothing is attached ---------------------
 

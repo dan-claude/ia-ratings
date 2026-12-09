@@ -35,6 +35,28 @@ class BackupSettingsRepository:
         finally:
             conn.close()
 
+    def mark_switched_off(self, user_id: int, reason: str) -> None:
+        """Create a row that is off and has no key, with `reason` showing as the last failure (after a restore
+        switched this admin's emailed backups off). Does nothing if the person has settings already."""
+        conn = self.db.connect()
+        try:
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO admin_backup_settings (user_id, enabled, last_status, last_error) "
+                    "VALUES (?, 0, 'failed', ?)", (int(user_id), reason[:300]))
+        finally:
+            conn.close()
+
+    def clear_last(self, user_id: int) -> None:
+        """Forget the last result (a new password is a fresh start)."""
+        conn = self.db.connect()
+        try:
+            with conn:
+                conn.execute("UPDATE admin_backup_settings SET last_status = NULL, last_error = NULL, last_bytes = NULL "
+                             "WHERE user_id = ? AND last_status = 'failed'", (int(user_id),))
+        finally:
+            conn.close()
+
     def due(self, now: str) -> list[sqlite3.Row]:
         """Enabled backups with a key whose time has come (or passed while the app was down)."""
         return self.db.fetchall(

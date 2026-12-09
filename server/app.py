@@ -190,6 +190,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     notifications.register("judges_ready", emails.judges_ready)
     notifications.register("all_reviewed", emails.all_reviewed)
     notifications.register("judges_done", emails.judges_done)
+    notifications.register("restored", emails.restored)
     notifications.resume()    # carry on with emails that were still waiting when the app last stopped
     backup_email = BackupEmailService(db, backup_settings, users, mailer, settings.email_from)
 

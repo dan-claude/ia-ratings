@@ -9,7 +9,7 @@ from ..db import SCHEMA_VERSION
 from ..repositories.user_repo import ROLE_COLUMNS
 from ..services.distribution_service import DistributionError
 from ..services.ranking_service import PoolError
-from ..services import import_service
+from ..services import import_service, restore_report
 from ..services.email_link_service import EmailNotConfigured, EmailThrottled
 from ..services.login_link_service import to_iso
 from ..services.backup_email_service import BackupError
@@ -464,10 +464,15 @@ def db_restore():
     """
     Restore the database from a backup JSON produced by /api/admin/db/backup.
     DESTRUCTIVE: all existing rows in every restored table are replaced.
+
+    Besides restoring, it works out what changed for each person (`report` in the response: who lost ratings,
+    whose scores went back, who no longer has an account, the judges' pool) and, unless `?email=false`, emails
+    everyone with a role a fresh sign-in link and the part of that which concerns them.
     """
     ok, err = _require_admin_user()
     if err:
         return err
+    wants_email = request.args.get("email", "true").strip().lower() not in ("0", "false", "no", "off")
 
     backup = request.get_json(silent=True)
     if not isinstance(backup, dict) or not backup:
@@ -502,6 +507,11 @@ def db_restore():
 
     conn = _db_conn()
     try:
+        try:
+            before = restore_report.read_state(conn)      # what people have right now, to compare with afterwards
+        except Exception:
+            current_app.logger.exception("admin.restore.snapshot_failed")
+            before = None
         conn.execute("PRAGMA foreign_keys = OFF")
         restored = {}
         try:
@@ -569,18 +579,56 @@ def db_restore():
             conn.execute("PRAGMA foreign_keys = ON")
 
         sessions = current_app.repos["sessions"]
+        kept_email = None
         if keep_sid and keep_uid and keep_email:
             after = current_app.repos["users"].get_by_id(keep_uid)
             if after and after["email"] == keep_email:
                 sessions.create(keep_uid, sid=keep_sid)
+                kept_email = keep_email
+        report, emails, report_error = None, {"skipped": "not_requested"}, None
+        if before is None:
+            report_error = "The report of what changed could not be made."
+        else:
+            try:
+                report, emails = _after_restore(conn, before, backup.get("exported_at"), kept_email, wants_email)
+            except Exception:
+                # The restore itself is done and committed; only the report and the emails are missing.
+                current_app.logger.exception("admin.restore.report_failed")
+                report_error = "The restore worked, but the report of what changed could not be made."
+        current_app.logger.warning("admin.restore user_id=%s exported_at=%s emails=%s", keep_uid, backup.get("exported_at"), emails)
         return jsonify({
             "ok": True,
             "exported_at": backup.get("exported_at"),
             "schema_version": backup.get("schema_version"),
             "restored": restored,
+            "report": report,
+            "report_error": report_error,
+            "emails": emails,
         })
     finally:
         conn.close()
+
+
+def _after_restore(conn, before: dict, exported_at, kept_email, wants_email: bool):
+    """Everything that follows a committed restore: compare with what was there before, put back the record of
+    automatic emails that still holds, mark the admins whose emailed backups it switched off, and queue the email
+    to each person. Returns (report, emails)."""
+    after = restore_report.read_state(conn)
+    report, notify = restore_report.compare(before, after, exported_at, kept_email)
+    notifications = current_app.services["notifications"]
+    kept = restore_report.sent_to_keep(before, after, notifications.still_true)
+    report["notifications_kept"] = notifications.rebuild_after_restore(kept)
+    for email in report["backup_off"]:
+        current_app.repos["backup_settings"].mark_switched_off(after["users"][email]["id"], restore_report.BACKUP_OFF_REASON)
+    emails: dict = {"skipped": "not_requested"}
+    if wants_email:
+        try:
+            queued = notifications.queue_restored({after["users"][e]["id"]: n for e, n in notify.items()}, dev_url())
+            emails = {"queued": queued}
+        except EmailNotConfigured as exc:
+            emails = {"skipped": "not_configured", "message": str(exc)}
+    report["emails"] = emails
+    return report, emails
 
 
 # ---------------------------------------------------------------------------

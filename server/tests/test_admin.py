@@ -107,7 +107,7 @@ def test_backup_and_restore_round_trip(app):
     assign(app, rid, fid)
     rev.post("/api/films/f1/ratings", json={"scores": all_scores(), "comment": "hi"})
     backup = json.loads(admin.get("/api/admin/db/backup").data)
-    assert backup["format_version"] == 2 and backup["schema_version"] == 5
+    assert backup["format_version"] == 2 and backup["schema_version"] == 6
     assert set(backup["tables"]) == {"schema_migrations", "users", "films", "assignments", "ratings", "rating_scores"}
     assert "password_hash" in backup["tables"]["users"][0]       # (existing behaviour: column exists, always empty now)
 

@@ -11,10 +11,12 @@ class NotificationRepository:
     def __init__(self, db: Database):
         self.db = db
 
-    def queue(self, kind: str, user_ids: Iterable[int], mode: str = "unsent") -> int:
+    def queue(self, kind: str, user_ids: Iterable[int], mode: str = "unsent", payloads: Optional[dict] = None) -> int:
         """Put emails of `kind` for these people in the queue. Returns how many are now waiting that
         weren't before. mode: "unsent" (only people with no row yet; existing rows are left as they are),
-        "failed" (turn the failed ones back into waiting) or "all" (also redo the ones already sent)."""
+        "failed" (turn the failed ones back into waiting) or "all" (also redo the ones already sent).
+        `payloads` ({user_id: json text}) is each person's own content for kinds that have some; it is stored with
+        a new row and kept when a row is queued again."""
         ids = sorted({int(u) for u in user_ids})
         if not ids:
             return 0
@@ -23,7 +25,8 @@ class NotificationRepository:
             with conn:
                 before = conn.total_changes
                 conn.executemany(
-                    "INSERT OR IGNORE INTO notifications (kind, user_id) VALUES (?, ?)", [(kind, u) for u in ids])
+                    "INSERT OR IGNORE INTO notifications (kind, user_id, payload) VALUES (?, ?, ?)",
+                    [(kind, u, (payloads or {}).get(u)) for u in ids])
                 added = conn.total_changes - before
                 marks = ",".join("?" * len(ids))
                 if mode == "failed":
@@ -43,7 +46,7 @@ class NotificationRepository:
             conn.close()
 
     def next_waiting(self) -> Optional[sqlite3.Row]:
-        return self.db.fetchone("SELECT id, kind, user_id FROM notifications WHERE status = 'waiting' ORDER BY id LIMIT 1")
+        return self.db.fetchone("SELECT id, kind, user_id, payload FROM notifications WHERE status = 'waiting' ORDER BY id LIMIT 1")
 
     def waiting_count(self) -> int:
         return int(self.db.fetchone("SELECT COUNT(*) AS n FROM notifications WHERE status = 'waiting'")["n"])
@@ -63,6 +66,21 @@ class NotificationRepository:
                     "WHERE id = ? AND status = 'waiting'", (status, error, status, int(notification_id)))
         finally:
             conn.close()
+
+    def put_sent(self, kind: str, user_id: int, sent_at: Optional[str]) -> None:
+        """Record that this person already has this email (used to rebuild the record after a restore, so the
+        pages don't offer to send it again). Does nothing if there is a row already."""
+        conn = self.db.connect()
+        try:
+            with conn:
+                conn.execute("INSERT OR IGNORE INTO notifications (kind, user_id, status, sent_at) VALUES (?, ?, 'sent', ?)",
+                             (kind, int(user_id), sent_at))
+        finally:
+            conn.close()
+
+    def user_ids(self, kind: str) -> list[int]:
+        """Everyone who has a row of this kind, whatever its state."""
+        return [int(r["user_id"]) for r in self.db.fetchall("SELECT user_id FROM notifications WHERE kind = ? ORDER BY id", (kind,))]
 
     def exists(self, kind: str) -> bool:
         return self.db.fetchone("SELECT 1 FROM notifications WHERE kind = ? LIMIT 1", (kind,)) is not None

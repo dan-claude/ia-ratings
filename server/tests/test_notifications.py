@@ -351,7 +351,7 @@ def test_the_status_route_lists_every_kind_and_person(n):
     svc.queue("reviewers_ready")
     svc.wait_idle()
     d = admin.get("/api/admin/notifications").get_json()
-    assert d["configured"] is True and set(d["kinds"]) == {"reviewers_ready", "all_reviewed", "judges_ready", "judges_done"}
+    assert d["configured"] is True and set(d["kinds"]) == {"reviewers_ready", "all_reviewed", "judges_ready", "judges_done", "restored"}
     k = d["kinds"]["reviewers_ready"]
     assert (k["sent"], k["failed"], k["waiting"]) == (2, 0, 0)
     assert {p["email"] for p in k["people"]} == {"rev0@example.org", "rev1@example.org"}
@@ -401,5 +401,6 @@ def test_the_record_is_hidden_from_the_browser_and_backups_and_wiped_by_a_restor
     assert "notifications" not in admin.get("/api/admin/db/tables").get_json()
     backup = json.loads(admin.get("/api/admin/db/backup").data)
     assert "notifications" not in backup["tables"]
-    assert admin.post("/api/admin/db/restore", json=backup).status_code == 200
-    assert app.repos["notifications"].list_all() == []
+    assert admin.post("/api/admin/db/restore?email=false", json=backup).status_code == 200
+    # the record is wiped, then rebuilt only for what the restored data still holds (the films are still handed out)
+    assert [(r["kind"], r["status"]) for r in app.repos["notifications"].list_all()] == [("reviewers_ready", "sent")]

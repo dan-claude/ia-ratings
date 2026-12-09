@@ -4,6 +4,7 @@ Each email is one row in `notifications` per (kind, person), so it is sent once.
 a single background thread sends them one at a time (paced, so a hundred of them stay under Resend's
 requests-per-second limit) and marks each `sent` or `failed` with the reason, so the admin can see what
 went out and send the failed ones again. A person's one-time sign-in link is made for each message."""
+import json
 import logging
 import threading
 import time
@@ -20,11 +21,12 @@ from .mailer import MailError
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("reviewers_ready", "all_reviewed", "judges_ready", "judges_done")
+KINDS = ("reviewers_ready", "all_reviewed", "judges_ready", "judges_done", "restored")
+PAYLOAD_KINDS = ("restored",)   # kinds whose email has content of its own for each person (stored with the row)
 MODES = ("unsent", "failed", "all")
 MAX_SEND_ATTEMPTS = 3          # a 429 from Resend is waited out and retried this many times
 
-# builder(user_row, link, expires_at_iso) -> (subject, text, html)
+# builder(user_row, link, expires_at_iso[, payload]) -> (subject, text, html); payload only for PAYLOAD_KINDS
 Builder = Callable[[object, str, str], tuple]
 
 
@@ -65,6 +67,8 @@ class NotificationService:
             return [int(u["id"]) for u in self.users.list_with_role("judge") if int(u["id"]) in with_films]
         if kind in ("all_reviewed", "judges_done"):
             return [int(u["id"]) for u in self.users.list_with_role("admin")]
+        if kind == "restored":
+            return self.repo.user_ids("restored")      # only people the restore wrote notes for (nobody new is added later)
         raise ValueError(f"Unknown notification kind: {kind}")
 
     # -- queueing -------------------------------------------------------------------------
@@ -93,6 +97,39 @@ class NotificationService:
             self._fallback_url = fallback_url
             self._ensure_worker()
         return queued
+
+    def queue_restored(self, notes: dict[int, dict], fallback_url: Optional[str] = None) -> int:
+        """After a restore: queue the "restored" email for these people, each with their own note
+        ({user_id: payload}). EmailNotConfigured if sending can't work (nothing is queued)."""
+        self.email_links.ensure_ready(fallback_url)
+        queued = self.repo.queue("restored", list(notes), "unsent", {u: json.dumps(p) for u, p in notes.items()})
+        logger.info("notification.queued kind=restored mode=unsent queued=%s audience=%s", queued, len(notes))
+        if queued:
+            self._fallback_url = fallback_url
+            self._ensure_worker()
+        return queued
+
+    def rebuild_after_restore(self, kept: list) -> int:
+        """A restore wipes the record of automatic emails. Put back the ones that were sent before the restore (as
+        (kind, email, sent_at)) and still describe what the restored data holds, so the pages don't offer to send
+        them again. Returns how many were put back."""
+        count = 0
+        for kind, email, sent_at in kept:
+            user = self.users.get_by_email(email)
+            if user:
+                self.repo.put_sent(kind, int(user["id"]), sent_at)
+                count += 1
+        return count
+
+    def still_true(self, kind: str, user_id: int) -> bool:
+        """Does the data now hold what the email of this kind announced to this person?"""
+        if kind in ("reviewers_ready", "judges_ready"):
+            return user_id in self.audience(kind)
+        if kind == "all_reviewed":
+            return user_id in self.audience(kind) and self._all_reviewed()
+        if kind == "judges_done":
+            return user_id in self.audience(kind) and self._judges_done()
+        return False           # "restored" is about that one restore
 
     # -- what fires the emails to admins -------------------------------------------------------
 
@@ -214,7 +251,11 @@ class NotificationService:
         except (EmailNotConfigured, EmailThrottled, LookupError) as exc:
             return self._fail(nid, kind, uid, str(exc))
         try:
-            subject, text, html = builder(user, prepared["link"], prepared["expires_at"])
+            if kind in PAYLOAD_KINDS:
+                payload = json.loads(row["payload"]) if row["payload"] else None
+                subject, text, html = builder(user, prepared["link"], prepared["expires_at"], payload)
+            else:
+                subject, text, html = builder(user, prepared["link"], prepared["expires_at"])
         except Exception:
             self.email_links.discard(prepared["token"])
             raise

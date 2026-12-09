@@ -8,7 +8,7 @@ from typing import Any, Iterable, Optional
 # v1-v9 were deleted): `_SCHEMA` below is version 1 and must never change, because production
 # databases were created from it. Every later change is a step in `_MIGRATIONS`, applied in
 # order to a database at the previous version (a new database gets the baseline and then all steps).
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Tables the old (pre-rewrite) app created and the new schema does not have.
 # Finding one means the file is from the old app.
@@ -236,7 +236,13 @@ CREATE TABLE admin_backup_settings (
 );
 """
 
-_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5}
+# Version 6: an automatic email can carry its own per-person content (the "after a restore" email lists what that
+# person has to redo). JSON text, only read by the sender; NULL for every other kind.
+_MIGRATION_6 = """
+ALTER TABLE notifications ADD COLUMN payload TEXT;
+"""
+
+_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6}
 
 
 class Database:

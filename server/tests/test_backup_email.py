@@ -250,7 +250,9 @@ def test_the_settings_table_is_internal(mail):
     backup = json.loads(admin.get("/api/admin/db/backup").data)
     assert "admin_backup_settings" not in backup["tables"]
     assert admin.post("/api/admin/db/restore", json=backup).status_code == 200
-    assert app.repos["backup_settings"].get(1) is None                          # a restore wipes it (it points at user ids)
+    row = app.repos["backup_settings"].get(1)                                    # a restore wipes the old settings (they point at user ids) ...
+    assert row["enabled"] == 0 and row["key_hex"] is None and row["next_due_at"] is None
+    assert row["last_status"] == "failed" and "switched your emailed backups off" in row["last_error"]   # ... and says it did
 
 
 # ---- the timer ---------------------------------------------------------------------------------------------------------------

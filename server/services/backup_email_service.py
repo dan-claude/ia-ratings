@@ -98,6 +98,8 @@ class BackupEmailService:
         elif enabled is False:
             fields["next_due_at"] = None
         self.repo.save(user_id, **fields)
+        if password is not None:
+            self.repo.clear_last(user_id)          # a new password is a fresh start: an old failure no longer applies
         return self.get(user_id)
 
     # -- sending -------------------------------------------------------------------------------------
