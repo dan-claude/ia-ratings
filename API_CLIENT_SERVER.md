@@ -4,14 +4,14 @@ This document defines the **binding API contract** between the client (React/Vit
 and the server (Flask). A change is invalid if the implementation diverges from
 this contract without updating this file.
 
-Last verified against the code: 2026-11-25 (`major-changes` branch, after step 8 plus the "My films" list).
-Film distribution and the ranking/judge screens arrive in later steps and will be
-added here as they land.
+Last verified against the code: 2026-12-10 (every route in `server/routes/`, up to and including the post-restore
+report and emails; database schema version 6).
 
 ## Conventions (Binding)
 
 - All endpoints are rooted at `/api`. Every other path serves the built React app
-  (`client/dist`), falling back to `index.html` for client-side routes.
+  (`client/dist`), falling back to `index.html` for client-side routes (`/signin` has its own explicit route, because
+  the static route at `/` answers 404 for unknown paths).
 - Authentication uses a **session cookie**; the client sends
   `fetch(url, { credentials: "include" })`.
 - All JSON is UTF-8.
@@ -58,8 +58,12 @@ Sign-in is by **magic link** only. An admin adds a person (`POST /api/admin/user
 the person gets a link when the films are handed out (an automatic email, see *Automatic emails*), or when the admin
 chooses `show_link` / `send_email`. A link looks like `https://<site>/signin#<secret>`. The secret is in the URL
 fragment (never sent to the server on page load). The `/signin` page shows a **Sign in**
-button, and only pressing it calls `POST /api/auth/signin`. A link can be used repeatedly
-until it expires or is cancelled; a new link cancels the old one.
+button, and only pressing it calls `POST /api/auth/signin`. There are two kinds of link:
+- **Emailed one-time link** (what the automatic emails, *Email link*, "Email me a link" and `send_email` send): works
+  **once** and for 7 days. Opening it only shows the Sign in page, so mail scanners don't use it up.
+- **Admin-issued reusable link** (only with `show_link`, or the People page's new-link button, or
+  `tools/print_db.py --invite`): shown to the admin once to pass on, usable repeatedly until it expires (default 30 days)
+  or is cancelled. Each person has at most one; a new one cancels the old one.
 
 ### POST /api/auth/signin — public
 Rate-limited per client address to **10 per minute and 50 per hour** (over the limit:
@@ -230,7 +234,8 @@ Request:
 Every category must be present, each a whole number (JSON integer, not a string,
 float or boolean) from 1 to 10; unknown category keys are rejected. `comment` is
 optional plain text (trimmed, at most 1000 characters; never shown to other
-reviewers or judges, only included in the admin export).
+reviewers or judges; the admin sees it on the Results page and in the CSV exports, and the person sees their own in
+`GET /api/me/results`).
 
 Response 200 — `total` is the sum of the three scores (3–30); `saved` is `created`, `updated` or `unchanged`:
 ```json
@@ -417,8 +422,9 @@ transaction. Users and films are kept. The record of the automatic emails is cle
 #### POST /api/admin/assignments — admin
 Hands one film to one person by hand: `{ "user_id": 3, "identifier": "film-a" }`. The person must
 hold the reviewer or judge role. 201 `{ "ok": true, "added": true }`; 200 with `"added": false` if
-they already had it. Errors: 400 (bad body, or the user holds neither role), 404 (unknown user or film).
-Hand-assigned films count as extra reviews; they don't change the "2 per film" rule.
+they already had it (in that round). Errors: 400 (bad body, or the user holds neither role), 404 (unknown user or film).
+The copy goes in the **judges' round** when the film is in the judges' pool and the person is a judge, otherwise in the
+reviewers' round. Hand-assigned films count as extra reviews; they don't change the "2 per film" rule.
 
 #### DELETE /api/admin/assignments/<user_id>/<identifier> — admin
 Takes a film off a person's list. 200 `{ "ok": true }`. A person who holds the film in **both rounds** needs
@@ -442,8 +448,8 @@ with no value for the sort come last.
               "category_averages": { "aesthetic": 9.5, "sound": 9.0, "appeal": 8.5 }, "in_judges_pool": true } ] }
 ```
 #### GET /api/admin/results/films.csv — admin
-`rank, title, creator, reviews, aesthetic_average, sound_average, appeal_average, total_average, identifier`
-(formula-like cells are prefixed with `'`), same `q`, `sort`, `dir`.
+Download `results_films.csv`: `rank, title, creator, reviews, aesthetic_average, sound_average, appeal_average,
+total_average, identifier` (formula-like cells are prefixed with `'`), same `q`, `sort`, `dir`.
 
 #### GET /api/admin/results/ratings — admin
 Every rating, one page at a time. Filters: `?person=<user id>`, `?round=reviewers|judges`, `?q=` (the film's title or
@@ -463,8 +469,8 @@ identifier, the person's email, or the comment; ignoring case; `%` and `_` match
 separate row per round.
 
 #### GET /api/admin/results/ratings.csv — admin
-**Every** rating that matches the filters (paging parameters are ignored), in the order shown:
-`last_saved, first_saved, edited (yes/no), person, round, identifier, title, aesthetic, sound, appeal, total, comment`.
+Download `results_ratings.csv` with **every** rating that matches the filters (paging parameters are ignored), in the
+order shown: `last_saved, first_saved, edited (yes/no), person, round, identifier, title, aesthetic, sound, appeal, total, comment`.
 
 ### Rankings and the judges' pool
 
@@ -472,7 +478,8 @@ A film's score is the **average** of its reviewers' scores (a person's score is 
 three categories, so 3–30). Only reviewers'-round ratings count, so judges' ratings never change
 the ranking. Averages are compared **exactly** (as fractions of the integer `total` and `reviews`),
 never as rounded decimals. Equal averages share a rank (1, 2, 2, 4) and are listed alphabetically.
-Judges never see any scores or averages (no judge-facing route returns them).
+Judges never see other people's scores or any averages (no judge-facing route returns them; a person only ever gets
+their own ratings back, from the film routes and `GET /api/me/results`).
 
 Assignments carry a `round`: `reviewers` (distribution, hand-assigned) or `judges` (the pool).
 A person has one assignment per film **per round**, so a **judge who also reviewed a pool film gets a separate
@@ -555,7 +562,8 @@ Gives every pool film to every judge again (idempotent; for judges added after t
 200 `{ "ok": true, "judges": 1, "films": 20, "assigned": 20, "emails": { "queued": 1 } }`; 409 `no_pool` when there is no pool.
 
 #### DELETE /api/admin/judges-pool — admin
-Clears the pool and the judges' unrated pool assignments, so it can be chosen again. 200
+Clears the pool and the judges' pool assignments, so it can be chosen again, and **reopens the reviewing round**
+(reviewing scores can be changed again). 200
 `{ "ok": true, "removed_assignments": 20 }`; 409 `judges_have_rated` once any judge has rated a pool
 film (use the distribution reset to start over). The judges' "films to judge" emails are forgotten too.
 
@@ -567,6 +575,7 @@ and migrations are kept). The body must contain the confirmation word:
 ```
 200: `{ "ok": true, "deleted": { "rating_scores": 12, "ratings": 4, "assignments": 8, "films": 268 } }`
 
+The record of the automatic emails is cleared too, so they can go out again.
 Errors: 400 if `confirm` is missing or not exactly `"EMPTY"`; 409 while the background
 job is running. After this, `GET /api/films/next` returns `no_films` until the next import.
 Download a backup first if the data may be needed.
@@ -656,13 +665,14 @@ Kinds: `reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`.
 #### GET /api/admin/notifications — admin
 ```json
 { "configured": true,
-  "kinds": { "reviewers_ready": { "waiting": 0, "sent": 22, "failed": 2,
+  "kinds": { "reviewers_ready": { "waiting": 0, "sent": 22, "failed": 2, "audience": 24,
       "people": [ { "user_id": 5, "email": "bob@example.org", "status": "failed",
                     "error": "Resend refused the message (422): the address is not valid.", "sent_at": null } ] },
     "all_reviewed": { "waiting": 0, "sent": 0, "failed": 0, "audience": 3, "people": [] }, "...": "..." } }
 ```
-`audience` is how many people should get that kind (the people with films, or every admin), so a client can offer
-"send the ones that are missing".
+Every kind (`reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done` and the post-restore `restored`) has the
+same shape. `audience` is how many people should get that kind (the people with films, or every admin; for `restored`,
+the people the last restore wrote a note for), so a client can offer "send the ones that are missing".
 
 #### POST /api/admin/notifications/<kind>/send — admin
 Send, or send again: `{ "only": "unsent" | "failed" | "all", "user_ids": [5] }` (both optional; the default
@@ -716,13 +726,14 @@ their *own* admin role), 404 (unknown user).
 
 ### Database inspection
 
-`user_sessions` and `login_links` are internal and never listed, dumped or backed up.
+`user_sessions`, `login_links`, `email_login_tokens`, `notifications` and `admin_backup_settings` are internal and
+never listed, dumped or backed up.
 
 #### GET /api/admin/db/tables — admin
 Row counts per table:
 ```json
 { "assignments": 0, "films": 140, "rating_scores": 0, "ratings": 0,
-  "schema_migrations": 1, "users": 3 }
+  "schema_migrations": 6, "users": 3 }
 ```
 
 #### GET /api/admin/db/schema — admin
@@ -759,7 +770,8 @@ from it, and never returns it. It is the only email with an attachment. All thre
 
 #### PUT /api/admin/backup-email — admin
 `{ "enabled": true, "frequency": "daily" | "weekly", "password": "..." }`, each optional (leave `password` out to keep
-the old one; a new one replaces the key, and backups already sent stay under the old password). The password must be
+the old one; a new one replaces the key, clears a leftover failure message (such as the one a restore leaves), and backups
+already sent stay under the old password). The password must be
 12 to 200 characters. Turning it on sets `next_due_at` to the next 03:00 UTC (weekly: the next Monday 03:00 UTC); changing
 `frequency` recomputes it; turning it off clears it. 200 returns the settings as above. Errors: 400 (bad value, password
 length), 409 `no_password` (turning it on with no password saved).
@@ -793,12 +805,13 @@ magic links are never included.
 
 #### POST /api/admin/db/restore — admin, destructive
 The request body is a backup file as produced above. In a single transaction,
-for each of `schema_migrations, users, films, assignments, ratings, rating_scores`
+for each of `users, films, assignments, ratings, rating_scores`
 that is present in the backup, all existing rows are deleted and replaced with the
-backup's rows. Tables missing from the backup are left alone, **except** that if the
+backup's rows (`schema_migrations` is never restored: the schema version belongs to the running code). Tables missing
+from the backup are left alone, **except** that if the
 backup replaces `users` or `films`, any of `assignments, ratings, rating_scores`
 that it lacks is emptied (those rows would point at the wrong people or films).
-All login sessions and magic links are deleted, and so are the record of automatic emails and the emailed-backup
+All login sessions, magic links and emailed one-time links are deleted, and so are the record of automatic emails and the emailed-backup
 settings (the record is rebuilt where it still holds, see below; the admins who had emailed backups on get a row that
 is off and says a restore did it).
 
@@ -851,17 +864,20 @@ error nothing is changed.
 
 ## Client usage (informative)
 
-The client (`client/src/App.jsx`) calls:
+The client (`client/src/App.jsx`, with `AdminResults.jsx` and `AdminExtras.jsx`) calls:
 - `/api/me`, `/api/auth/signin`, `/api/auth/options`, `/api/auth/request-link`, `/api/auth/logout`
-- `/api/me/films`, `/api/films/<identifier>` (the list's links), `/api/me/results` and `/api/me/results.csv` (reviewers and judges), `/api/categories`, `/api/films/next`, `/api/films/<identifier>/ratings`
+- `/api/me/films`, `/api/films/<identifier>` (the list's links, with `?round=`), `/api/me/results` and `/api/me/results.csv` (reviewers and judges), `/api/categories`, `/api/films/next`, `/api/films/<identifier>/ratings`
 - Admin panel: `/api/admin/jobs/status`, `/api/admin/import/preview`, `/api/admin/import`,
   `/api/admin/db/empty`, `/api/admin/progress`, `/api/admin/distribute`, `/api/admin/distribute/reset`,
   `/api/admin/assignments` (POST) and `/api/admin/assignments/<user_id>/<identifier>` (DELETE),
   `/api/admin/rankings`, `/api/admin/rankings.csv`, `/api/admin/judges-pool` (GET, POST, DELETE),
   `/api/admin/judges-pool/preview`, `/api/admin/judges-pool/assign`, `/api/admin/judges-pool/results` (+ `.csv`),
+  `/api/admin/results/films` and `/api/admin/results/ratings` (+ `.csv` each),
   `/api/admin/ratings.csv`, `/api/admin/users`, `/api/admin/users/<id>/roles`,
-  `/api/admin/users/<id>/login-link` (POST, PUT, DELETE),
+  `/api/admin/users/<id>/login-link` (POST, PUT, DELETE), `/api/admin/users/<id>/email-link`,
+  `/api/admin/email`, `/api/admin/email/test`, `/api/admin/notifications` and `/api/admin/notifications/<kind>/send`,
+  `/api/admin/backup-email` (GET, PUT) and `/api/admin/backup-email/send`,
   `/api/admin/db/tables`, `/api/admin/db/<table>` (the Users tab
-  uses `/api/admin/users`), `/api/admin/db/backup`, `/api/admin/db/restore`
+  uses `/api/admin/users`), `/api/admin/db/backup`, `/api/admin/db/restore` (with `?email=`)
 
 The client does not call `/api/admin/db/schema` or `/api/health`.
