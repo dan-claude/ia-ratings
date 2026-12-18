@@ -16,7 +16,7 @@ When an API route changes, also update `API_CLIENT_SERVER.md` (the binding API c
 
 React + Flask + SQLite app for rating the public-domain films submitted to the contest (spreadsheet import; the films are played from archive.org).
 
-> **Status.** The app was rebuilt in two rounds: round 1 (clean baseline, login by invite / magic link, import, distribution, the new rating screen, rankings and the judges' pool, judge results, dark mode) and round 2 (separate ratings per round, editable scores, My ranked films for everyone, automatic emails, the Results page, emailed backups). **All of it is implemented but production still runs the old app**: this code refuses an old-style database at startup, so a reset procedure must be agreed before it is deployed (see **Resetting production for the new schema**). Each round was planned in a temporary, untracked draft (`CHANGES_DRAFT.md`, `CHANGES_DRAFT_2.md`) that is never committed.
+> **Status.** The app was rebuilt in three rounds: round 1 (clean baseline, login by invite / magic link, import, distribution, the new rating screen, rankings and the judges' pool, judge results, dark mode) and round 2 (separate ratings per round, editable scores, My ranked films for everyone, automatic emails, the Results page, emailed backups) and round 3 (one set of status words, "finalists" instead of "judges' pool", the admin menu split into Reviewing and Judging, finalists chosen as a draft with hand-added and removed films, hand-out and email as separate buttons, the number of finalists as a setting, watch time remaining). **All of it is live**: production already ran the new app on a new-style database (schema 6) and the round-3 deploy of 2026-12-18 upgraded it in place to schema 9 (`db.migrated version=7, 8, 9` in the log), so **no reset is pending**. Each round was planned in a temporary, untracked draft (`CHANGES_DRAFT.md`, `CHANGES_DRAFT_2.md`, `CHANGES_DRAFT_3.md`) that is never committed.
 
 ## Architecture
 
@@ -203,7 +203,9 @@ gunicorn --workers 1 --threads 8 --timeout 120 --bind 0.0.0.0:${PORT:-5000} "ser
 - **`--timeout 120`**: a worker that stops responding for 2 minutes is restarted. The title lookup after an import runs in a background thread, so no request needs longer.
 - `python -m server.app` (with its port-fallback and `--with-client` conveniences) is for local development only. Under gunicorn, settings come from env vars only.
 
-### Resetting production for the new schema (one time)
+### Resetting production for the new schema (one time; already done)
+
+> **Already done for production:** its database was already new-style, so this is kept only for setting up a **fresh instance** or if an old-style database ever turns up. **Every push to `main` deploys to the live app and upgrades the live database in place at startup**, so a schema change (a step in `_MIGRATIONS`) runs against real data: try it on a copy of a real database first.
 
 The new app refuses an old-style database (`LegacyDatabaseError`), and Railway then keeps the previous deployment running. To switch over **without deleting anything**:
 

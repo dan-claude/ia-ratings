@@ -3,13 +3,14 @@
 A React + Flask + SQLite web app for judging the public-domain films submitted to the
 Public Domain Day film contest (the films are played from archive.org).
 
-> **Status.** The app was rebuilt in two rounds. Round 1: a clean database schema, the three roles
+> **Status.** The app was rebuilt in three rounds. Round 1: a clean database schema, the three roles
 > (admin / reviewer / judge), hard-coded rating categories, per-person film assignments, sign-in by invite
 > (magic link), the spreadsheet import, distribution and progress views, the new rating screen, rankings
 > and the judges' pool, judge results and dark mode. Round 2: separate ratings per round, editable scores,
-> *My ranked films* for everyone, automatic emails, the Results page and emailed backups. Everything is
-> implemented, but **production still runs the old app**: a reset procedure (see `CLAUDE.md`) must be
-> agreed before this is deployed.
+> *My ranked films* for everyone, automatic emails, the Results page and emailed backups. Round 3: one set of
+> status words, "finalists", the admin menu split into Reviewing and Judging, hand-adding finalists,
+> hand-out and email as separate buttons, and watch time remaining. Everything is live: production runs the new
+> app and its database is upgraded in place by each deploy (see `CLAUDE.md`).
 
 Reviewers and judges are shown the films assigned to them one at a time (embedded
 archive.org player plus the film's details), score it in three categories (Aesthetic,
@@ -191,7 +192,7 @@ Python 3.12 under gunicorn (one worker, eight threads); `railway.toml` sets the 
 lives on a Railway volume at `/data/app.db` (`DB_PATH=/data/app.db`). The new schema can't
 reuse the old production database: set `LEGACY_DB=move-aside` once and the old file is renamed aside
 (not deleted) when the new version starts; then create the first admin with `--invite` and import.
-Steps in `CLAUDE.md`, "Resetting production for the new schema".
+The one-time switch from the old app is in `CLAUDE.md`, "Resetting production for the new schema" (already done for production).
 See `CLAUDE.md` for the full deployment notes.
 
 ## Documentation map
