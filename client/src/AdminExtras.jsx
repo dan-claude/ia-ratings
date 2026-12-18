@@ -559,6 +559,12 @@ export function SettingsTab({ apiJson }) {
     setBusy(false)
     if (ok) { setSettings(data); setCount(String(data.finalist_count)); setMsg('Saved.') } else setMsg(`Error: ${data?.error || 'Could not save'}`)
   }
+  async function toggleWatchTime(on) {
+    setBusy(true); setMsg('')
+    const { ok, data } = await apiJson('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ watch_time_enabled: on }) })
+    setBusy(false)
+    if (ok) { setSettings(data); setMsg('Saved.') } else setMsg(`Error: ${data?.error || 'Could not save'}`)
+  }
   if (!settings) return <p style={{ color: 'var(--muted)' }}>{msg || 'Loading…'}</p>
   const n = Number(count)
   const valid = Number.isInteger(n) && n >= 1 && n <= 1000
@@ -574,6 +580,19 @@ export function SettingsTab({ apiJson }) {
         </label>{' '}
         <button className="btn-primary" onClick={() => save({ finalist_count: n })} disabled={busy || !valid || n === settings.finalist_count}>Save</button>
         {msg && <span style={{ marginLeft: 10, fontSize: 13, color: msgColor(msg) }}>{msg}</span>}
+      </div>
+
+      <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>Watch time remaining</div>
+        <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
+          Reviewers and judges see how much film time is left, at the end of their "rated" progress bar (for example "about 2 h 40 min left"):
+          the running times, from archive.org, of the films they haven't rated yet. Films with no known running time are counted, not timed.
+          Look up the missing running times on the <a href="#/admin/films">Films</a> page. Turning this off hides the figure for everyone and loses nothing.
+        </div>
+        <label style={{ fontSize: 14 }}>
+          <input type="checkbox" checked={settings.watch_time_enabled} disabled={busy} onChange={(e) => toggleWatchTime(e.target.checked)} />{' '}
+          Show the time left to reviewers and judges
+        </label>
       </div>
     </div>
   )

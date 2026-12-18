@@ -83,6 +83,16 @@ class AssignmentRepository:
         return [int(r["user_id"]) for r in self.db.fetchall(
             "SELECT DISTINCT user_id FROM assignments WHERE round = ?", (round,))]
 
+    def unrated_lengths(self, user_id: int, reviewing_open: bool = True) -> list:
+        """The running time (seconds, or None if unknown) of every film the person hasn't rated yet, one per
+        assignment. With `reviewing_open=False` (the finalists are chosen) the reviewing round is closed, so its
+        unrated films, which can't be rated any more, are left out."""
+        return [r["duration_seconds"] for r in self.db.fetchall(
+            """
+            SELECT f.duration_seconds AS duration_seconds FROM assignments a JOIN films f ON f.id = a.film_id
+            WHERE a.user_id = ? AND a.status != 'rated' AND (? OR a.round = 'judges')
+            """, (int(user_id), 1 if reviewing_open else 0))]
+
     def count_by_round(self, user_id: int) -> dict[str, int]:
         """How many assignments the person holds in each round, e.g. {"reviewers": 25, "judges": 20}
         (a round they have nothing in is missing)."""

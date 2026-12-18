@@ -5,7 +5,7 @@ and the server (Flask). A change is invalid if the implementation diverges from
 this contract without updating this file.
 
 Last verified against the code: 2026-12-10 (every route in `server/routes/`, up to and including the post-restore
-report and emails; database schema version 8).
+report and emails; database schema version 9).
 
 ## Conventions (Binding)
 
@@ -208,9 +208,15 @@ copy once the judges' pool exists). 403
 **not** mark anything as seen.
 ```json
 { "films": [ { "identifier": "film-a", "title": "A Film", "creator": "Sam B", "status": "assigned",
-               "round": "reviewers", "in_judges_pool": false } ] }
+               "round": "reviewers", "in_judges_pool": false } ],
+  "watch_time": { "enabled": true, "seconds_left": 9600, "unknown_films": 1 } }
 ```
-`status` is `assigned`, `seen` or `rated` (the client labels them *unseen*, *seen*, *rated*).
+`status` is `assigned`, `seen` or `rated` (the client labels them *not opened*, *opened*, *rated*).
+`watch_time` is the time left to watch: `seconds_left` adds up the running times (from archive.org) of the caller's films
+that are not yet rated (one per assignment; a reviewing copy that has been closed by the finalists no longer counts), and
+`unknown_films` is how many of those have no known running time. `{ "enabled": false }` when the admin has switched the
+figure off (the setting `watch_time_enabled`). The client shows it at the end of the "rated" progress bar, to the nearest
+five minutes ("about 2 h 40 min left").
 `round` is `reviewers` or `judges` (the assignment's round) and `in_judges_pool` says whether the film is in the
 judges' pool; the client uses `round` for the per-round progress bars, round labels and the link to each copy.
 
@@ -292,7 +298,8 @@ Film data only arrives through the admin's spreadsheet import (never at server
 startup, never from archive.org's collection listing). The film database starts empty.
 
 ### GET /api/admin/jobs/status — admin
-The single background job slot, used by the title lookup started by an import.
+The single background job slot, used by the lookups of film titles and film running times (started by an import or
+by `POST /api/admin/films/lengths`).
 ```json
 {
   "state": "running",
@@ -304,15 +311,17 @@ The single background job slot, used by the title lookup started by an import.
   "error": null,
   "started_at": 1763401300.5,
   "finished_at": null,
-  "film_count": 268
+  "film_count": 268,
+  "lengths_known": 240
 }
 ```
 - `state`: `idle` (no job since the server started), `running`, `done`, or `error`.
-- `kind`: `titles` (title lookup) or `null` when idle. `phase` (only while running): `titles`,
-  with `done`/`total` titles looked up.
-- `processed`: items processed by the last finished job (titles found); `error`: failure
+- `kind`: `titles` (title lookup, which is followed by a lookup of the running times of the films the import brought in),
+  `lengths` (running times only) or `null` when idle. `phase` (only while running): `titles` or `lengths`,
+  with `done`/`total` items looked up.
+- `processed`: items processed by the last finished job (titles found, or lengths found for `lengths`); `error`: failure
   message. `started_at` / `finished_at` are Unix seconds.
-- `film_count`: films currently in the database (live count).
+- `film_count`: films currently in the database (live count); `lengths_known`: how many of them have a known running time.
 
 The status is held in server memory, so it resets to `idle` on restart.
 
@@ -331,6 +340,12 @@ Request: `{ "csv_text": "<the CSV file's text>" }` (max 2 MB, 5000 data rows; fi
 `suggested_mapping` indexes are 0-based positions in `headers`; `link` is the column whose cells
 most often are archive.org item links; the others are guessed from header names (each column
 at most once; `null` when nothing matched). 400 `{ "error" }` for an empty/unreadable/oversized file.
+
+### POST /api/admin/films/lengths — admin
+Looks up the running time of every film that has none, from archive.org (its longest video file's length, else the
+item's `runtime`), in the background; follow it on `GET /api/admin/jobs/status` (`kind: "lengths"`). Films archive.org
+lists no length for stay without one. 200 `{ "ok": true, "started": true, "films": 12 }` (`films`: how many are being looked up;
+`started: false, films: 0` when every film already has a length); 409 while another background job runs.
 
 ### POST /api/admin/import — admin
 Imports films from a CSV using a column mapping.
@@ -366,8 +381,10 @@ Imports films from a CSV using a column mapping.
   New films get the identifier as title when no title is given. A film is identified by its
   archive.org identifier alone (unique).
 - `lookup_titles: true` — for rows without a title, starts a background job that fetches titles
-  from archive.org (never overwriting a real title); follow it via `GET /api/admin/jobs/status`
-  (`kind: "titles"`).
+  from archive.org (never overwriting a real title), then looks up the running time of every film the import brought
+  in or updated that has none; follow it via `GET /api/admin/jobs/status` (`kind: "titles"`, `phase` `titles` then
+  `lengths`). The job also starts when every row has a title (for the running times); `title_lookup_started` says a job
+  was started.
 
 200: `{ "ok": true, "result": { "added", "updated", "skipped_existing", "skipped_invalid",
 "title_lookup_started" }, "summary": {...}, "skipped": [...] }`
@@ -728,13 +745,15 @@ their *own* admin role), 404 (unknown user).
 ### Settings
 
 #### GET /api/admin/settings — admin
-`{ "finalist_count": 20 }`. `finalist_count` is how many films go on to the judges: the default count of
-`GET /api/admin/judges-pool/preview`, and where the finalist cut-off line is drawn on the Results films table (the
-films response carries it as `finalist_count`).
+`{ "finalist_count": 20, "watch_time_enabled": true }`. `finalist_count` is how many films go on to the judges: the default
+count of `GET /api/admin/judges-pool/preview`, and where the finalist cut-off line is drawn on the Results films table (the
+films response carries it as `finalist_count`). `watch_time_enabled` switches the "time left" figure
+(`watch_time` on `GET /api/me/films`) on or off for everyone.
 
 #### PUT /api/admin/settings — admin
-`{ "finalist_count": 20 }`, each setting optional. 200 returns all settings. 400 for an unknown setting, or a
-`finalist_count` that is not a whole number from 1 to 1000. Settings are part of the backup.
+`{ "finalist_count": 20, "watch_time_enabled": true }`, each setting optional. 200 returns all settings. 400 for an unknown
+setting, a `finalist_count` that is not a whole number from 1 to 1000, or a `watch_time_enabled` that is not true or false.
+Settings are part of the backup.
 
 ### Database inspection
 
@@ -745,7 +764,7 @@ never listed, dumped or backed up.
 Row counts per table:
 ```json
 { "assignments": 0, "films": 140, "rating_scores": 0, "ratings": 0,
-  "schema_migrations": 8, "settings": 1, "users": 3 }
+  "schema_migrations": 9, "settings": 1, "users": 3 }
 ```
 
 #### GET /api/admin/db/schema — admin
@@ -806,12 +825,12 @@ Downloads the whole database as JSON
 {
   "app": "ia_ratings",
   "format_version": 2,
-  "schema_version": 8,
+  "schema_version": 9,
   "exported_at": "2026-11-03T19:00:00Z",
   "tables": { "users": [ { "id": 1, "...": "..." } ], "films": [] }
 }
 ```
-Restore also accepts backups from earlier schema versions (1 to 8). A backup older than version 3 has no `round` on
+Restore also accepts backups from earlier schema versions (1 to 9). A backup older than version 3 has no `round` on
 its ratings: each rating takes the round of its assignment. Backups of the old app (`format_version` 1) cannot be restored (400 with an explanatory message). Login sessions and
 magic links are never included.
 
@@ -836,7 +855,7 @@ films by **identifier**.
 
 Response 200:
 ```json
-{ "ok": true, "exported_at": "2026-12-09T01:24:09Z", "schema_version": 8,
+{ "ok": true, "exported_at": "2026-12-09T01:24:09Z", "schema_version": 9,
   "restored": { "users": 3, "films": 140 },
   "emails": { "queued": 11 },
   "report_error": null,

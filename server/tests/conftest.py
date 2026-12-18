@@ -28,3 +28,10 @@ def _no_real_email_settings(monkeypatch):
     monkeypatch.setenv("BACKGROUND_WORKERS", "0")         # no timer threads in tests (they call run_due() themselves)
     from server.services import backup_file
     monkeypatch.setattr(backup_file, "ITERATIONS", 2000)  # a cheap key derivation (production uses 600,000)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_archive_lookups(monkeypatch):
+    """No test may reach archive.org: a film's running time is unknown unless the test says otherwise."""
+    from server.services import ia_service
+    monkeypatch.setattr(ia_service.InternetArchiveService, "fetch_length", lambda self, identifier: None)

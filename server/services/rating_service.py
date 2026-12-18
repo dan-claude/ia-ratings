@@ -36,11 +36,12 @@ class RatingService:
     """
 
     def __init__(self, users: UserRepository, films: FilmRepository, assignments: AssignmentRepository,
-                 ratings: RatingRepository):
+                 ratings: RatingRepository, settings=None):
         self.users = users
         self.films = films
         self.assignments = assignments
         self.ratings = ratings
+        self.settings = settings        # SettingsService (the watch-time switch); optional
 
     @staticmethod
     def list_categories() -> list[dict]:
@@ -101,6 +102,16 @@ class RatingService:
             "in_judges_pool": bool(r["in_judges_pool"]),
             "locked": closed and r["round"] == "reviewers",
         } for r in self.assignments.list_for_user(user_id)]
+
+    def watch_time(self, user_id: int) -> dict:
+        """What is left to watch: `{"enabled": False}` when the admin switched the figure off, else
+        `{"enabled": True, "seconds_left": n, "unknown_films": k}`: the known running time of every film the person
+        hasn't rated yet (a reviewing copy that has been closed no longer counts) and how many of them have no
+        known length. Only the person's own films."""
+        if self.settings is not None and not self.settings.watch_time_enabled():
+            return {"enabled": False}
+        lengths = self.assignments.unrated_lengths(user_id, reviewing_open=not self._reviewing_closed())
+        return {"enabled": True, "seconds_left": sum(n for n in lengths if n), "unknown_films": sum(1 for n in lengths if not n)}
 
     def get_next_film(self, user_id: int) -> dict:
         """The film to rate next (opening it marks it `seen`). Raises NothingToRate when none."""

@@ -8,7 +8,7 @@ from typing import Any, Iterable, Optional
 # v1-v9 were deleted): `_SCHEMA` below is version 1 and must never change, because production
 # databases were created from it. Every later change is a step in `_MIGRATIONS`, applied in
 # order to a database at the previous version (a new database gets the baseline and then all steps).
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # Tables the old (pre-rewrite) app created and the new schema does not have.
 # Finding one means the file is from the old app.
@@ -255,7 +255,13 @@ _MIGRATION_8 = """
 ALTER TABLE films ADD COLUMN added_by_hand INTEGER NOT NULL DEFAULT 0 CHECK (added_by_hand IN (0, 1));
 """
 
-_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6, 7: _MIGRATION_7, 8: _MIGRATION_8}
+# Version 9: each film's running time in seconds (looked up from archive.org; NULL = not known), for the
+# "watch time remaining" figure.
+_MIGRATION_9 = """
+ALTER TABLE films ADD COLUMN duration_seconds INTEGER CHECK (duration_seconds IS NULL OR duration_seconds > 0);
+"""
+
+_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6, 7: _MIGRATION_7, 8: _MIGRATION_8, 9: _MIGRATION_9}
 
 
 class Database:

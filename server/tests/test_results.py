@@ -234,10 +234,10 @@ def test_sorting_by_round_puts_the_highest_total_first_inside_each_round(app, da
 
 def test_the_finalist_count_is_a_setting_that_defaults_to_20(app, data):
     admin, _ = data
-    assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20}
+    assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20, "watch_time_enabled": True}
     assert admin.get("/api/admin/results/films").get_json()["finalist_count"] == 20
     r = admin.put("/api/admin/settings", json={"finalist_count": 3})
-    assert r.status_code == 200 and r.get_json() == {"finalist_count": 3}
+    assert r.status_code == 200 and r.get_json() == {"finalist_count": 3, "watch_time_enabled": True}
     assert admin.get("/api/admin/settings").get_json()["finalist_count"] == 3
     assert admin.get("/api/admin/results/films").get_json()["finalist_count"] == 3
 
@@ -247,7 +247,7 @@ def test_the_finalist_count_is_a_setting_that_defaults_to_20(app, data):
 def test_bad_settings_are_refused_and_change_nothing(app, data, body):
     admin, _ = data
     assert admin.put("/api/admin/settings", json=body).status_code == 400
-    assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20}
+    assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20, "watch_time_enabled": True}
 
 
 def test_settings_are_admin_only(app, data):

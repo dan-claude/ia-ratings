@@ -7,6 +7,7 @@ MAX_FINALISTS = 1000
 
 DEFAULTS = {
     "finalist_count": 20,           # how many films go on to the judges (the cut-off line is drawn below this many)
+    "watch_time_enabled": True,     # show reviewers and judges how much film time they have left
 }
 
 
@@ -30,6 +31,10 @@ class SettingsService:
         value = self.get()["finalist_count"]
         return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_FINALISTS else DEFAULTS["finalist_count"]
 
+    def watch_time_enabled(self) -> bool:
+        value = self.get()["watch_time_enabled"]
+        return value if isinstance(value, bool) else DEFAULTS["watch_time_enabled"]
+
     def update(self, data) -> dict:
         """Change the given settings (the rest stay). ValueError for an unknown setting or a bad value."""
         if not isinstance(data, dict):
@@ -43,5 +48,9 @@ class SettingsService:
             if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_FINALISTS:
                 raise ValueError(f"finalist_count must be a whole number from 1 to {MAX_FINALISTS}")
             clean["finalist_count"] = n
+        if "watch_time_enabled" in data:
+            if not isinstance(data["watch_time_enabled"], bool):
+                raise ValueError("watch_time_enabled must be true or false")
+            clean["watch_time_enabled"] = data["watch_time_enabled"]
         self.repo.set_many({k: json.dumps(v) for k, v in clean.items()})
         return self.get()

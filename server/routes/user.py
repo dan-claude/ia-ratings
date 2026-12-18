@@ -41,7 +41,7 @@ def my_films():
     films = current_app.services["rating"].my_films(uid)
     if films is None:
         return jsonify({"error": "Forbidden"}), 403
-    return jsonify({"films": films})
+    return jsonify({"films": films, "watch_time": current_app.services["rating"].watch_time(uid)})
 
 
 @user_bp.get("/api/me/results")

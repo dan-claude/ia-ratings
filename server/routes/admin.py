@@ -889,6 +889,7 @@ def clear_judges_pool():
 def _job_status_payload() -> dict:
     payload = current_app.services["jobs"].status()
     payload["film_count"] = current_app.repos["films"].count()
+    payload["lengths_known"] = current_app.repos["films"].count_with_length()
     return payload
 
 
@@ -899,6 +900,19 @@ def job_status():
     if err:
         return err
     return jsonify(_job_status_payload())
+
+
+@admin_bp.post("/api/admin/films/lengths")
+def look_up_lengths():
+    """Look up the running time of every film that has none, from archive.org, in the background (the status is
+    on `GET /api/admin/jobs/status`, `kind: "lengths"`). 409 while another background job runs."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    result = current_app.services["import"].start_length_lookup()
+    if result["films"] and not result["started"]:
+        return jsonify({"error": "Wait for the running background job to finish first"}), 409
+    return jsonify({"ok": True, **result})
 
 
 @admin_bp.post("/api/admin/db/empty")

@@ -239,11 +239,14 @@ def test_title_lookup_runs_in_background_and_never_overwrites_real_titles(app, m
     assert films.get_by_identifier("has-title")["title"] == "Real title"  # never clobbered
 
 
-def test_no_lookup_when_every_row_has_a_title(app):
+def test_rows_with_titles_still_get_their_film_lengths_looked_up_but_untouched_films_do_not(app):
     client = make_admin(app)
-    r = post(client, csv_text="T,L\nX,https://archive.org/details/a1\n", mapping={"link": 1, "title": 0},
-             on_existing="skip", lookup_titles=True)
-    assert r.get_json()["result"]["title_lookup_started"] is False
+    csv = "T,L\nX,https://archive.org/details/a1\n"
+    r = post(client, csv_text=csv, mapping={"link": 1, "title": 0}, on_existing="skip", lookup_titles=True)
+    assert r.get_json()["result"]["title_lookup_started"] is True          # (the running time is looked up for new films)
+    app.services["jobs"].wait(5)
+    r = post(client, csv_text=csv, mapping={"link": 1, "title": 0}, on_existing="skip", lookup_titles=True)
+    assert r.get_json()["result"]["title_lookup_started"] is False         # skipped films are left alone
 
 
 def test_title_lookup_reports_progress_and_blocks_concurrent_import(app, monkeypatch):

@@ -172,7 +172,8 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     jobs = JobService()
     # Film data only ever arrives through the admin's spreadsheet import; never at startup.
     importer = ImportService(films, ia, jobs)
-    rating = RatingService(users, films, assignments, ratings)
+    site_settings = SettingsService(settings_repo)
+    rating = RatingService(users, films, assignments, ratings, site_settings)
     summary = SummaryService(ratings)
     links = LoginLinkService(users, login_links, sessions)
     if settings.resend_api_key and valid_sender(settings.email_from):
@@ -185,7 +186,6 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
             logger.warning("RESEND_API_KEY is set but EMAIL_FROM is missing or not a valid address: email is off")
     email_links = EmailLinkService(users, email_tokens, mailer, settings.public_url, settings.email_from)
     distribution = DistributionService(users, films, assignments)
-    site_settings = SettingsService(settings_repo)
     ranking = RankingService(users, films, assignments, ratings, distribution, site_settings)
     notifications = NotificationService(notification_repo, users, assignments, email_links, mailer,
                                         min_interval=settings.email_min_interval, films=films, ranking=ranking)

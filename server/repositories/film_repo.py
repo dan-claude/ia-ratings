@@ -184,6 +184,28 @@ class FilmRepository:
             conn.close()
         return counts
 
+    def identifiers_without_length(self) -> list[str]:
+        """Identifiers of the films whose running time isn't known."""
+        return [r["ia_identifier"] for r in self.db.fetchall(
+            "SELECT ia_identifier FROM films WHERE duration_seconds IS NULL ORDER BY id")]
+
+    def count_with_length(self) -> int:
+        row = self.db.fetchone("SELECT COUNT(1) AS n FROM films WHERE duration_seconds IS NOT NULL")
+        return int(row["n"]) if row else 0
+
+    def update_lengths(self, lengths: dict[str, int]) -> int:
+        """Set looked-up running times (whole seconds, more than 0) by identifier; returns how many films changed."""
+        n = 0
+        conn = self.db.connect()
+        try:
+            with conn:
+                for ident, seconds in lengths.items():
+                    if isinstance(seconds, int) and not isinstance(seconds, bool) and seconds > 0:
+                        n += conn.execute("UPDATE films SET duration_seconds = ? WHERE ia_identifier = ?", (seconds, ident)).rowcount
+        finally:
+            conn.close()
+        return n
+
     def update_titles(self, titles: dict[str, str]) -> int:
         """Set looked-up titles, but only where the stored title is blank or just the identifier."""
         n = 0

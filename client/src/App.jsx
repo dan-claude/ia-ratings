@@ -70,11 +70,17 @@ function describeEmailLink(e) {
 
 function describeJob(st) {
   if (!st) return ''
+  const lengths = st.kind === 'lengths' || st.phase === 'lengths'        // looking up film running times, not titles
   if (st.state === 'running') {
-    return st.total ? `Looking up film titles on archive.org… ${st.done} of ${st.total}` : 'Looking up film titles on archive.org…'
+    const what = lengths ? 'film lengths' : 'film titles'
+    return st.total ? `Looking up ${what} on archive.org… ${st.done} of ${st.total}` : `Looking up ${what} on archive.org…`
   }
-  if (st.state === 'done') return `Title lookup finished ${new Date(st.finished_at * 1000).toLocaleString()} — ${st.processed} titles found.`
-  if (st.state === 'error') return `Last title lookup failed: ${st.error}`
+  if (st.state === 'done') {
+    return st.kind === 'lengths'
+      ? `Length lookup finished ${new Date(st.finished_at * 1000).toLocaleString()} — ${st.processed} lengths found.`
+      : `Title lookup finished ${new Date(st.finished_at * 1000).toLocaleString()} — ${st.processed} titles found (film lengths looked up too).`
+  }
+  if (st.state === 'error') return `Last ${st.kind === 'lengths' ? 'length' : 'title'} lookup failed: ${st.error}`
   return ''
 }
 
@@ -611,6 +617,11 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     if (ok) setJobStatus(data)
   }
 
+  async function startLengthLookup() {
+    await apiJson('/api/admin/films/lengths', { method: 'POST' })
+    await loadJobStatus()
+  }
+
   async function emptyDatabase() {
     setEmptying(true)
     setEmptyMsg('')
@@ -735,6 +746,15 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
               <div style={{ fontSize: 14 }}>
                 Films in the database: <strong>{jobStatus ? jobStatus.film_count : '…'}</strong>
               </div>
+              {jobStatus && jobStatus.film_count > 0 && (
+                <div style={{ fontSize: 14, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span>Film running times known: <strong>{jobStatus.lengths_known}</strong> of {jobStatus.film_count}</span>
+                  {jobStatus.lengths_known < jobStatus.film_count && (
+                    <button onClick={startLengthLookup} disabled={running} title="Asks archive.org for the running time of every film that has none">Look up the missing ones</button>
+                  )}
+                  <span style={{ fontSize: 12, color: 'var(--muted-2)' }}>Used for the "time left" figure reviewers and judges see (see Settings).</span>
+                </div>
+              )}
               {jobStatus && jobStatus.state !== 'idle' && (
                 <div role="status" style={{ fontSize: 13, color: jobStatus.state === 'error' ? 'var(--danger)' : running ? 'var(--muted)' : 'var(--ok)' }}>
                   {running && <progress style={{ width: 320, display: 'block', marginBottom: 6 }} {...(jobStatus.total ? { value: jobStatus.done, max: jobStatus.total } : {})} aria-label="Background job progress" />}
@@ -1443,16 +1463,32 @@ function roundsOf(films, me) {
   return out
 }
 
-function RoundProgress({ rounds, named }) {
+// "about 2 h 40 min left" (to the nearest 5 minutes) for the time to watch the films a person hasn't rated yet.
+// Nothing at all when the admin switched it off or no length is known.
+function timeLeftText(watchTime) {
+  if (!watchTime || !watchTime.enabled || !(watchTime.seconds_left > 0)) return ''
+  const minutes = Math.max(5, Math.round(watchTime.seconds_left / 300) * 5)
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  const span = h === 0 ? `${m} min` : m === 0 ? `${h} h` : `${h} h ${m} min`
+  const unknown = watchTime.unknown_films > 0 ? ` + ${watchTime.unknown_films} film${watchTime.unknown_films === 1 ? '' : 's'} of unknown length` : ''
+  return `about ${span} left${unknown}`
+}
+
+function RoundProgress({ rounds, named, watchTime }) {
   if (!rounds.length) return null
+  const left = timeLeftText(watchTime)
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '10px 0', maxWidth: 520 }}>
-      {rounds.map((r) => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '10px 0', maxWidth: left ? 640 : 520 }}>
+      {rounds.map((r, i) => (
         <div key={r.label} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
           <span style={{ fontSize: 14, color: 'var(--text-2)', whiteSpace: 'nowrap', minWidth: named ? 190 : 0 }}>
             {named ? `${r.label}: ` : ''}{r.done} of {r.total} rated
           </span>
-          <progress value={r.done} max={r.total} style={{ flex: 1 }} aria-label={`${r.label} progress`} />
+          <progress value={r.done} max={r.total} style={{ flex: 1, minWidth: 80 }} aria-label={`${r.label} progress`} />
+          {left && i === rounds.length - 1 && (
+            <span style={{ fontSize: 14, color: 'var(--text-2)', whiteSpace: 'nowrap' }} title="The films you haven't rated yet, at their running times on archive.org">{left}</span>
+          )}
         </div>
       ))}
     </div>
@@ -1467,7 +1503,7 @@ function RoundChip({ judges }) {
   )
 }
 
-function MyFilmsScreen({ films, me }) {
+function MyFilmsScreen({ films, me, watchTime }) {
   const bothRoles = me.is_reviewer && me.is_judge
   const [onlyOpen, setOnlyOpen] = useState(false)
   const count = (st) => films.filter((f) => f.status === st).length
@@ -1479,7 +1515,7 @@ function MyFilmsScreen({ films, me }) {
         {films.length} film{films.length === 1 ? '' : 's'}: {count('rated')} rated, {count('seen')} opened, {count('assigned')} not opened.
         Open any film to rate it, or to change a rating. <a href="#/">Rate the next film</a>
       </div>
-      <RoundProgress rounds={roundsOf(films, me)} named={bothRoles} />
+      <RoundProgress rounds={roundsOf(films, me)} named={bothRoles} watchTime={watchTime} />
       {films.length === 0 ? <p style={{ color: 'var(--muted)' }}>No films have been assigned to you yet.</p> : (
         <>
           <label style={{ fontSize: 13, display: 'block', marginBottom: 8 }}>
@@ -1597,7 +1633,7 @@ export default function App() {
 
   async function loadMyFilms() {
     const { ok, status, data } = await apiJson('/api/me/films')
-    if (ok) { setMyFilms({ films: data.films }); return }
+    if (ok) { setMyFilms({ films: data.films, watchTime: data.watch_time }); return }
     // Say what went wrong; an empty list would wrongly claim that nothing is assigned.
     setMyFilms({
       error: status === 403
@@ -1769,6 +1805,7 @@ export default function App() {
 
   const inRateView = route.view === 'rate' || route.view === 'film'
   const myFilmList = myFilms && !myFilms.error ? myFilms.films : null
+  const watchTime = myFilms && !myFilms.error ? myFilms.watchTime : null
   const canRate = !!me && (me.is_reviewer || me.is_judge)
   // A film the person has already rated opens with their own saved rating, which they can change.
   // Only a locked film (reviewing is closed once the judges' pool is chosen) can't be edited.
@@ -1886,7 +1923,7 @@ export default function App() {
       {route.view === 'films' && myFilms ? (
         myFilms.error
           ? <div role="alert" style={{ marginTop: 14, color: 'var(--danger)' }}>{myFilms.error}</div>
-          : <MyFilmsScreen films={myFilms.films} me={me} />
+          : <MyFilmsScreen films={myFilms.films} me={me} watchTime={myFilms.watchTime} />
       ) : null}
 
       {loading ? <p>Loading…</p> : null}
@@ -1907,7 +1944,7 @@ export default function App() {
 
       {film && inRateView ? (
         <div className="film-panel">
-          {myFilmList && <RoundProgress rounds={roundsOf(myFilmList, me)} named={me.is_reviewer && me.is_judge} />}
+          {myFilmList && <RoundProgress rounds={roundsOf(myFilmList, me)} named={me.is_reviewer && me.is_judge} watchTime={watchTime} />}
           <h3 className="film-title">
             <a href={film.archiveUrl} target="_blank" rel="noreferrer">{film.title}</a>
             {film.creator ? <span style={{ fontWeight: 400 }}> by {film.creator}</span> : null}

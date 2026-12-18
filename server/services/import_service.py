@@ -253,11 +253,32 @@ class ImportService:
             # Rows that gave no title; update_titles never overwrites a real title.
             ids = [i["identifier"] for i in ok
                    if not i["title"] and not (i["exists"] and on_existing == "skip")]
-            if ids:
+            # ... and the running time of every film the file brought in or updated (a no-op for ones already known).
+            touched = [i["identifier"] for i in ok if not (i["exists"] and on_existing == "skip")]
+            if ids or touched:
                 lookup_started = self.jobs.start_job(
-                    "titles", lambda progress: self._lookup_titles(ids, progress))
+                    "titles", lambda progress: self._lookup_titles_and_lengths(ids, touched, progress))
         return {**counts, "skipped_invalid": len(items) - len(ok), "title_lookup_started": lookup_started}
 
     def _lookup_titles(self, identifiers: list[str], progress) -> int:
         titles = self.ia.fetch_titles(identifiers, progress=progress)
         return self.films.update_titles(titles)
+
+    def _lookup_titles_and_lengths(self, title_ids: list[str], length_ids: list[str], progress) -> int:
+        """The titles job: titles first (returns how many were found), then the running times of `length_ids`."""
+        found = self._lookup_titles(title_ids, progress) if title_ids else 0
+        self._lookup_lengths(length_ids, progress)
+        return found
+
+    def _lookup_lengths(self, identifiers: list[str], progress) -> int:
+        known = set(self.films.identifiers_without_length())
+        ids = [i for i in identifiers if i in known]          # only the ones whose length isn't known yet
+        return self.films.update_lengths(self.ia.fetch_lengths(ids, progress=progress)) if ids else 0
+
+    def start_length_lookup(self) -> dict:
+        """Look up the running time of every film that has none, in the background (one job at a time)."""
+        ids = self.films.identifiers_without_length()
+        if not ids:
+            return {"started": False, "films": 0}
+        started = self.jobs.start_job("lengths", lambda progress: self._lookup_lengths(ids, progress))
+        return {"started": started, "films": len(ids)}
