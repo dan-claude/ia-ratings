@@ -569,6 +569,15 @@ get `in_judges_pool = true` and are marked **added by hand** (`added_by_hand: tr
 in all; `automatic` the top films kept). 400: `add` / `remove` not a list of identifiers, an unknown film, a `remove`
 that is not one of the top `count` films, a film in both, or no finalists left.
 
+#### PATCH /api/admin/judges-pool — admin
+Changes the confirmed finalists: `{ "add": ["film-x"], "remove": ["film-y"] }` (each an optional list of film identifiers).
+Added films get `in_judges_pool = true` and are marked **added by hand**; a film that is a finalist already is ignored by
+`add`; removing a film also forgets that mark. It is allowed **only until the finalists are given to the judges**
+(`POST .../assign`): after that 409 `finalists_given`; 409 `no_pool` when there are no finalists. It does not run the tie
+rule again and does not touch reviewing (which stays closed while any finalist exists). 200
+`{ "ok": true, "count": 21, "added": ["film-x"], "removed": ["film-y"] }`. 400: not a list of identifiers, an unknown film,
+`remove` of a film that isn't a finalist, a film both added and removed, or no finalists left.
+
 #### GET /api/admin/judges-pool — admin
 `{ "exists": true, "films": [ranked pool films as above], "judges": [ { "id", "email", "films",
 "assigned", "seen", "rated" } ] }`.

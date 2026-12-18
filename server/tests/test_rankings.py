@@ -469,3 +469,43 @@ def test_a_backup_made_before_the_hand_added_mark_still_restores(app):
     backup["schema_version"] = 7
     assert admin.post("/api/admin/db/restore?email=false", json=backup).status_code == 200
     assert pool_of(app) == ["f0", "f2"] and by_hand(app) == []
+
+
+# ---- editing the finalists after confirming, until the judges have them ------------------------------------
+
+def edit(admin, **body):
+    return admin.patch("/api/admin/judges-pool", json=body)
+
+
+def test_finalists_can_be_added_and_removed_after_confirming_until_the_judges_have_them(app):
+    admin, _ = build(app, [[10, 10], [9, 9], [8, 8], [4, 4]])
+    make_user(app, "j@example.com", ["judge"])
+    assert admin.post("/api/admin/judges-pool", json={"count": 2}).status_code == 201       # f0, f1
+    r = edit(admin, add=["f3"], remove=["f1"])
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "count": 2, "added": ["f3"], "removed": ["f1"]}
+    assert pool_of(app) == ["f0", "f3"] and by_hand(app) == ["f3"]
+    assert edit(admin, add=["f1", "f0"]).get_json()["added"] == ["f1"]                      # f0 is a finalist already: ignored
+    assert pool_of(app) == ["f0", "f1", "f3"] and by_hand(app) == ["f1", "f3"]
+    assert edit(admin, remove=["f3"]).status_code == 200 and by_hand(app) == ["f1"]         # (the mark goes with the film)
+    assert admin.post("/api/admin/judges-pool/assign").status_code == 200                   # now the judges have them ...
+    r = edit(admin, add=["f2"])
+    assert r.status_code == 409 and r.get_json()["code"] == "finalists_given"               # ... and the list is fixed
+    assert pool_of(app) == ["f0", "f1"]
+
+
+def test_editing_the_finalists_needs_finalists_and_sensible_changes(app):
+    admin, _ = build(app, [[10, 10], [9, 9], [8, 8]])
+    r = edit(admin, add=["f2"])
+    assert r.status_code == 409 and r.get_json()["code"] == "no_pool"
+    admin.post("/api/admin/judges-pool", json={"count": 2})
+    for body in ({"add": ["nope"]}, {"remove": ["f2"]}, {"add": "f2"}, {"add": ["f2"], "remove": ["f2"]}, {"remove": ["f0", "f1"]}):
+        assert edit(admin, **body).status_code == 400, body
+    assert pool_of(app) == ["f0", "f1"]
+    assert edit(admin).status_code == 200                                                    # nothing to change is fine
+
+
+def test_editing_the_finalists_is_admin_only(app, client):
+    admin, reviewers = build(app, [[10, 10], [9, 9]])
+    admin.post("/api/admin/judges-pool", json={"count": 1})
+    assert client.patch("/api/admin/judges-pool", json={}).status_code == 401
+    assert reviewers[0].patch("/api/admin/judges-pool", json={"add": ["f1"]}).status_code == 403

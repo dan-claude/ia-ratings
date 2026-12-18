@@ -852,6 +852,25 @@ def confirm_judges_pool():
     return jsonify({"ok": True, **result}), 201
 
 
+@admin_bp.patch("/api/admin/judges-pool")
+def edit_judges_pool():
+    """Add films to the confirmed finalists by hand and/or take films out: `{"add": [identifiers], "remove": [identifiers]}`,
+    each optional. Only until the finalists are given to the judges (409 `finalists_given`); 409 `no_pool` when there
+    are none. 400 for a bad list, an unknown film, removing a film that isn't a finalist or removing them all."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    data = request.get_json(silent=True) or {}
+    try:
+        result = current_app.services["ranking"].edit_finalists(data.get("add"), data.get("remove"))
+    except PoolError as exc:
+        return _pool_error(exc)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    current_app.logger.warning("admin.judges_pool.edited user_id=%s result=%s", session.get("user_id"), result)
+    return jsonify({"ok": True, **result})
+
+
 @admin_bp.post("/api/admin/judges-pool/assign")
 def assign_judges_pool():
     """Give every finalist to every judge (idempotent: run it again for judges added later). Sends nothing:

@@ -289,6 +289,35 @@ class RankingService:
         self.films.set_judges_pool(chosen, [everything[i]["id"] for i in added])
         return {"count": len(chosen), "automatic": len(top) - len(remove), "added": added, "removed": remove}
 
+    def edit_finalists(self, add=None, remove=None) -> dict:
+        """Add films (marked "added by hand") to the confirmed finalists and take films out, as long as no judge has
+        been given the finalists yet (after that the judges' lists would change under them). A film that is a
+        finalist already is ignored by `add`; `remove` must name current finalists and can't take them all.
+        PoolError `no_pool` / `finalists_given`; ValueError for a bad list or an unknown film."""
+        add = self._identifiers(add, "add")
+        remove = self._identifiers(remove, "remove")
+        everything = {f["identifier"]: f for f in self.rankings()}
+        current = {i for i, f in everything.items() if f["in_judges_pool"]}
+        if not current:
+            raise PoolError("no_pool", "There are no finalists yet.")
+        if self.assignments.count_in_round("judges") > 0:
+            raise PoolError("finalists_given", "The judges already have the finalists, so they can't be changed any more.")
+        unknown = [i for i in add if i not in everything]
+        if unknown:
+            raise ValueError(f"Unknown film: {unknown[0]}")
+        not_finalists = [i for i in remove if i not in current]
+        if not_finalists:
+            raise ValueError(f"Can't remove {not_finalists[0]}: it is not a finalist")
+        clash = [i for i in add if i in remove]
+        if clash:
+            raise ValueError(f"{clash[0]} can't be both added and removed")
+        added = [i for i in add if i not in current]
+        if len(current) - len(remove) + len(added) < 1:
+            raise ValueError("The finalists need at least one film")
+        self.films.remove_from_judges_pool([everything[i]["id"] for i in remove])
+        self.films.add_to_judges_pool([everything[i]["id"] for i in added])
+        return {"count": len(current) - len(remove) + len(added), "added": added, "removed": remove}
+
     @staticmethod
     def _identifiers(value, name: str) -> list[str]:
         if value is None:

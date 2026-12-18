@@ -44,6 +44,43 @@ function RankingTable({ films, openId, setOpenId, removed, onToggleRemove }) {
   )
 }
 
+// Search every film by title, creator or identifier. `note(f)` says why a film can't be added (or null);
+// `onAdd(f)` is called for the others.
+function FilmSearch({ apiJson, note, onAdd }) {
+  const [query, setQuery] = useState('')
+  const [found, setFound] = useState(null)      // GET /api/admin/results/films?q=
+  useEffect(() => {
+    if (!query.trim()) { setFound(null); return undefined }
+    let live = true
+    const t = setTimeout(async () => {
+      const { ok, data } = await apiJson(`/api/admin/results/films?q=${encodeURIComponent(query.trim())}`)
+      if (live) setFound(ok ? data.rows : [])
+    }, 200)
+    return () => { live = false; clearTimeout(t) }
+  }, [query])
+  return (
+    <div>
+      <input type="search" placeholder="Search title, creator or identifier" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 260 }} aria-label="Search films to add" />
+      {found && (
+        <ul style={{ listStyle: 'none', margin: '6px 0 0', padding: 0, maxWidth: 560 }}>
+          {found.slice(0, 8).map((f) => {
+            const why = note(f)
+            return (
+              <li key={f.identifier} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '3px 0', borderBottom: '1px solid var(--border-soft)' }}>
+                <span style={{ flex: 1 }}>{f.title}{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</span>
+                <span style={{ color: 'var(--muted-2)' }}>{f.rank ? `#${f.rank}` : 'no rank'}</span>
+                {why ? <span style={{ color: 'var(--muted)' }}>{why}</span> : <button style={{ fontSize: 12 }} onClick={() => onAdd(f)}>Add</button>}
+              </li>
+            )
+          })}
+          {found.length === 0 && <li style={{ color: 'var(--muted)' }}>No film matches.</li>}
+          {found.length > 8 && <li style={{ color: 'var(--muted)' }}>{found.length - 8} more match: keep typing to narrow it down.</li>}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 // Reviewing -> Progress and Pooling: choose the finalists from the reviewers' ranking.
 export function FinalistsChooser({ apiJson, onDataChanged }) {
   const [rank, setRank] = useState(null)       // { films, overall }
@@ -57,8 +94,6 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
   const [openId, setOpenId] = useState(null)
   const [removed, setRemoved] = useState(() => new Set())   // identifiers of top films the admin took out of the draft
   const [added, setAdded] = useState([])        // films the admin added by hand: { identifier, title, creator, rank, average, reviews }
-  const [query, setQuery] = useState('')
-  const [found, setFound] = useState(null)      // search results (GET /api/admin/results/films?q=)
   const [panelKey, setPanelKey] = useState(0)
 
   async function load() {
@@ -89,17 +124,6 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
     runPreview(count)
   }, [rank, pool, count])
 
-  // Search every film by title, creator or identifier, to add one by hand.
-  useEffect(() => {
-    if (!query.trim()) { setFound(null); return undefined }
-    let live = true
-    const t = setTimeout(async () => {
-      const { ok, data } = await apiJson(`/api/admin/results/films?q=${encodeURIComponent(query.trim())}`)
-      if (live) setFound(ok ? data.rows : [])
-    }, 200)
-    return () => { live = false; clearTimeout(t) }
-  }, [query])
-
   function toggleRemove(identifier) {
     setRemoved((s) => { const n = new Set(s); if (n.has(identifier)) n.delete(identifier); else n.add(identifier); return n })
   }
@@ -114,7 +138,16 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
     const extra = [data.added.length ? `${data.added.length} added by hand` : '', data.removed.length ? `${data.removed.length} removed` : ''].filter(Boolean).join(', ')
     setMsg(`The finalists are set: ${data.count} films${extra ? ` (${extra})` : ''}. Reviewing is now closed. Next, give them to the judges on Judging.`)
     setPanelKey((k) => k + 1)
-    setPreview(null); setAdded([]); setRemoved(new Set()); setQuery('')
+    setPreview(null); setAdded([]); setRemoved(new Set())
+    await load(); onDataChanged()
+  }
+
+  async function editNow(body) {
+    setBusy(true); setMsg('')
+    const { ok, data } = await apiJson('/api/admin/judges-pool', { method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(body) })
+    setBusy(false)
+    if (!ok) setMsg(`Error: ${data?.error || 'Could not change the finalists'}`)
+    else setMsg(`Finalists changed: ${data.count} films now${data.added.length ? `, ${data.added.length} added by hand` : ''}${data.removed.length ? `, ${data.removed.length} removed` : ''}.`)
     await load(); onDataChanged()
   }
 
@@ -138,7 +171,25 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
               {' '}Give them to the judges, send the judges their email and see their progress on <a href="#/admin/judging">Judging</a>.
               {' '}To choose again, use <a href="#/admin/data">Clear the finalists</a> under Exports and safety.
             </div>
-            <RankingTable films={pool.films} openId={openId} setOpenId={setOpenId} />
+            {pool.judges.every((j) => j.films === 0) ? (
+              <>
+                <div style={{ fontSize: 13, marginBottom: 6, color: 'var(--muted-2)' }}>
+                  The judges don't have these films yet, so you can still take films out or add one by hand (any film, including those below the cut-off).
+                </div>
+                <RankingTable films={pool.films} openId={openId} setOpenId={setOpenId} onToggleRemove={pool.films.length > 1 && !busy ? (id) => editNow({ remove: [id] }) : undefined} />
+                <div style={{ marginTop: 12, fontSize: 13 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>Add a film by hand</div>
+                  <FilmSearch apiJson={apiJson}
+                    note={(f) => (pool.films.some((x) => x.identifier === f.identifier) ? 'already a finalist' : null)}
+                    onAdd={(f) => editNow({ add: [f.identifier] })} />
+                </div>
+              </>
+            ) : (
+              <>
+                <div style={{ fontSize: 13, marginBottom: 6, color: 'var(--muted-2)' }}>The judges have been given these films, so the list is fixed.</div>
+                <RankingTable films={pool.films} openId={openId} setOpenId={setOpenId} />
+              </>
+            )}
           </>
         ) : (
           <>
@@ -180,26 +231,9 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
                 <RankingTable films={preview.films} openId={openId} setOpenId={setOpenId} removed={removed} onToggleRemove={toggleRemove} />
                 <div style={{ marginTop: 12, fontSize: 13 }}>
                   <div style={{ fontWeight: 600, marginBottom: 4 }}>Add a film by hand</div>
-                  <input type="search" placeholder="Search title, creator or identifier" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 260 }} aria-label="Search films to add" />
-                  {found && (
-                    <ul style={{ listStyle: 'none', margin: '6px 0 0', padding: 0, maxWidth: 560 }}>
-                      {found.slice(0, 8).map((f) => {
-                        const inTop = preview.films.some((x) => x.identifier === f.identifier)
-                        const isAdded = added.some((x) => x.identifier === f.identifier)
-                        return (
-                          <li key={f.identifier} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '3px 0', borderBottom: '1px solid var(--border-soft)' }}>
-                            <span style={{ flex: 1 }}>{f.title}{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</span>
-                            <span style={{ color: 'var(--muted-2)' }}>{f.rank ? `#${f.rank}` : 'no rank'}</span>
-                            {inTop ? <span style={{ color: 'var(--muted)' }}>already in the top {preview.count}</span>
-                              : isAdded ? <span style={{ color: 'var(--ok)' }}>added</span>
-                              : <button style={{ fontSize: 12 }} onClick={() => setAdded((a) => [...a, f])}>Add</button>}
-                          </li>
-                        )
-                      })}
-                      {found.length === 0 && <li style={{ color: 'var(--muted)' }}>No film matches.</li>}
-                      {found.length > 8 && <li style={{ color: 'var(--muted)' }}>{found.length - 8} more match: keep typing to narrow it down.</li>}
-                    </ul>
-                  )}
+                  <FilmSearch apiJson={apiJson}
+                    note={(f) => (preview.films.some((x) => x.identifier === f.identifier) ? `already in the top ${preview.count}` : added.some((x) => x.identifier === f.identifier) ? 'added' : null)}
+                    onAdd={(f) => setAdded((a) => [...a, f])} />
                   {added.length > 0 && (
                     <div style={{ marginTop: 8 }}>
                       <div style={{ fontWeight: 600, marginBottom: 2 }}>Added by hand ({added.length})</div>

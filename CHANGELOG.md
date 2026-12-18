@@ -1,4 +1,5 @@
 ## Unreleased (branch `finalists-findability`)
+- **The confirmed finalists can still be edited until the judges are given them.** *Remove* and *search all films to add one by hand* stay available on the finalists list after confirming (any film, including those below the cut-off), via `PATCH /api/admin/judges-pool`; once *Give the finalists to the judges* has been pressed the list is fixed (409 `finalists_given`), as before.
 - **Choosing finalists is easier to find.** The draft finalists (the top films for the saved number, or the reason it can't be made yet) now show as soon as Progress and Pooling opens, with the *Remove* buttons and the *search all films to add one by hand* box in view, instead of only after pressing Preview. When every film is reviewed a button at the top of the page jumps to the finalists section, which sits below the long People and Films tables.
 
 ## Unreleased (branch `round3-finalists`, round-3 steps 18 and up)

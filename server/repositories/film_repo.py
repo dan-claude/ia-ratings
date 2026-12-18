@@ -105,6 +105,25 @@ class FilmRepository:
         finally:
             conn.close()
 
+    def add_to_judges_pool(self, film_ids: list[int]) -> None:
+        """Add films to the finalists, marked as added by hand (films that are finalists already are left as they are)."""
+        conn = self.db.connect()
+        try:
+            with conn:
+                conn.executemany("UPDATE films SET in_judges_pool = 1, added_by_hand = 1 WHERE id = ? AND in_judges_pool = 0",
+                                 [(int(i),) for i in film_ids])
+        finally:
+            conn.close()
+
+    def remove_from_judges_pool(self, film_ids: list[int]) -> None:
+        """Take films out of the finalists (and forget that they were added by hand)."""
+        conn = self.db.connect()
+        try:
+            with conn:
+                conn.executemany("UPDATE films SET in_judges_pool = 0, added_by_hand = 0 WHERE id = ?", [(int(i),) for i in film_ids])
+        finally:
+            conn.close()
+
     def delete_all_with_ratings(self) -> dict:
         """Delete every film plus all assignments, ratings and scores (which reference films).
 

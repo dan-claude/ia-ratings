@@ -78,6 +78,10 @@ class AssignmentRepository:
         )
         return int(row["n"])
 
+    def count_in_round(self, round: str) -> int:
+        row = self.db.fetchone("SELECT COUNT(1) AS n FROM assignments WHERE round = ?", (round,))
+        return int(row["n"]) if row else 0
+
     def user_ids_in_round(self, round: str) -> list[int]:
         """Everyone who holds at least one film in this round."""
         return [int(r["user_id"]) for r in self.db.fetchall(
