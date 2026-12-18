@@ -81,6 +81,9 @@ function describeJob(st) {
 // Reviews: handing films out to reviewers, and how far reviewing has got
 // ---------------------------------------------------------------------------
 
+// What people read for each stored status (the stored values and the API stay assigned / seen / rated).
+const STATUS_LABEL = { assigned: 'not opened', seen: 'opened', rated: 'rated' }
+
 const STATUS_STYLE = {
   assigned: { background: 'var(--border-soft)', color: 'var(--text-2)' },
   seen: { background: 'var(--chip-seen-bg)', color: 'var(--chip-seen-fg)' },
@@ -88,7 +91,7 @@ const STATUS_STYLE = {
 }
 
 function StatusChip({ status, label }) {
-  return <span style={{ ...STATUS_STYLE[status], borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>{label || status}</span>
+  return <span style={{ ...STATUS_STYLE[status], borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>{label || STATUS_LABEL[status] || status}</span>
 }
 
 function ReviewsTab({ apiJson, onDataChanged }) {
@@ -165,8 +168,8 @@ function ReviewsTab({ apiJson, onDataChanged }) {
           <strong>{o.fully_reviewed}</strong> of <strong>{o.films}</strong> films fully reviewed; <strong>{o.needing_reviews}</strong> still need at least one review.
         </div>
         <div style={{ fontSize: 12, color: 'var(--muted-2)', marginTop: 4 }}>
-          A film is fully reviewed when {o.reviews_per_film} reviewers have submitted. Reviews handed out: {o.assignments.assigned + o.assignments.seen + o.assignments.rated}
-          {' '}({o.assignments.assigned} not opened, {o.assignments.seen} opened, {o.assignments.rated} submitted).
+          A film is fully reviewed when {o.reviews_per_film} reviewers have rated it. Reviews handed out: {o.assignments.assigned + o.assignments.seen + o.assignments.rated}
+          {' '}({o.assignments.assigned} not opened, {o.assignments.seen} opened, {o.assignments.rated} rated).
         </div>
         <button onClick={load} style={{ fontSize: 12, marginTop: 6 }}>↻ Update</button>
       </div>
@@ -208,7 +211,7 @@ function ReviewsTab({ apiJson, onDataChanged }) {
         <div style={{ fontWeight: 600, marginBottom: 6 }}>People</div>
         {raters.length === 0 ? <p style={{ color: 'var(--muted)', margin: 0 }}>No reviewers or judges yet (People page).</p> : (
           <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13 }}>
-            <thead><tr><th>person</th><th>roles</th><th>not opened</th><th>opened</th><th>submitted</th><th>total</th><th></th></tr></thead>
+            <thead><tr><th>person</th><th>roles</th><th>not opened</th><th>opened</th><th>rated</th><th>total</th><th></th></tr></thead>
             <tbody>
               {data.people.map((p) => (
                 <tr key={p.id}>
@@ -292,7 +295,7 @@ function RankingTable({ films, openId, setOpenId }) {
             <Fragment key={f.identifier}>
               <tr>
                 <td>{f.rank ?? '—'}</td>
-                <td>{f.title}{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}{f.in_judges_pool && <span style={{ marginLeft: 6, background: 'var(--badge-bg)', borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>judges' pool</span>}</td>
+                <td>{f.title}{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}{f.in_judges_pool && <span style={{ marginLeft: 6, background: 'var(--badge-bg)', borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>finalist</span>}</td>
                 <td><ScoreCell f={f} /></td>
                 <td>{f.reviews}</td>
                 <td>{setOpenId && <button style={{ fontSize: 12 }} onClick={() => setOpenId(openId === f.identifier ? null : f.identifier)}>{openId === f.identifier ? 'Hide details' : 'Details'}</button>}</td>
@@ -356,9 +359,9 @@ function RankingsTab({ apiJson, onDataChanged }) {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ count: Number(count), email: emailThem ?? !!mailInfo?.configured }),
     })
     setBusy(false); setConfirming(false)
-    if (!ok) { setMsg(`Error: ${data?.error || 'Could not set the pool'}`); return }
+    if (!ok) { setMsg(`Error: ${data?.error || 'Could not set the finalists'}`); return }
     const sent = data.emails?.queued ? ` Emails to ${data.emails.queued} judges are being sent.` : data.emails?.skipped === 'not_configured' ? ' Email is not set up, so no emails were sent.' : ''
-    setMsg(`The judges' pool is set: ${data.count} films, given to ${data.judges} judge${data.judges === 1 ? '' : 's'}.${sent}`)
+    setMsg(`The finalists are set: ${data.count} films, given to ${data.judges} judge${data.judges === 1 ? '' : 's'}.${sent}`)
     setPanelKey((k) => k + 1)
     setPreview(null)
     await load(); onDataChanged()
@@ -379,30 +382,30 @@ function RankingsTab({ apiJson, onDataChanged }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, maxWidth: 800 }}>
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>Judges' pool</div>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>Finalists</div>
         {msg && <div style={{ fontSize: 13, marginBottom: 8, color: msg.startsWith('Error') ? 'var(--danger)' : 'var(--ok)' }}>{msg}</div>}
 
         {pool.exists ? (
           <>
             <div style={{ fontSize: 13, marginBottom: 8 }}>
-              {pool.films.length} films are in the pool. Every judge rates all of them and never sees any scores.
+              {pool.films.length} films are finalists. Every judge rates all of them and never sees any scores.
             </div>
             <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13, marginBottom: 8 }}>
-              <thead><tr><th>judge</th><th>films</th><th>not opened</th><th>opened</th><th>submitted</th></tr></thead>
+              <thead><tr><th>judge</th><th>films</th><th>not opened</th><th>opened</th><th>rated</th></tr></thead>
               <tbody>
                 {pool.judges.map((j) => <tr key={j.id}><td style={{ wordBreak: 'break-all' }}>{j.email}</td><td>{j.films}</td><td>{j.assigned}</td><td>{j.seen}</td><td>{j.rated}</td></tr>)}
                 {pool.judges.length === 0 && <tr><td colSpan={5} style={{ color: 'var(--warn)' }}>No user has the judge role yet (People page).</td></tr>}
               </tbody>
             </table>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button onClick={assignAgain}>Give the pool to all judges again</button>
-              <span style={{ fontSize: 13, color: 'var(--muted-2)', alignSelf: 'center' }}>To choose again, use <a href="#/admin/data">Clear the judges' pool</a> under Exports and safety.</span>
+              <button onClick={assignAgain}>Give the finalists to all judges again</button>
+              <span style={{ fontSize: 13, color: 'var(--muted-2)', alignSelf: 'center' }}>To choose again, use <a href="#/admin/data">Clear the finalists</a> under Exports and safety.</span>
             </div>
           </>
         ) : (
           <>
             <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
-              The top films by the reviewers' average score become the judges' pool. Preview the list first; nothing is applied until you confirm.
+              The top films by the reviewers' average score become the finalists. Preview the list first; nothing is applied until you confirm.
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <label style={{ fontSize: 13 }}>Number of films{' '}
@@ -416,7 +419,7 @@ function RankingsTab({ apiJson, onDataChanged }) {
                 {blocked.error}
                 {blocked.missing && blocked.missing.length > 0 && (
                   <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                    {blocked.missing.map((m) => <li key={m.identifier}>{m.title}: {m.rated} of {m.needed} reviews submitted</li>)}
+                    {blocked.missing.map((m) => <li key={m.identifier}>{m.title}: {m.rated} of {m.needed} reviews rated</li>)}
                   </ul>
                 )}
               </div>
@@ -438,15 +441,15 @@ function RankingsTab({ apiJson, onDataChanged }) {
                 {preview.valid && (
                   <div style={{ marginTop: 10 }}>
                     {!confirming
-                      ? <button className="btn-primary" onClick={() => setConfirming(true)}>Confirm judges' pool of {preview.count} films…</button>
-                      : <div style={{ fontSize: 13 }}>Make these {preview.count} films the judges' pool and give them to every judge?
+                      ? <button className="btn-primary" onClick={() => setConfirming(true)}>Confirm {preview.count} finalists…</button>
+                      : <div style={{ fontSize: 13 }}>Make these {preview.count} films the finalists and give them to every judge?
                           <label style={{ display: 'block', margin: '6px 0' }} title={mailInfo?.configured ? undefined : 'Email is not set up (see the People page)'}>
                             <input type="checkbox" checked={emailThem ?? !!mailInfo?.configured} disabled={!mailInfo?.configured} onChange={(e) => setEmailThem(e.target.checked)} />{' '}
                             <strong>Email each judge</strong> a sign-in link and the list of films to judge
                             <div style={{ fontSize: 12, color: 'var(--muted-2)', marginLeft: 22 }}>The list is alphabetical and shows <strong>no scores</strong>, so judges aren't told the ratings.</div>
                           </label>
                           <div role="status" style={{ margin: '6px 0 8px', padding: '6px 10px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 6 }}>
-                            <strong>Confirming also locks the reviewers' scores.</strong> The pool is chosen from them, so reviewers can no longer change their scores (judges still can). Clearing the pool unlocks them again.
+                            <strong>Confirming also locks the reviewers' scores.</strong> The finalists are chosen from them, so reviewers can no longer change their scores (judges still can). Clearing the finalists unlocks them again.
                           </div>
                           <button className="btn-primary" onClick={confirmPool} disabled={busy}>{busy ? 'Working…' : 'Yes, confirm'}</button>{' '}
                           <button onClick={() => setConfirming(false)} disabled={busy}>Cancel</button></div>}
@@ -462,7 +465,7 @@ function RankingsTab({ apiJson, onDataChanged }) {
         blurb="Sent automatically when the last film got its last review: every admin gets the ranked table with the average in each category, and their own sign-in link." unsentLabel="Send it now" />}
 
       {pool.exists && <NotificationPanel apiJson={apiJson} kind="judges_ready" title="Emails to judges" refreshKey={panelKey}
-        blurb="“Films to judge”: each judge's own link and the pool films (alphabetical, no scores)." unsentLabel="Send the films now" />}
+        blurb="“Films to judge”: each judge's own link and the finalist films (alphabetical, no scores)." unsentLabel="Send the films now" />}
 
       {pool.exists && jres?.complete && <NotificationPanel apiJson={apiJson} kind="judges_done" title="Email to admins: the judges have finished"
         blurb="Sent automatically when the last judge rated the last film: every admin gets the judges' table and their own sign-in link." unsentLabel="Send it now" />}
@@ -884,7 +887,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     ['people', 'People', null],
     ['progress', 'Progress', 'Reviewing'],
     ['results', 'Results', null],
-    ['rankings', 'Rankings and pool', null],
+    ['rankings', 'Rankings and finalists', null],
     ['data', 'Exports and safety', 'Data'],
   ]
   const PAGE_INTRO = {
@@ -892,7 +895,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     people: ['People', 'Invite people, set roles, and manage sign-in links.'],
     progress: ['Progress', 'Hand the films out and see who still owes reviews.'],
     results: ['Results', 'Every score and comment, as tables you can search, sort and download.'],
-    rankings: ['Rankings and pool', "Choose the judges' pool from the top films by average score. The tables are on Results."],
+    rankings: ['Rankings and finalists', "Choose the finalists from the top films by average score. The tables are on Results."],
     data: ['Exports and safety', "Downloads, backups, and the actions that can't be undone."],
   }
 
@@ -1114,7 +1117,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                 <label style={{ display: 'block', margin: '3px 0' }}>
                   <input type="radio" name="after-adding" checked={invMode === 'none'} onChange={() => setInvMode('none')} />{' '}
                   <strong>Just add the account.</strong> Send nothing now.
-                  <div style={{ fontSize: 12, color: 'var(--muted-2)', marginLeft: 22 }}>Reviewers are emailed their link and film list when you hand out the films; judges when you confirm the judges' pool.</div>
+                  <div style={{ fontSize: 12, color: 'var(--muted-2)', marginLeft: 22 }}>Reviewers are emailed their link and film list when you hand out the films; judges when you confirm the finalists.</div>
                 </label>
                 <label style={{ display: 'block', margin: '3px 0' }} title={emailInfo?.configured ? undefined : 'Email is not set up (see above)'}>
                   <input type="radio" name="after-adding" checked={invMode === 'email'} disabled={!emailInfo?.configured} onChange={() => setInvMode('email')} />{' '}
@@ -1253,9 +1256,9 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
           <div style={{ marginBottom: 18 }}>
             <div style={{ fontWeight: 600, marginBottom: 6 }}>Exports</div>
             <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 14 }}>
-              <a href="/api/admin/ratings.csv">⬇ ratings.csv (every submitted rating)</a>
+              <a href="/api/admin/ratings.csv">⬇ ratings.csv (every rating)</a>
               <a href="/api/admin/rankings.csv">⬇ rankings.csv (films by the reviewers' average)</a>
-              <a href="/api/admin/judges-pool/results.csv">⬇ judges_results.csv (the pool by the judges' average; once the pool is set)</a>
+              <a href="/api/admin/judges-pool/results.csv">⬇ judges_results.csv (the finalists by the judges' average; once the finalists are set)</a>
             </div>
           </div>
         )}
@@ -1483,7 +1486,7 @@ function ResultsScreen({ results, categories, onBack }) {
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
             <strong>{b.label}</strong>
             <span style={chip}>{b.rated} of {b.assigned} rated</span>
-            {b.locked && <span style={chip} title="The judges' pool was chosen from the reviewing scores">locked: the judges' pool was chosen</span>}
+            {b.locked && <span style={chip} title="The finalists were chosen from the reviewing scores">locked: the finalists were chosen</span>}
             {b.films.length > 0 && <a href={`/api/me/results.csv?round=${b.round}`} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>}
           </div>
           {b.films.length === 0 ? <p style={{ color: 'var(--muted)', margin: '6px 0 0' }}>You haven't rated any of these films yet. <a href="#/">Start rating</a></p> : (
@@ -1630,7 +1633,6 @@ function filmHref(f) {
 }
 
 // What the list calls each assignment status.
-const MY_STATUS_LABEL = { assigned: 'unseen', seen: 'seen', rated: 'rated' }
 
 // One progress bar per round. A round with no films isn't shown. The judges' round only
 // starts once the reviewing round is over, so the two are never mixed into one bar.
@@ -1640,7 +1642,7 @@ function roundsOf(films, me) {
   const judging = films.filter((f) => f.round === 'judges')
   const out = []
   if (reviewing.length) out.push({ label: 'Reviewing', done: rated(reviewing), total: reviewing.length })
-  if (judging.length) out.push({ label: "Judges' pool", done: rated(judging), total: judging.length })
+  if (judging.length) out.push({ label: 'Judging', done: rated(judging), total: judging.length })
   return out
 }
 
@@ -1663,7 +1665,7 @@ function RoundProgress({ rounds, named }) {
 function RoundChip({ judges }) {
   return (
     <span style={{ fontSize: 12, borderRadius: 10, padding: '1px 8px', background: judges ? 'var(--chip-seen-bg)' : 'var(--chip-assigned-bg)', color: judges ? 'var(--chip-seen-fg)' : 'var(--chip-assigned-fg)' }}>
-      {judges ? "Judges' pool" : 'Reviewing'}
+      {judges ? 'Judging' : 'Reviewing'}
     </span>
   )
 }
@@ -1677,7 +1679,7 @@ function MyFilmsScreen({ films, me }) {
     <div style={{ marginTop: 14 }}>
       <h3 style={{ margin: '0 0 4px' }}>My films</h3>
       <div style={{ fontSize: 14, color: 'var(--text-2)', marginBottom: 8 }}>
-        {films.length} film{films.length === 1 ? '' : 's'}: {count('rated')} rated, {count('seen')} seen, {count('assigned')} unseen.
+        {films.length} film{films.length === 1 ? '' : 's'}: {count('rated')} rated, {count('seen')} opened, {count('assigned')} not opened.
         Open any film to rate it, or to change a rating. <a href="#/">Rate the next film</a>
       </div>
       <RoundProgress rounds={roundsOf(films, me)} named={bothRoles} />
@@ -1693,13 +1695,13 @@ function MyFilmsScreen({ films, me }) {
                 <tr key={`${f.identifier}:${f.round}`}>
                   <td><a href={filmHref(f)}>{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
                   {bothRoles && <td><RoundChip judges={f.round === 'judges'} /></td>}
-                  <td><StatusChip status={f.status} label={MY_STATUS_LABEL[f.status]} />{f.locked && <span style={{ marginLeft: 6, fontSize: 12, color: 'var(--muted)' }} title="The judges' pool has been chosen, so reviewing scores can't be changed">locked</span>}</td>
+                  <td><StatusChip status={f.status} />{f.locked && <span style={{ marginLeft: 6, fontSize: 12, color: 'var(--muted)' }} title="The finalists have been chosen, so reviewing scores can't be changed">locked</span>}</td>
                 </tr>
               ))}
               {shown.length === 0 && <tr><td colSpan={bothRoles ? 3 : 2} style={{ color: 'var(--muted)' }}>You have rated every film.</td></tr>}
             </tbody>
           </table>
-          {bothRoles && <div style={{ fontSize: 13, color: 'var(--muted-2)', marginTop: 8 }}>A pool film is listed twice: once for reviewing and once for judging. Each is rated on its own and the two are never added together.</div>}
+          {bothRoles && <div style={{ fontSize: 13, color: 'var(--muted-2)', marginTop: 8 }}>A finalist film is listed twice: once for reviewing and once for judging. Each is rated on its own and the two are never added together.</div>}
         </>
       )}
     </div>
@@ -2136,12 +2138,12 @@ export default function App() {
           ) : null}
           {locked ? (
             <div role="status" style={{ margin: '10px 0', padding: '10px 14px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8 }}>
-              <strong>Reviewing is closed.</strong> The judges' pool has been chosen, so {rated ? 'these scores' : 'this film'} can't be {rated ? 'changed' : 'rated'}.
-              {judgingCopy ? <> This film is also in the pool: your judging copy is separate. <a href={filmHref(judgingCopy)}>Open the judging copy</a></> : null}
+              <strong>Reviewing is closed.</strong> The finalists have been chosen, so {rated ? 'these scores' : 'this film'} can't be {rated ? 'changed' : 'rated'}.
+              {judgingCopy ? <> This film is also a finalist: your judging copy is separate. <a href={filmHref(judgingCopy)}>Open the judging copy</a></> : null}
             </div>
           ) : rated ? (
             <div role="status" style={{ margin: '10px 0', padding: '8px 12px', border: '1px solid var(--ok-border)', background: 'var(--ok-bg)', borderRadius: 8 }}>
-              You rated this film. You can change your scores{film.round === 'judges' ? '' : " until the judges' pool is chosen"}.
+              You rated this film. You can change your scores{film.round === 'judges' ? '' : " until the finalists are chosen"}.
             </div>
           ) : null}
 
@@ -2202,7 +2204,7 @@ export default function App() {
                 </button>
               </div>
               <div style={{ fontSize: 12, color: 'var(--muted)', textAlign: 'right', marginTop: 6 }}>
-                You can change your scores later from <a href="#/films">My films</a>{film.round === 'judges' ? '.' : ", until the judges' pool is chosen."}
+                You can change your scores later from <a href="#/films">My films</a>{film.round === 'judges' ? '.' : ", until the finalists are chosen."}
               </div>
             </div>
           )}

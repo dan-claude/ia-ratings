@@ -127,7 +127,7 @@ def test_reviewing_scores_cannot_be_changed_once_the_pool_exists(app):
     admin, r0, rid, r1 = pooled(app)
     before = stored(app, rid, 2)
     r = post(r0, all_scores(1), "late", ident="f1")
-    assert r.status_code == 409 and r.get_json()["code"] == "reviewing_closed" and "judges' pool" in r.get_json()["error"]
+    assert r.status_code == 409 and r.get_json()["code"] == "reviewing_closed" and "finalists" in r.get_json()["error"]
     assert stored(app, rid, 2) == before                                                  # nothing changed
     r = post(r0, all_scores(1), ident="extra")                                            # a new reviewing rating is closed too
     assert r.status_code == 409 and r.get_json()["code"] == "reviewing_closed"

@@ -46,7 +46,7 @@ def test_the_list_is_ranked_by_total_with_ties_sharing_a_rank_and_listed_alphabe
     b = d["rounds"][0]
     assert [(f["identifier"], f["rank"], f["total"]) for f in b["films"]] == [
         ("f0", 1, 30), ("f4", 2, 27), ("f1", 3, 15), ("f2", 3, 15), ("f3", 5, 3)]
-    assert (b["label"], b["assigned"], b["rated"], b["complete"], b["locked"]) == ("Judges' pool", 5, 5, True, False)
+    assert (b["label"], b["assigned"], b["rated"], b["complete"], b["locked"]) == ("Judging", 5, 5, True, False)
     assert b["films"][0] == {"identifier": "f0", "title": "Film 0", "creator": "Maker 0", "archiveUrl": "https://archive.org/details/f0",
                              "scores": {"aesthetic": 10, "sound": 10, "appeal": 10}, "total": 30, "comment": "Best", "round": "judges",
                              "rank": 1}

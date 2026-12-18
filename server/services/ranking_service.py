@@ -89,7 +89,7 @@ class RankingService:
         out = StringIO()
         w = csv.writer(out)
         w.writerow(["rank", "title", "creator", "average", *[f"{k}_average" for k in CATEGORY_KEYS], "reviews", "total",
-                    "identifier", "description", "public_domain_works", "ai_disclosure", "in_judges_pool"])
+                    "identifier", "description", "public_domain_works", "ai_disclosure", "finalist"])
         for r in self.rankings():
             w.writerow([
                 "" if r["rank"] is None else r["rank"], csv_safe(r["title"]), csv_safe(r["creator"] or ""),
@@ -151,7 +151,7 @@ class RankingService:
         reviewers = {r["id"]: r for r in self.rankings()}
         pool = [r for r in reviewers.values() if r["in_judges_pool"]]
         if not pool:
-            raise PoolError("no_pool", "There is no judges' pool yet.")
+            raise PoolError("no_pool", "There are no finalists yet.")
         totals = self.ratings.judge_totals()
         by_category = self.ratings.judge_category_sums()
         judges = len(self.users.list_with_role("judge"))
@@ -209,7 +209,7 @@ class RankingService:
             "reviews_missing",
             f"{o['fully_reviewed']} of {o['films']} films fully reviewed; {o['needing_reviews']} still "
             f"{'needs' if o['needing_reviews'] == 1 else 'need'} at least one review. "
-            "The judges' pool can be previewed once every film has both its reviews.",
+            "The finalists can be previewed once every film has both its reviews.",
             {"overall": o, "missing": missing},
         )
 
@@ -258,7 +258,7 @@ class RankingService:
         """Make the top `count` films the judges' pool and give all of them to every judge."""
         pv = self.preview(count)          # same checks as the preview: blocked, bad count
         if pv["pool_exists"]:
-            raise PoolError("pool_already_set", "The judges' pool is already set. Clear it first to choose again.")
+            raise PoolError("pool_already_set", "The finalists are already set. Clear them first to choose again.")
         if not pv["valid"]:
             raise PoolError("tie_at_cutoff", pv["tie"]["message"], {"tie": pv["tie"]})
         self.films.set_judges_pool([f["id"] for f in pv["films"]])
@@ -271,7 +271,7 @@ class RankingService:
         stays as it is and is never added to their judging rating."""
         pool = [f for f in self.films.list_all() if f["in_judges_pool"]]
         if not pool:
-            raise PoolError("no_pool", "There is no judges' pool yet.")
+            raise PoolError("no_pool", "There are no finalists yet.")
         judges = [int(u["id"]) for u in self.users.list_with_role("judge")]
         pairs = [(j, int(f["id"])) for j in judges for f in pool]
         return {"judges": len(judges), "films": len(pool), "assigned": self.assignments.add_many(pairs, "judges")}
@@ -279,7 +279,7 @@ class RankingService:
     def clear_pool(self) -> dict:
         removed = self.assignments.clear_judges_round()
         if removed is None:
-            raise PoolError("judges_have_rated", "Judges have already rated pool films, so the pool can't be cleared. "
+            raise PoolError("judges_have_rated", "Judges have already rated finalist films, so the finalists can't be cleared. "
                                                  "Use the full distribution reset to start over.")
         self.films.set_judges_pool([])
         return {"removed_assignments": removed}

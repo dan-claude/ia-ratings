@@ -159,9 +159,9 @@ def test_a_restore_that_removes_the_pool_tells_judges_and_reopens_reviewing(mail
     fake.calls.clear()
     d = restore(admin, backup)
     assert d["report"]["pool"] == "gone"
-    assert "pool is no longer in place" in d["report"]["message"]
+    assert "finalists are no longer in place" in d["report"]["message"]
     mails = settle(app, fake)
-    assert "no longer in place" in mails["j@example.org"]["text"] and "another email when the judges' round starts" in mails["j@example.org"]["text"]
+    assert "no longer in place" in mails["j@example.org"]["text"] and "another email when the judging round starts" in mails["j@example.org"]["text"]
     assert "reviewing is open again" in mails["a@example.org"]["text"]
     assert "reviewing is open again" not in mails["j@example.org"]["text"]
 
@@ -176,7 +176,7 @@ def test_a_restore_that_brings_the_pool_back_tells_reviewers_it_is_closed(mail):
     assert d["report"]["pool"] == "new"
     mails = settle(app, fake)
     assert "reviewing is closed" in mails["a@example.org"]["text"]
-    assert "judges' pool is now in place" in mails["j@example.org"]["text"]
+    assert "finalists are now in place" in mails["j@example.org"]["text"]
 
 
 def test_a_reviewing_rating_that_cannot_be_redone_is_not_asked_for(mail):

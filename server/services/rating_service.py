@@ -25,7 +25,7 @@ class RatingLocked(Exception):
     code = "reviewing_closed"
 
     def __init__(self):
-        super().__init__("Reviewing is closed: the judges' pool has been chosen, so reviewing scores can't be changed.")
+        super().__init__("Reviewing is closed: the finalists have been chosen, so reviewing scores can't be changed.")
 
 
 class RatingService:
@@ -114,7 +114,7 @@ class RatingService:
         nxt = self.assignments.next_for_user(user_id, reviewing_open=not closed)
         if not nxt:
             if closed and self.assignments.count_unrated_reviewing(user_id) > 0:
-                raise NothingToRate("reviewing_closed", "Reviewing is closed: the judges' pool has been chosen, so the "
+                raise NothingToRate("reviewing_closed", "Reviewing is closed: the finalists have been chosen, so the "
                                                         "films you hadn't rated can't be rated any more.")
             raise NothingToRate("all_rated", "You've rated every film assigned to you — thank you!")
         film = self.films.get_by_id(int(nxt["film_id"]))
@@ -137,7 +137,7 @@ class RatingService:
         status = "seen" if a["status"] == "assigned" and not locked else a["status"]
         return self._film_payload(film, user_id, status, a["round"])
 
-    ROUND_LABELS = {"reviewers": "Reviewing", "judges": "Judges' pool"}
+    ROUND_LABELS = {"reviewers": "Reviewing", "judges": "Judging"}
 
     def _ranked_rows(self, user_id: int, round: str) -> list[dict]:
         """The person's own rated films in one round, highest total first. Equal totals share a rank

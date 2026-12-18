@@ -81,11 +81,11 @@ def _plural(n: int, word: str) -> str:
 
 _ROUND_NAME = {"reviewers": "Reviewing", "judges": "Judges' round"}
 _POOL_TEXT = {
-    "judges_gone": "The judges' pool is no longer in place after the restore. You will get another email when the judges' round starts again.",
-    "judges_new": "The judges' pool is now in place. Open My films to see the films you are asked to judge.",
+    "judges_gone": "The finalists are no longer in place after the restore. You will get another email when the judging round starts again.",
+    "judges_new": "The finalists are now in place. Open My films to see the films you are asked to judge.",
     "judges_changed": "The films to judge are not the same as before the restore. Open My films for the current list.",
-    "reviewing_reopened": "The judges' pool is no longer in place, so reviewing is open again: you can change your scores until the pool is chosen once more.",
-    "reviewing_closed": "The judges' pool is now in place, so reviewing is closed: scores can be viewed but not changed.",
+    "reviewing_reopened": "The finalists are no longer in place, so reviewing is open again: you can change your scores until the finalists are chosen once more.",
+    "reviewing_closed": "The finalists are now in place, so reviewing is closed: scores can be viewed but not changed.",
 }
 _BACKUP_TEXT = ("Your emailed backups were switched off by the restore. To get them again, open Admin, then Exports and safety, "
                 "set the backup password and turn them on.")
@@ -112,7 +112,7 @@ class NotificationEmails:
         notes_text, notes_html = _link_notes(link, expires_at)
         intro = f"The films are ready to review. {n} {'has' if len(films) == 1 else 'have'} been assigned to you."
         advice = ("Rate them in any order, over as many sittings as you like. You can reopen any film from My films and "
-                  "change your scores until the judges' pool is chosen.")
+                  "change your scores until the finalists are chosen.")
         text = (f"Hello,\n\n{intro}\n{advice}\n\nTo start, open this link, then press the Sign in button:\n{link}\n\n"
                 f"{notes_text}\n\nYour films:\n{_films_text(films)}\n\nIf you were not expecting this message, you can ignore it.")
         html = (f"<p>Hello,</p><p>The films are ready to review. <strong>{escape(n)}</strong> "

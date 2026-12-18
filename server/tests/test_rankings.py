@@ -87,7 +87,7 @@ def test_rankings_csv_has_every_film_detail(app):
     assert r.mimetype == "text/csv" and "rankings.csv" in r.headers["Content-Disposition"]
     rows = list(csv.reader(io.StringIO(r.get_data(as_text=True))))
     assert rows[0] == ["rank", "title", "creator", "average", "aesthetic_average", "sound_average", "appeal_average", "reviews",
-                       "total", "identifier", "description", "public_domain_works", "ai_disclosure", "in_judges_pool"]
+                       "total", "identifier", "description", "public_domain_works", "ai_disclosure", "finalist"]
     assert rows[1] == ["", "'=Evil", "Sam", "", "", "", "", "0", "0", "f0", "Desc", "Nosferatu", "Suno", "no"]
 
 

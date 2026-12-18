@@ -30,6 +30,8 @@ Auth requirement legend: **public**, **user** (any logged-in user; otherwise
 401 `{ "error": "Not logged in" }`), **admin** (`users.is_admin = 1`; 401 if not
 logged in, 403 `{ "error": "Forbidden" }` if not an admin).
 
+**Names.** What people read calls the films that go on to the judges **finalists** and the judges' round **Judging**. The API keeps its older names: the judges' pool is `/api/admin/judges-pool`, a film's flag is `in_judges_pool`, the round is `judges`. Status words people read are *not opened* / *opened* / *rated* for the stored (and API) values `assigned` / `seen` / `rated`.
+
 **Roles.** A user holds any combination of `admin`, `reviewer` and `judge`
 (independent flags). Only reviewers and judges rate films; an admin alone does
 not. A user with no role sees no films.
@@ -249,7 +251,7 @@ Errors:
   `"comment is too long (maximum 1000 characters)"`
 - 400 — also `"round must be 'reviewers' or 'judges'"`
 - 404 — `"Film not found"` (no such film, not assigned to the caller in that round, or no role)
-- 409 — `{ "error": "Reviewing is closed: the judges' pool has been chosen, so reviewing scores can't be changed.", "code": "reviewing_closed" }`
+- 409 — `{ "error": "Reviewing is closed: the finalists have been chosen, so reviewing scores can't be changed.", "code": "reviewing_closed" }`
   (a reviewing copy once the pool exists; nothing is changed, and the person's judging copy is unaffected)
 
 ---
@@ -270,7 +272,7 @@ any averages.
                  "archiveUrl": "https://archive.org/details/film-a",
                  "scores": { "aesthetic": 10, "sound": 9, "appeal": 8 }, "total": 27,
                  "comment": "Lovely work.", "round": "reviewers" } ] },
-  { "round": "judges", "label": "Judges' pool", "assigned": 20, "rated": 0, "complete": false, "locked": false, "films": [] } ] }
+  { "round": "judges", "label": "Judging", "assigned": 20, "rated": 0, "complete": false, "locked": false, "films": [] } ] }
 ```
 A block exists only for a round the person holds at least one film in (`rounds` is empty for someone with no films;
 a judge has no `judges` block until the pool is confirmed). `assigned` is how many films they hold in that round and
@@ -499,7 +501,7 @@ Films nobody has rated come last with `rank`, `average` `null`.
 
 #### GET /api/admin/rankings.csv — admin
 Download `rankings.csv`: `rank, title, creator, average, aesthetic_average, sound_average, appeal_average, reviews,
-total, identifier, description, public_domain_works, ai_disclosure, in_judges_pool` (formula-like cells are prefixed with `'`).
+total, identifier, description, public_domain_works, ai_disclosure, finalist` (formula-like cells are prefixed with `'`).
 
 #### GET /api/admin/judges-pool/results — admin
 The pool films ranked by the **judges'** average score, with the reviewers' average beside it. Admin

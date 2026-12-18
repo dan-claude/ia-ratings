@@ -62,7 +62,7 @@ def test_a_reviewers_email_lists_exactly_their_films_and_a_link_that_signs_them_
     c = app.test_client()
     assert c.post("/api/auth/signin", json={"token": token_from(call)}).status_code == 200
     assert c.get("/api/me").get_json()["email"] == "rev0@example.org"
-    assert "Email me a link" in call["json"]["text"] and "until the judges' pool is chosen" in call["json"]["text"]
+    assert "Email me a link" in call["json"]["text"] and "until the finalists are chosen" in call["json"]["text"]
 
 
 def test_each_email_has_a_different_link(mail):

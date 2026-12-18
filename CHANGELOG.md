@@ -1,3 +1,10 @@
+## Unreleased (branch `round3-finalists`, round-3 steps 18 and up)
+From the note of 2026-12-15 on issue 2 (plan: `CHANGES_DRAFT_3.md`, never committed). One commit per step.
+
+### Step 18: words
+- **One set of status words** wherever people read them: *not opened* (grey, was *assigned* / *unseen*), *opened* (was *seen*) and *rated* (was *submitted*). Only the labels changed: the stored values and the API still say `assigned` / `seen` / `rated`.
+- **"Finalists" instead of "judges' pool"** on every screen, email and the `rankings.csv` heading (the column is now `finalist`), and the judges' round is called **Judging** (progress bars, My ranked films, the Results filter, `GET /api/me/results` `label`). Internal names (`in_judges_pool`, `/api/admin/judges-pool`, the round `judges`) are unchanged, so the API and old backups keep working.
+
 ## Unreleased (branch `restore-notify`)
 - **After a restore, people are told what happened.** Before it applies a backup, the app now takes a read-only snapshot of who has rated what; afterwards it compares (people matched by email, films by identifier) and: shows the admin a **report** under the restore box (before/after counts, who has to rate again, whose scores went back and by how much, who no longer has an account, what happened to the judges' pool, a message to copy), and, with a **tick-box on the restore confirmation** (on when email is set up; `?email=false` in the API), **emails everyone who has a role** their own fresh one-time link and only what applies to them. Judges are told the pool is gone/back/different, reviewers that reviewing reopened or closed. A new notification kind `restored` with its own panel, resend buttons and an Overview row. Ratings that can no longer be redone (a reviewing copy once the pool exists) are counted, not asked for.
 - **The record of automatic emails survives a restore where it still holds.** The restore used to wipe it, so the pages offered to send "films are ready" and the like again to people who already had them. The `sent` rows are put back where the restored data still has what the email announced; the rest are left unsent.

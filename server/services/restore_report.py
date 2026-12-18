@@ -150,9 +150,9 @@ def compare(before: dict, after: dict, exported_at: Optional[str], kept_email: O
 
 
 _POOL_LINE = {
-    "gone": "The judges' pool is no longer in place, so reviewing is open again until the pool is chosen once more.",
-    "new": "The judges' pool is now in place, so reviewing is closed.",
-    "changed": "The judges' pool is different from before.",
+    "gone": "The finalists are no longer in place, so reviewing is open again until the finalists are chosen once more.",
+    "new": "The finalists are now in place, so reviewing is closed.",
+    "changed": "The finalists are different from before.",
 }
 
 

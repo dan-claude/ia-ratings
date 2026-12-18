@@ -64,7 +64,7 @@ function FilmsTable({ apiJson }) {
               {data.rows.map((r) => (
                 <tr key={r.identifier}>
                   <td style={{ textAlign: 'right' }}>{r.rank ?? '—'}</td>
-                  <td>{r.title}{r.creator && <span style={{ color: 'var(--muted)' }}> by {r.creator}</span>}{r.in_judges_pool && <span style={{ marginLeft: 6, background: 'var(--badge-bg)', borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>judges' pool</span>}</td>
+                  <td>{r.title}{r.creator && <span style={{ color: 'var(--muted)' }}> by {r.creator}</span>}{r.in_judges_pool && <span style={{ marginLeft: 6, background: 'var(--badge-bg)', borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>finalist</span>}</td>
                   {CAT.map(([k]) => <td key={k} style={{ textAlign: 'right' }}>{fmt(r.category_averages[k])}</td>)}
                   <td style={{ textAlign: 'right' }}><strong>{fmt(r.average)}</strong></td>
                   <td style={{ textAlign: 'right' }}>{r.reviews}</td>
@@ -117,7 +117,7 @@ function RatingsTable({ apiJson }) {
           {people.map((p) => <option key={p.id} value={p.id}>{p.email}</option>)}
         </select>
         <select value={round} onChange={(e) => setRound(e.target.value)} aria-label="Round">
-          <option value="">Both rounds</option><option value="reviewers">Reviewing</option><option value="judges">Judges' pool</option>
+          <option value="">Both rounds</option><option value="reviewers">Reviewing</option><option value="judges">Judging</option>
         </select>
         <label style={{ fontSize: 13 }}><input type="checkbox" checked={hasComment} onChange={(e) => setHasComment(e.target.checked)} /> Has a comment</label>
         <a href={`/api/admin/results/ratings.csv?${filters}`} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download all {total} matching (CSV)</a>
@@ -140,7 +140,7 @@ function RatingsTable({ apiJson }) {
                 <tr key={r.id}>
                   <td style={{ whiteSpace: 'nowrap', color: 'var(--muted-2)' }}>{when(r.updated_at)}{r.edited && <span title={`First saved ${when(r.created_at)}`} style={{ marginLeft: 6, fontSize: 11, borderRadius: 9, padding: '0 6px', background: 'var(--chip-seen-bg)', color: 'var(--chip-seen-fg)' }}>edited</span>}</td>
                   <td style={{ wordBreak: 'break-all' }}>{r.email}</td>
-                  <td>{r.round === 'judges' ? "Judges' pool" : 'Reviewing'}</td>
+                  <td>{r.round === 'judges' ? 'Judging' : 'Reviewing'}</td>
                   <td>{r.title}</td>
                   {CAT.map(([k]) => <td key={k} style={{ textAlign: 'right' }}>{r.scores[k]}</td>)}
                   <td style={{ textAlign: 'right' }}><strong>{r.total}</strong></td>
@@ -170,12 +170,12 @@ function JudgesTable({ apiJson }) {
   const [res, setRes] = useState(undefined)   // undefined = loading, null = no pool yet
   useEffect(() => { (async () => { const { ok, data } = await apiJson('/api/admin/judges-pool/results'); setRes(ok ? data : null) })() }, [])
   if (res === undefined) return <p style={{ color: 'var(--muted)' }}>Loading…</p>
-  if (res === null) return <p style={{ color: 'var(--muted)' }}>There is no judges' pool yet. Choose one on <a href="#/admin/rankings">Rankings and pool</a>.</p>
+  if (res === null) return <p style={{ color: 'var(--muted)' }}>There are no finalists yet. Choose them on <a href="#/admin/rankings">Rankings and pool</a>.</p>
   return (
     <div>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
         <span style={{ fontSize: 13, color: 'var(--muted-2)' }}>
-          The {res.pool_size} pool films · judging round only · {res.ratings} of {res.judges * res.pool_size} judge ratings in{res.complete ? ' (all done)' : '. Averages use the ratings submitted so far'}
+          The {res.pool_size} finalist films · judging round only · {res.ratings} of {res.judges * res.pool_size} judge ratings in{res.complete ? ' (all done)' : '. Averages use the ratings in so far'}
         </span>
         <a href="/api/admin/judges-pool/results.csv" style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>
       </div>
