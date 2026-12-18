@@ -80,6 +80,15 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
     else setMsg(`Error: ${data?.error || 'Could not preview'}`)
   }
 
+  // Show the draft straight away (the top films for the saved number, or why it can't be made yet) instead of
+  // waiting for a click on Preview, so the remove buttons and the add-by-hand search are in plain view.
+  const [autoPreviewed, setAutoPreviewed] = useState(false)
+  useEffect(() => {
+    if (!rank || !pool || pool.exists || !count || autoPreviewed) return
+    setAutoPreviewed(true)
+    runPreview(count)
+  }, [rank, pool, count])
+
   // Search every film by title, creator or identifier, to add one by hand.
   useEffect(() => {
     if (!query.trim()) { setFound(null); return undefined }
@@ -117,7 +126,7 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
   const finalCount = (preview?.films?.length || 0) - removed.size + added.filter((f) => !topIds.has(f.identifier)).length
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, marginTop: 24 }}>
+    <div id="finalists" style={{ display: 'flex', flexDirection: 'column', gap: 18, marginTop: 24 }}>
       <div style={box}>
         <div style={{ fontWeight: 600, marginBottom: 6 }}>Finalists</div>
         {msg && <div style={{ fontSize: 13, marginBottom: 8, color: msgColor(msg) }}>{msg}</div>}
@@ -136,6 +145,7 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
             <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
               The top films by the reviewers' average score become the finalists. Preview the list first; nothing is applied until you confirm.
               The number starts at the setting on <a href="#/admin/settings">Settings</a>.
+              Below the list you can take films out and <strong>search all films to add one by hand</strong>, including films below the cut-off.
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
               <label style={{ fontSize: 13 }}>Number of films{' '}

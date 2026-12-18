@@ -1,3 +1,6 @@
+## Unreleased (branch `finalists-findability`)
+- **Choosing finalists is easier to find.** The draft finalists (the top films for the saved number, or the reason it can't be made yet) now show as soon as Progress and Pooling opens, with the *Remove* buttons and the *search all films to add one by hand* box in view, instead of only after pressing Preview. When every film is reviewed a button at the top of the page jumps to the finalists section, which sits below the long People and Films tables.
+
 ## Unreleased (branch `round3-finalists`, round-3 steps 18 and up)
 From the note of 2026-12-15 on issue 2 (plan: `CHANGES_DRAFT_3.md`, never committed). One commit per step.
 

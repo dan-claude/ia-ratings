@@ -172,6 +172,11 @@ function ReviewsTab({ apiJson, onDataChanged }) {
           {' '}({o.assignments.assigned} not opened, {o.assignments.seen} opened, {o.assignments.rated} rated).
         </div>
         <button onClick={load} style={{ fontSize: 12, marginTop: 6 }}>↻ Update</button>
+        {o.films > 0 && o.fully_reviewed === o.films && (
+          <button onClick={() => document.getElementById('finalists')?.scrollIntoView({ behavior: 'smooth', block: 'start' })} className="btn-primary" style={{ fontSize: 12, marginTop: 6, marginLeft: 8 }}>
+            Every film is reviewed: choose the finalists ↓
+          </button>
+        )}
       </div>
 
       {msg && <div style={{ fontSize: 13, color: msg.startsWith('Error') ? 'var(--danger)' : 'var(--ok)' }}>{msg}</div>}
