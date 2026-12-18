@@ -170,6 +170,8 @@ class RatingRepository:
         return {int(r["film_id"]): (int(r["n"]), int(r["total"])) for r in rows}
 
     # Columns the ratings table can be sorted by (the value is the SQL used, on the inner query's columns).
+    # Sorting by round: inside a round the highest total comes first, then the film title.
+    _TIE_BREAK = {"round": "total DESC, LOWER(title), "}
     SORTS = {"updated": "updated_at", "created": "created_at", "person": "LOWER(email)", "round": "round",
              "film": "LOWER(title)", "total": "total", "aesthetic": "aesthetic", "sound": "sound", "appeal": "appeal"}
 
@@ -209,7 +211,7 @@ class RatingRepository:
             {base}
         """
         sql = (f"SELECT *, COALESCE(aesthetic, 0) + COALESCE(sound, 0) + COALESCE(appeal, 0) AS total FROM ({inner}) "
-               f"ORDER BY {self.SORTS[sort]} {direction.upper()}, id DESC")
+               f"ORDER BY {self.SORTS[sort]} {direction.upper()}, {self._TIE_BREAK.get(sort, '')}id DESC")
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
             params = params + [int(limit), int(offset)]

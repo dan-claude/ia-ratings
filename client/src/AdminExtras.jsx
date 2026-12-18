@@ -534,3 +534,44 @@ export function RestoreReport({ apiJson, result }) {
     </div>
   )
 }
+
+
+// ---------------------------------------------------------------------------
+// Settings: site-wide choices the admin can change
+// ---------------------------------------------------------------------------
+
+export function SettingsTab({ apiJson }) {
+  const [settings, setSettings] = useState(null)
+  const [count, setCount] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function load() {
+    const { ok, data } = await apiJson('/api/admin/settings')
+    if (ok) { setSettings(data); setCount(String(data.finalist_count)) } else setMsg(`Error: ${data?.error || 'Could not load the settings'}`)
+  }
+  useEffect(() => { load() }, [])
+  async function save(body) {
+    setBusy(true); setMsg('')
+    const { ok, data } = await apiJson('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    setBusy(false)
+    if (ok) { setSettings(data); setCount(String(data.finalist_count)); setMsg('Saved.') } else setMsg(`Error: ${data?.error || 'Could not save'}`)
+  }
+  if (!settings) return <p style={{ color: 'var(--muted)' }}>{msg || 'Loading…'}</p>
+  const n = Number(count)
+  const valid = Number.isInteger(n) && n >= 1 && n <= 1000
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 640 }}>
+      <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>Number of finalists</div>
+        <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
+          How many films go on to the judges. The cut-off line on the ranking is drawn below this many films, and the finalists preview starts with it.
+        </div>
+        <label style={{ fontSize: 14 }}>Finalists:{' '}
+          <input type="number" min="1" max="1000" value={count} onChange={(e) => setCount(e.target.value)} style={{ width: 80 }} />
+        </label>{' '}
+        <button className="btn-primary" onClick={() => save({ finalist_count: n })} disabled={busy || !valid || n === settings.finalist_count}>Save</button>
+        {msg && <span style={{ marginLeft: 10, fontSize: 13, color: msgColor(msg) }}>{msg}</span>}
+      </div>
+    </div>
+  )
+}

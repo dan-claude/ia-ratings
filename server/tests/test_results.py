@@ -205,3 +205,75 @@ def test_only_admins_see_the_results(app, client, data):
                  "/api/admin/results/ratings", "/api/admin/results/ratings.csv"):
         assert client.get(path).status_code == 401, path
         assert rev.get(path).status_code == 403, path                                        # comments stay admin-only
+
+
+# ---- sorting by round, the finalist count and the cut-off line ----------------------------------------------
+
+def test_sorting_by_round_puts_the_highest_total_first_inside_each_round(app, data):
+    admin, people = data
+    cy, cid = people["cy"]
+    # a judge's own ratings of two pool films, in the judging round
+    conn = app.db.connect()
+    with conn:
+        conn.execute("UPDATE films SET in_judges_pool = 1 WHERE ia_identifier IN ('film-0', 'film-1', 'film-2')")
+    conn.close()
+    for i in (0, 1, 2):
+        app.repos["assignments"].add(cid, i + 1, "judges")
+    for i, s in ((0, sc(5, 5, 5)), (1, sc(9, 9, 9)), (2, sc(7, 7, 7))):
+        assert cy.post(f"/api/films/film-{i}/ratings", json={"scores": s, "round": "judges"}).status_code == 200
+    for direction in ("asc", "desc"):
+        got = [(r["round"], r["total"]) for r in rows(admin, f"/api/admin/results/ratings?sort=round&dir={direction}")]
+        for rnd in ("reviewers", "judges"):
+            totals = [t for r, t in got if r == rnd]
+            assert totals == sorted(totals, reverse=True), (direction, rnd, got)
+        assert [r for r, _ in got] == sorted((r for r, _ in got), reverse=direction == "desc")
+    # other sorts keep their own order
+    by_total = [r["total"] for r in rows(admin, "/api/admin/results/ratings?sort=total&dir=asc")]
+    assert by_total == sorted(by_total)
+
+
+def test_the_finalist_count_is_a_setting_that_defaults_to_20(app, data):
+    admin, _ = data
+    assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20}
+    assert admin.get("/api/admin/results/films").get_json()["finalist_count"] == 20
+    r = admin.put("/api/admin/settings", json={"finalist_count": 3})
+    assert r.status_code == 200 and r.get_json() == {"finalist_count": 3}
+    assert admin.get("/api/admin/settings").get_json()["finalist_count"] == 3
+    assert admin.get("/api/admin/results/films").get_json()["finalist_count"] == 3
+
+
+@pytest.mark.parametrize("body", [{"finalist_count": 0}, {"finalist_count": 1001}, {"finalist_count": "5"},
+                                  {"finalist_count": True}, {"finalist_count": 2.5}, {"nope": 1}, [1]])
+def test_bad_settings_are_refused_and_change_nothing(app, data, body):
+    admin, _ = data
+    assert admin.put("/api/admin/settings", json=body).status_code == 400
+    assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20}
+
+
+def test_settings_are_admin_only(app, data):
+    _, people = data
+    ann = people["ann"][0]
+    assert ann.get("/api/admin/settings").status_code == 403
+    assert ann.put("/api/admin/settings", json={"finalist_count": 5}).status_code == 403
+    assert app.test_client().get("/api/admin/settings").status_code == 401
+
+
+def test_the_pool_preview_defaults_to_the_finalist_count(app, data):
+    admin, people = data
+    # every film needs its two reviews before the preview works: rate the rest
+    for who in ("ann", "bob"):
+        for i in range(4):
+            people[who][0].post(f"/api/films/film-{i}/ratings", json={"scores": sc(3 + i, 3, 3)})
+    admin.put("/api/admin/settings", json={"finalist_count": 2})
+    assert admin.get("/api/admin/judges-pool/preview").get_json()["count"] == 2
+    assert admin.get("/api/admin/judges-pool/preview?count=3").get_json()["count"] == 3
+
+
+def test_settings_travel_in_a_backup(app, data):
+    admin, _ = data
+    admin.put("/api/admin/settings", json={"finalist_count": 7})
+    backup = admin.get("/api/admin/db/backup").get_json()
+    assert backup["tables"]["settings"] == [{"key": "finalist_count", "value": "7"}]
+    admin.put("/api/admin/settings", json={"finalist_count": 12})
+    assert admin.post("/api/admin/db/restore?email=false", json=backup).status_code == 200
+    assert admin.get("/api/admin/settings").get_json()["finalist_count"] == 7

@@ -17,7 +17,7 @@ def test_admin_routes_require_an_admin(app, client):
 
 def test_removed_routes_are_gone(app):
     rules = {r.rule for r in app.url_map.iter_rules()}
-    for path in ["/api/admin/sync", "/api/admin/sync/status", "/api/admin/settings", "/api/admin/settings/collection",
+    for path in ["/api/admin/sync", "/api/admin/sync/status", "/api/admin/settings/collection",
                  "/api/admin/criteria", "/api/admin/criteria/<int:cid>", "/api/admin/notes.csv", "/api/criteria",
                  "/api/config", "/api/auth/login", "/api/auth/register", "/api/auth/github/login",
                  "/api/auth/github/callback", "/api/films/<identifier>/notes"]:
@@ -77,7 +77,7 @@ def test_empty_refused_while_a_job_runs(app, monkeypatch):
 def test_db_browser_lists_tables_but_hides_internal_ones(app):
     admin, _ = make_user(app, "a@example.com", ["admin"])
     tables = admin.get("/api/admin/db/tables").get_json()
-    assert set(tables) == {"schema_migrations", "users", "films", "assignments", "ratings", "rating_scores"}
+    assert set(tables) == {"schema_migrations", "users", "films", "assignments", "ratings", "rating_scores", "settings"}
     assert admin.get("/api/admin/db/login_links").status_code == 404
     assert admin.get("/api/admin/db/user_sessions").status_code == 404
     films = admin.get("/api/admin/db/films").get_json()
@@ -107,8 +107,8 @@ def test_backup_and_restore_round_trip(app):
     assign(app, rid, fid)
     rev.post("/api/films/f1/ratings", json={"scores": all_scores(), "comment": "hi"})
     backup = json.loads(admin.get("/api/admin/db/backup").data)
-    assert backup["format_version"] == 2 and backup["schema_version"] == 6
-    assert set(backup["tables"]) == {"schema_migrations", "users", "films", "assignments", "ratings", "rating_scores"}
+    assert backup["format_version"] == 2 and backup["schema_version"] == 7
+    assert set(backup["tables"]) == {"schema_migrations", "users", "films", "assignments", "ratings", "rating_scores", "settings"}
     assert "password_hash" in backup["tables"]["users"][0]       # (existing behaviour: column exists, always empty now)
 
     admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"})

@@ -51,12 +51,16 @@ class RankingService:
     """Films ranked by their reviewers' average score, and the judges' pool chosen from the top."""
 
     def __init__(self, users: UserRepository, films: FilmRepository, assignments: AssignmentRepository,
-                 ratings: RatingRepository, distribution: DistributionService):
+                 ratings: RatingRepository, distribution: DistributionService, settings=None):
         self.users = users
         self.films = films
         self.assignments = assignments
         self.ratings = ratings
         self.distribution = distribution
+        self.settings = settings        # SettingsService: the number of finalists (default 20)
+
+    def finalist_count(self) -> int:
+        return self.settings.finalist_count() if self.settings else DEFAULT_POOL_SIZE
 
     # -- rankings ------------------------------------------------------------
 
@@ -128,7 +132,7 @@ class RankingService:
         present.sort(key=lambda r: (r["title"].lower(), r["identifier"]))        # equal values stay alphabetical, whichever way
         present.sort(key=value, reverse=direction == "desc")                     # (a stable sort keeps that order for ties)
         rows = present + missing
-        return {"total_films": len(everything), "shown": len(rows), "rows": [
+        return {"total_films": len(everything), "shown": len(rows), "finalist_count": self.finalist_count(), "rows": [
             {"rank": r["rank"], "identifier": r["identifier"], "title": r["title"], "creator": r["creator"],
              "reviews": r["reviews"], "average": r["average"], "category_averages": r["category_averages"],
              "in_judges_pool": r["in_judges_pool"]} for r in rows]}
@@ -244,10 +248,9 @@ class RankingService:
             "total_films": len(ranked),
         }
 
-    @staticmethod
-    def _parse_count(count, total: int) -> int:
+    def _parse_count(self, count, total: int) -> int:
         if count is None:
-            return min(DEFAULT_POOL_SIZE, total)
+            return min(self.finalist_count(), total)
         if isinstance(count, bool) or not isinstance(count, int):
             raise ValueError("count must be a whole number")
         if not 1 <= count <= total:

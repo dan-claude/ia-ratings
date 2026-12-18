@@ -323,6 +323,29 @@ def backup_email_send():
     return jsonify({"ok": True, **result, "settings": current_app.services["backup_email"].get(current_user_id())})
 
 
+@admin_bp.get("/api/admin/settings")
+def settings_get():
+    """The site-wide settings (`finalist_count`, ...) with their current values."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    return jsonify(current_app.services["settings"].get())
+
+
+@admin_bp.put("/api/admin/settings")
+def settings_put():
+    """Change settings: `{"finalist_count": 20}`, each optional. 400 for an unknown setting or a bad value."""
+    ok, err = _require_admin_user()
+    if err:
+        return err
+    try:
+        result = current_app.services["settings"].update(request.get_json(silent=True))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    current_app.logger.info("admin.settings.saved user_id=%s settings=%s", session.get("user_id"), result)
+    return jsonify(result)
+
+
 @admin_bp.get("/api/admin/email")
 def email_status():
     """Whether emailing works here (no secrets): configured, the sender address, what is missing."""
@@ -436,6 +459,7 @@ _RESTORE_ORDER = [
     "assignments",
     "ratings",
     "rating_scores",
+    "settings",
 ]
 
 # Tables that point at users and/or films: restoring either of those without also

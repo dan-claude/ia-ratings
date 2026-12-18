@@ -252,13 +252,14 @@ setpriv --reuid=app --regid=app --init-groups python tools/print_db.py --make-ad
 
 ## Database
 
-**One clean baseline schema plus migration steps** (`server/db.py`, `SCHEMA_VERSION = 6`). `_SCHEMA` is **version 1 and must never change** (production databases were created from it); every later change is a step in `_MIGRATIONS` (`2` adds `email_login_tokens`; `4` adds `notifications`; `5` adds `admin_backup_settings`; `6` adds `notifications.payload`; `3` gives assignments and ratings a round: both tables are **rebuilt**, because SQLite can't change a key in place — foreign keys are switched off around migrations and checked afterwards, and the upgrade is aborted only if it would *add* broken references), applied in order to a database at the previous version (a new file gets the baseline and then all steps; an existing v1 file is upgraded in place at startup, data untouched). The old migrations v1–v9 were deleted. A new database file gets the schema at startup. An **old-style database is refused**: `Database()` raises `LegacyDatabaseError` (the app won't boot; `python -m server.app` prints the message) when the file has `criteria` / `film_notes` / `app_settings`, no `schema_migrations`, a schema version outside 1..`SCHEMA_VERSION` (older ones are upgraded; a newer one was written by newer code and is refused), or an old `users` layout. The message says to delete the file (and `-wal` / `-shm`). To change the schema later, bump `SCHEMA_VERSION` and add the step to `_MIGRATIONS`.
+**One clean baseline schema plus migration steps** (`server/db.py`, `SCHEMA_VERSION = 7`). `_SCHEMA` is **version 1 and must never change** (production databases were created from it); every later change is a step in `_MIGRATIONS` (`2` adds `email_login_tokens`; `4` adds `notifications`; `5` adds `admin_backup_settings`; `6` adds `notifications.payload`; `7` adds `settings`; `3` gives assignments and ratings a round: both tables are **rebuilt**, because SQLite can't change a key in place — foreign keys are switched off around migrations and checked afterwards, and the upgrade is aborted only if it would *add* broken references), applied in order to a database at the previous version (a new file gets the baseline and then all steps; an existing v1 file is upgraded in place at startup, data untouched). The old migrations v1–v9 were deleted. A new database file gets the schema at startup. An **old-style database is refused**: `Database()` raises `LegacyDatabaseError` (the app won't boot; `python -m server.app` prints the message) when the file has `criteria` / `film_notes` / `app_settings`, no `schema_migrations`, a schema version outside 1..`SCHEMA_VERSION` (older ones are upgraded; a newer one was written by newer code and is refused), or an old `users` layout. The message says to delete the file (and `-wal` / `-shm`). To change the schema later, bump `SCHEMA_VERSION` and add the step to `_MIGRATIONS`.
 
 Tables:
 
 | Table | Holds |
 |-------|-------|
-| `schema_migrations` | `version` rows (1 to 6) |
+| `schema_migrations` | `version` rows (1 to 7) |
+| `settings` | Site-wide settings the admin can change (schema v7): `key` / `value` (JSON text). Today only `finalist_count` (default 20); a missing row means the default (`server/services/settings_service.py`). Travels in backups (`_RESTORE_ORDER`) |
 | `users` | `email` (unique, lower-case), nullable `password_hash` (unused), `is_admin`, `is_reviewer`, `is_judge`, `created_at` |
 | `login_links` | Magic links: `token_hash` (SHA-256 only), `user_id`, `created_at`, `expires_at`, `revoked_at`; a partial unique index allows one non-revoked link per user |
 | `user_sessions` | Server-side login sessions (SHA-256 of the id) |
@@ -337,6 +338,7 @@ Full request/response shapes are in `API_CLIENT_SERVER.md`.
 | PUT | `/api/admin/users/<id>/login-link` | Change the active link's expiry `{"expires_at"}` |
 | DELETE | `/api/admin/users/<id>/login-link` | Cancel the link and end their logins |
 | PUT | `/api/admin/users/<id>/roles` | Set a user's roles exactly (`{"roles": ["admin","reviewer","judge"]}`) |
+| GET/PUT | `/api/admin/settings` | Site-wide settings (`finalist_count`, 1 to 1000, default 20: the preview's default count and where the cut-off line is drawn on the Results films table); 400 for an unknown setting or bad value |
 
 ## Admin tools
 

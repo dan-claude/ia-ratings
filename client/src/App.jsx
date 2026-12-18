@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetDistributionControl, RestoreReport } from './AdminExtras.jsx'
+import { BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetDistributionControl, RestoreReport, SettingsTab } from './AdminExtras.jsx'
 import { ResultsTab } from './AdminResults.jsx'
 
 function linkifyText(text) {
@@ -885,6 +885,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     ['overview', 'Overview', null],
     ['films', 'Films', 'Set up'],
     ['people', 'People', null],
+    ['settings', 'Settings', null],
     ['progress', 'Progress', 'Reviewing'],
     ['results', 'Results', null],
     ['rankings', 'Rankings and finalists', null],
@@ -893,6 +894,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   const PAGE_INTRO = {
     films: ['Films', 'Import adds or updates films from the spreadsheet.'],
     people: ['People', 'Invite people, set roles, and manage sign-in links.'],
+    settings: ['Settings', 'Choices that apply to the whole site.'],
     progress: ['Progress', 'Hand the films out and see who still owes reviews.'],
     results: ['Results', 'Every score and comment, as tables you can search, sort and download.'],
     rankings: ['Rankings and finalists', "Choose the finalists from the top films by average score. The tables are on Results."],
@@ -926,6 +928,9 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
 
         {/* ── Rankings ── */}
         {tab === 'rankings' && <RankingsTab apiJson={apiJson} onDataChanged={onDataChanged} />}
+
+        {/* ── Settings ── */}
+        {tab === 'settings' && <SettingsTab apiJson={apiJson} />}
 
         {/* ── Results: the films and every rating as tables ── */}
         {tab === 'results' && <ResultsTab apiJson={apiJson} />}
@@ -1608,7 +1613,7 @@ function ThemeToggle() {
 //   #/admin[/page]   the admin pages (admins only): overview, films, people, progress, rankings, data
 // ---------------------------------------------------------------------------
 
-const ADMIN_PAGES = ['overview', 'films', 'people', 'progress', 'results', 'rankings', 'data']
+const ADMIN_PAGES = ['overview', 'films', 'people', 'settings', 'progress', 'results', 'rankings', 'data']
 
 function parseRoute() {
   const h = window.location.hash.replace(/^#\/?/, '')

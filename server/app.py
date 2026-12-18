@@ -38,6 +38,7 @@ from server.logging_config import configure_logging
 
 from server.repositories.assignment_repo import AssignmentRepository
 from server.repositories.backup_settings_repo import BackupSettingsRepository
+from server.repositories.settings_repo import SettingsRepository
 from server.repositories.film_repo import FilmRepository
 from server.repositories.email_token_repo import EmailTokenRepository
 from server.repositories.login_link_repo import LoginLinkRepository
@@ -48,6 +49,7 @@ from server.repositories.user_repo import UserRepository
 
 from server.services.ia_service import InternetArchiveService
 from server.services.backup_email_service import BackupEmailService, BackupScheduler
+from server.services.settings_service import SettingsService
 from server.services.distribution_service import DistributionService
 from server.services.email_link_service import EmailLinkService
 from server.services.import_service import ImportService
@@ -163,6 +165,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     email_tokens = EmailTokenRepository(db)
     notification_repo = NotificationRepository(db)
     backup_settings = BackupSettingsRepository(db)
+    settings_repo = SettingsRepository(db)
 
     # --- Services ---
     ia = InternetArchiveService()
@@ -182,7 +185,8 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
             logger.warning("RESEND_API_KEY is set but EMAIL_FROM is missing or not a valid address: email is off")
     email_links = EmailLinkService(users, email_tokens, mailer, settings.public_url, settings.email_from)
     distribution = DistributionService(users, films, assignments)
-    ranking = RankingService(users, films, assignments, ratings, distribution)
+    site_settings = SettingsService(settings_repo)
+    ranking = RankingService(users, films, assignments, ratings, distribution, site_settings)
     notifications = NotificationService(notification_repo, users, assignments, email_links, mailer,
                                         min_interval=settings.email_min_interval, films=films, ranking=ranking)
     emails = NotificationEmails(rating, ranking)
@@ -207,6 +211,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         "email_tokens": email_tokens,
         "notifications": notification_repo,
         "backup_settings": backup_settings,
+        "settings": settings_repo,
     }
     app.services = {
         "ia": ia,
@@ -218,6 +223,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         "email_links": email_links,
         "notifications": notifications,
         "backup_email": backup_email,
+        "settings": site_settings,
         "distribution": distribution,
         "ranking": ranking,
     }

@@ -1,6 +1,6 @@
 // Admin -> Results: the films and every rating as tables you can search, sort, filter and download.
 // Each Download CSV link carries the same filters and order as the table on screen.
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 
 const CAT = [['aesthetic', 'Aesthetic'], ['sound', 'Sound'], ['appeal', 'Appeal']]
 const SHORT = { aesthetic: 'A', sound: 'S', appeal: 'Ap' }     // column headings in the ratings table
@@ -61,14 +61,24 @@ function FilmsTable({ apiJson }) {
               <SortTh id="reviews" label="Reviews" sort={sort} dir={dir} onSort={onSort} num />
             </tr></thead>
             <tbody>
-              {data.rows.map((r) => (
-                <tr key={r.identifier}>
+              {data.rows.map((r, i) => (
+                <Fragment key={r.identifier}>
+                {/* the finalist cut-off: only on the plain ranking (best first, nothing filtered out) */}
+                {i === data.finalist_count && sort === 'rank' && dir === 'asc' && !q && (
+                  <tr aria-label={`Finalist cut-off after ${data.finalist_count} films`}>
+                    <td colSpan={7} style={{ padding: 0, borderTop: '3px solid var(--accent)', fontSize: 12, color: 'var(--accent)', textAlign: 'center' }}>
+                      ▲ top {data.finalist_count} · finalist cut-off ▼
+                    </td>
+                  </tr>
+                )}
+                <tr>
                   <td style={{ textAlign: 'right' }}>{r.rank ?? '—'}</td>
                   <td>{r.title}{r.creator && <span style={{ color: 'var(--muted)' }}> by {r.creator}</span>}{r.in_judges_pool && <span style={{ marginLeft: 6, background: 'var(--badge-bg)', borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>finalist</span>}</td>
                   {CAT.map(([k]) => <td key={k} style={{ textAlign: 'right' }}>{fmt(r.category_averages[k])}</td>)}
                   <td style={{ textAlign: 'right' }}><strong>{fmt(r.average)}</strong></td>
                   <td style={{ textAlign: 'right' }}>{r.reviews}</td>
                 </tr>
+                </Fragment>
               ))}
             </tbody>
           </table>

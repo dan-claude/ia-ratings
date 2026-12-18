@@ -5,7 +5,7 @@ and the server (Flask). A change is invalid if the implementation diverges from
 this contract without updating this file.
 
 Last verified against the code: 2026-12-10 (every route in `server/routes/`, up to and including the post-restore
-report and emails; database schema version 6).
+report and emails; database schema version 7).
 
 ## Conventions (Binding)
 
@@ -445,7 +445,7 @@ Every film with the reviewers' averages. `?q=` (title, creator or identifier, ig
 `rank`, `title`, `creator`, descending for the numbers). Equal values are alphabetical by title whichever way; films
 with no value for the sort come last.
 ```json
-{ "total_films": 300, "shown": 1,
+{ "total_films": 300, "shown": 1, "finalist_count": 20,
   "rows": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B", "reviews": 2, "average": 27.0,
               "category_averages": { "aesthetic": 9.5, "sound": 9.0, "appeal": 8.5 }, "in_judges_pool": true } ] }
 ```
@@ -457,7 +457,8 @@ total_average, identifier` (formula-like cells are prefixed with `'`), same `q`,
 Every rating, one page at a time. Filters: `?person=<user id>`, `?round=reviewers|judges`, `?q=` (the film's title or
 identifier, the person's email, or the comment; ignoring case; `%` and `_` match themselves), `?has_comment=1`.
 `?sort=` one of `updated` (default), `created`, `person`, `round`, `film`, `total`, `aesthetic`, `sound`, `appeal`;
-`?dir=asc|desc` (default `desc`); `?limit=` 1 to 200 (default 50); `?offset=`.
+`?dir=asc|desc` (default `desc`); `?limit=` 1 to 200 (default 50); `?offset=`. Sorting by `round` orders the rows inside each round by
+`total`, highest first, then by film title (the other sorts break ties newest first).
 ```json
 { "total": 600, "limit": 50, "offset": 0,
   "people": [ { "id": 2, "email": "ann@example.org" } ],
@@ -526,7 +527,7 @@ judges_sound_average, judges_appeal_average, judges_rated, reviewers_average, id
 public_domain_works, ai_disclosure`. 409 `no_pool` as above.
 
 #### GET /api/admin/judges-pool/preview?count=N — admin
-The ranked list a pool of `N` films would be (default `min(20, number of films)`). Changes nothing.
+The ranked list a pool of `N` films would be (default `min(finalist count, number of films)`; the finalist count is a setting, default 20). Changes nothing.
 200:
 ```json
 { "count": 20, "valid": true, "tie": null, "pool_exists": false, "total_films": 300,
@@ -726,6 +727,17 @@ Response 200 `{ "ok": true, "user_id": 7, "roles": ["reviewer", "judge"] }`.
 Errors: 400 (`roles` not a list of strings, unknown role, or an admin removing
 their *own* admin role), 404 (unknown user).
 
+### Settings
+
+#### GET /api/admin/settings — admin
+`{ "finalist_count": 20 }`. `finalist_count` is how many films go on to the judges: the default count of
+`GET /api/admin/judges-pool/preview`, and where the finalist cut-off line is drawn on the Results films table (the
+films response carries it as `finalist_count`).
+
+#### PUT /api/admin/settings — admin
+`{ "finalist_count": 20 }`, each setting optional. 200 returns all settings. 400 for an unknown setting, or a
+`finalist_count` that is not a whole number from 1 to 1000. Settings are part of the backup.
+
 ### Database inspection
 
 `user_sessions`, `login_links`, `email_login_tokens`, `notifications` and `admin_backup_settings` are internal and
@@ -735,7 +747,7 @@ never listed, dumped or backed up.
 Row counts per table:
 ```json
 { "assignments": 0, "films": 140, "rating_scores": 0, "ratings": 0,
-  "schema_migrations": 6, "users": 3 }
+  "schema_migrations": 7, "settings": 1, "users": 3 }
 ```
 
 #### GET /api/admin/db/schema — admin
@@ -796,18 +808,18 @@ Downloads the whole database as JSON
 {
   "app": "ia_ratings",
   "format_version": 2,
-  "schema_version": 6,
+  "schema_version": 7,
   "exported_at": "2026-11-03T19:00:00Z",
   "tables": { "users": [ { "id": 1, "...": "..." } ], "films": [] }
 }
 ```
-Restore also accepts backups from earlier schema versions (1 to 6). A backup older than version 3 has no `round` on
+Restore also accepts backups from earlier schema versions (1 to 7). A backup older than version 3 has no `round` on
 its ratings: each rating takes the round of its assignment. Backups of the old app (`format_version` 1) cannot be restored (400 with an explanatory message). Login sessions and
 magic links are never included.
 
 #### POST /api/admin/db/restore — admin, destructive
 The request body is a backup file as produced above. In a single transaction,
-for each of `users, films, assignments, ratings, rating_scores`
+for each of `users, films, assignments, ratings, rating_scores, settings`
 that is present in the backup, all existing rows are deleted and replaced with the
 backup's rows (`schema_migrations` is never restored: the schema version belongs to the running code). Tables missing
 from the backup are left alone, **except** that if the
@@ -826,7 +838,7 @@ films by **identifier**.
 
 Response 200:
 ```json
-{ "ok": true, "exported_at": "2026-12-09T01:24:09Z", "schema_version": 6,
+{ "ok": true, "exported_at": "2026-12-09T01:24:09Z", "schema_version": 7,
   "restored": { "users": 3, "films": 140 },
   "emails": { "queued": 11 },
   "report_error": null,
