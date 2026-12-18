@@ -5,7 +5,7 @@ from ..db import Database
 # Film fields the spreadsheet import can fill in.
 _IMPORT_FIELDS = ["title", "creator", "description", "public_domain_works", "ai_disclosure"]
 _FILM_COLUMNS = (
-    "id, ia_identifier, title, creator, description, public_domain_works, ai_disclosure, in_judges_pool"
+    "id, ia_identifier, title, creator, description, public_domain_works, ai_disclosure, in_judges_pool, added_by_hand"
 )
 
 
@@ -93,13 +93,15 @@ class FilmRepository:
     def list_all(self) -> list[sqlite3.Row]:
         return self.db.fetchall(f"SELECT {_FILM_COLUMNS} FROM films ORDER BY id")
 
-    def set_judges_pool(self, film_ids: list[int]) -> None:
-        """Make exactly these films the judges' pool."""
+    def set_judges_pool(self, film_ids: list[int], by_hand_ids=()) -> None:
+        """Make exactly these films the finalists (the judges' pool); `by_hand_ids` are the ones the admin added
+        by hand rather than taking from the top of the ranking. An empty list clears the pool."""
         conn = self.db.connect()
         try:
             with conn:
-                conn.execute("UPDATE films SET in_judges_pool = 0 WHERE in_judges_pool = 1")
+                conn.execute("UPDATE films SET in_judges_pool = 0, added_by_hand = 0 WHERE in_judges_pool = 1 OR added_by_hand = 1")
                 conn.executemany("UPDATE films SET in_judges_pool = 1 WHERE id = ?", [(int(i),) for i in film_ids])
+                conn.executemany("UPDATE films SET added_by_hand = 1 WHERE id = ?", [(int(i),) for i in by_hand_ids])
         finally:
             conn.close()
 

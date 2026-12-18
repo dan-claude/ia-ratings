@@ -5,7 +5,7 @@ and the server (Flask). A change is invalid if the implementation diverges from
 this contract without updating this file.
 
 Last verified against the code: 2026-12-10 (every route in `server/routes/`, up to and including the post-restore
-report and emails; database schema version 7).
+report and emails; database schema version 8).
 
 ## Conventions (Binding)
 
@@ -57,7 +57,7 @@ Used by the Railway health check.
 ## Sign-in and session
 
 Sign-in is by **magic link** only. An admin adds a person (`POST /api/admin/users`), which by itself sends nothing;
-the person gets a link when the films are handed out (an automatic email, see *Automatic emails*), or when the admin
+the person gets a link when the admin emails the reviewers or judges their films (an automatic email, see *Automatic emails*), or when the admin
 chooses `show_link` / `send_email`. A link looks like `https://<site>/signin#<secret>`. The secret is in the URL
 fragment (never sent to the server on page load). The `/signin` page shows a **Sign in**
 button, and only pressing it calls `POST /api/auth/signin`. There are two kinds of link:
@@ -384,18 +384,12 @@ actions) that these views read. A film is **fully reviewed** when at least 2 peo
 `rated` it in the reviewers' round.
 
 #### POST /api/admin/distribute — admin
-Optional body `{ "email": true | false }` (default `true`). Gives every film in the database to 2 different
-reviewers at random. Each film goes to the reviewers who currently have the fewest films (ties broken at random),
+Gives every film in the database to 2 different reviewers at random. **Sends nothing**: the reviewers' emails are
+a separate step (see *Automatic emails*). A request body is ignored (an older client's `email` flag changes nothing). Each film goes to the reviewers who currently have the fewest films (ties broken at random),
 so everyone's share is within one film of everyone else's. 200:
 ```json
-{ "ok": true, "films": 300, "reviewers": 25, "assignments": 600, "per_reviewer": { "min": 24, "max": 24 },
-  "emails": { "queued": 25 } }
+{ "ok": true, "films": 300, "reviewers": 25, "assignments": 600, "per_reviewer": { "min": 24, "max": 24 } }
 ```
-`emails` says what happened to the *"your films are ready"* emails (see *Automatic emails*): `{ "queued": n }`
-(each reviewer who was handed films gets their own email, with their own one-time link and their film list, sent in
-the background), or `{ "skipped": "not_requested" }` (`email` was false: send them later with
-`POST /api/admin/notifications/reviewers_ready/send`), or `{ "skipped": "not_configured", "message": "..." }`
-(email isn't set up; the films are handed out anyway). `email` not a boolean is a 400 and nothing is handed out.
 409 with a `code` (nothing is changed): `already_distributed` (any assignment exists; reset first),
 `no_films`, `too_few_reviewers` (fewer than 2 users hold the reviewer role).
 
@@ -447,7 +441,7 @@ with no value for the sort come last.
 ```json
 { "total_films": 300, "shown": 1, "finalist_count": 20,
   "rows": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B", "reviews": 2, "average": 27.0,
-              "category_averages": { "aesthetic": 9.5, "sound": 9.0, "appeal": 8.5 }, "in_judges_pool": true } ] }
+              "category_averages": { "aesthetic": 9.5, "sound": 9.0, "appeal": 8.5 }, "in_judges_pool": true, "added_by_hand": false } ] }
 ```
 #### GET /api/admin/results/films.csv — admin
 Download `results_films.csv`: `rank, title, creator, reviews, aesthetic_average, sound_average, appeal_average,
@@ -493,10 +487,10 @@ judging copy and rates it again**; their reviewing rating is untouched and never
 { "overall": { "films": 300, "fully_reviewed": 212, "needing_reviews": 88, "...": "as in /progress" },
   "films": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B",
                "description": "…", "public_domain_works": "…", "ai_disclosure": "…",
-               "in_judges_pool": false, "reviews": 2, "total": 48, "average": 24.0,
+               "in_judges_pool": false, "added_by_hand": false, "reviews": 2, "total": 48, "average": 24.0,
                "category_averages": { "aesthetic": 9.5, "sound": 8.0, "appeal": 6.5 } } ] }
 ```
-Every film, highest average first. `average` is `total / reviews` rounded to 2 places, for display
+Every film, highest average first (`added_by_hand` marks a finalist the admin added by hand; the admin's film rows here, on the Results films table and in `GET /api/admin/judges-pool` carry it, no judge-facing route does). `average` is `total / reviews` rounded to 2 places, for display
 only; `category_averages` are the average in each category the same way (all `null` when nobody has rated).
 Films nobody has rated come last with `rank`, `average` `null`.
 
@@ -546,23 +540,26 @@ every film has both of its reviews (D17):
 (also 409 `no_films`).
 
 #### POST /api/admin/judges-pool — admin
-Confirms the pool: `{ "count": 20, "email": true }` (`email` optional, default `true`). Same checks as the
-preview, plus **409 `tie_at_cutoff`** and **409 `pool_already_set`**. On success the top `count` films get
-`in_judges_pool = true` and **every judge** (users with the judge role) is given all of them (`round: judges`),
-**including films they reviewed** (their judging copy is separate). **Confirming also closes the reviewing round**:
-reviewing scores can't be added or changed any more.
-201 `{ "ok": true, "count": 20, "judges": 18, "assigned": 360, "emails": { "queued": 18 } }` (`assigned` counts
-new assignments). `emails` is as for `distribute`: each judge is emailed their own link and the pool films,
-**alphabetically and with no scores**. There is no way to remove or swap single films.
+Confirms the finalists: `{ "count": 20, "add": ["film-x"], "remove": ["film-y"] }` (`add` and `remove` optional lists of
+film identifiers). Same checks as the preview (so it waits until every film has both its reviews), plus **409
+`tie_at_cutoff`** and **409 `pool_already_set`**. The finalists are the top `count` films, **less** those in `remove`
+(each must be one of those top films) **and plus** those in `add` (any film; one already in the top films is ignored).
+The tie rule applies to the top `count`: hand-adding the tied films is the way out of a tie. Films that were added
+get `in_judges_pool = true` and are marked **added by hand** (`added_by_hand: true` on the admin's film rows).
+**Confirming closes the reviewing round**: reviewing scores can't be added or changed any more. It gives the films to
+**no judge** and **sends no email**: use `.../assign` and the notifications routes.
+201 `{ "ok": true, "count": 21, "automatic": 20, "added": ["film-x"], "removed": ["film-y"] }` (`count` is the finalists
+in all; `automatic` the top films kept). 400: `add` / `remove` not a list of identifiers, an unknown film, a `remove`
+that is not one of the top `count` films, a film in both, or no finalists left.
 
 #### GET /api/admin/judges-pool — admin
 `{ "exists": true, "films": [ranked pool films as above], "judges": [ { "id", "email", "films",
 "assigned", "seen", "rated" } ] }`.
 
 #### POST /api/admin/judges-pool/assign — admin
-Gives every pool film to every judge again (idempotent; for judges added after the pool was set). Optional body
-`{ "email": true | false }`: judges who are new to the pool are emailed (those already emailed are not).
-200 `{ "ok": true, "judges": 1, "films": 20, "assigned": 20, "emails": { "queued": 1 } }`; 409 `no_pool` when there is no pool.
+Gives every finalist to every judge (users with the judge role) in the judging round, **including films they
+reviewed** (their judging copy is separate). Idempotent: run it again for judges added later. Sends nothing.
+200 `{ "ok": true, "judges": 18, "films": 20, "assigned": 360 }` (`assigned` counts new assignments); 409 `no_pool` when there are no finalists.
 
 #### DELETE /api/admin/judges-pool — admin
 Clears the pool and the judges' pool assignments, so it can be chosen again, and **reopens the reviewing round**
@@ -654,9 +651,10 @@ admin's *Email link* button and the public "Email me a link" box, they are **not
 and don't cancel the person's earlier links (one person can get several: an admin who is also a judge).
 Kinds: `reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`.
 
-- `reviewers_ready`: when the films are handed out (`POST /api/admin/distribute`), to each reviewer who got films.
-- `judges_ready`: when the pool is confirmed (`POST /api/admin/judges-pool`, `.../assign`), to each judge who holds it
-  (alphabetical, no scores).
+- `reviewers_ready`: **only when the admin asks** (`POST .../reviewers_ready/send`), to each reviewer who holds films. Handing
+  the films out (`POST /api/admin/distribute`) sends nothing.
+- `judges_ready`: **only when the admin asks** (`POST .../judges_ready/send`), to each judge who holds finalists (alphabetical, no
+  scores). Confirming the finalists and giving them to the judges (`POST /api/admin/judges-pool`, `.../assign`) send nothing.
 - `all_reviewed`: when a reviewing rating is **saved for the first time** and every film then has all its reviews
   (`POST /api/films/<id>/ratings`), to **every admin**: the ranked table with the average in each category, in the
   message itself (HTML table plus a plain-text copy; **nothing is attached**). If the table would pass about 90 KB
@@ -674,7 +672,7 @@ Kinds: `reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`.
     "all_reviewed": { "waiting": 0, "sent": 0, "failed": 0, "audience": 3, "people": [] }, "...": "..." } }
 ```
 Every kind (`reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done` and the post-restore `restored`) has the
-same shape. `audience` is how many people should get that kind (the people with films, or every admin; for `restored`,
+same shape. `audience` is how many people should get that kind (the people who hold films, or every admin; for `restored`,
 the people the last restore wrote a note for), so a client can offer "send the ones that are missing".
 
 #### POST /api/admin/notifications/<kind>/send — admin
@@ -747,7 +745,7 @@ never listed, dumped or backed up.
 Row counts per table:
 ```json
 { "assignments": 0, "films": 140, "rating_scores": 0, "ratings": 0,
-  "schema_migrations": 7, "settings": 1, "users": 3 }
+  "schema_migrations": 8, "settings": 1, "users": 3 }
 ```
 
 #### GET /api/admin/db/schema — admin
@@ -808,12 +806,12 @@ Downloads the whole database as JSON
 {
   "app": "ia_ratings",
   "format_version": 2,
-  "schema_version": 7,
+  "schema_version": 8,
   "exported_at": "2026-11-03T19:00:00Z",
   "tables": { "users": [ { "id": 1, "...": "..." } ], "films": [] }
 }
 ```
-Restore also accepts backups from earlier schema versions (1 to 7). A backup older than version 3 has no `round` on
+Restore also accepts backups from earlier schema versions (1 to 8). A backup older than version 3 has no `round` on
 its ratings: each rating takes the round of its assignment. Backups of the old app (`format_version` 1) cannot be restored (400 with an explanatory message). Login sessions and
 magic links are never included.
 
@@ -838,7 +836,7 @@ films by **identifier**.
 
 Response 200:
 ```json
-{ "ok": true, "exported_at": "2026-12-09T01:24:09Z", "schema_version": 7,
+{ "ok": true, "exported_at": "2026-12-09T01:24:09Z", "schema_version": 8,
   "restored": { "users": 3, "films": 140 },
   "emails": { "queued": 11 },
   "report_error": null,

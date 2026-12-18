@@ -18,6 +18,7 @@ def pool_setup(app, n_pool=4, judges=1):
             c.post(f"/api/films/f{i}/ratings", json={"scores": {"aesthetic": 5, "sound": 5, "appeal": 5}})
     js = [make_user(app, f"j{i}@example.com", ["judge"]) for i in range(judges)]
     assert admin.post("/api/admin/judges-pool", json={"count": n_pool}).status_code == 201
+    admin.post("/api/admin/judges-pool/assign")
     return admin, js
 
 
@@ -90,6 +91,7 @@ def test_a_judge_who_also_reviewed_a_pool_film_rates_it_again_separately(app):
         c.post("/api/films/f1/ratings", json={"scores": {"aesthetic": 2, "sound": 2, "appeal": 2}})
     app.repos["users"].set_roles(aid, ["reviewer", "judge"])
     assert admin.post("/api/admin/judges-pool", json={"count": 1}).status_code == 201     # pool: f0
+    admin.post("/api/admin/judges-pool/assign")
     # Their reviewing rating is NOT their judging rating: the judging copy starts blank.
     d = a.get("/api/me/results").get_json()
     assert [(x["round"], x["assigned"], x["rated"], x["complete"]) for x in d["rounds"]] == [("reviewers", 2, 2, True), ("judges", 1, 0, False)]
@@ -200,6 +202,7 @@ def test_the_csv_has_every_round_with_a_round_column_or_just_one(app):
         rate(c, "f1", 2, 2, 2)
     app.repos["users"].set_roles(aid, ["reviewer", "judge"])
     admin.post("/api/admin/judges-pool", json={"count": 1})
+    admin.post("/api/admin/judges-pool/assign")
     rate(a, "f0", 4, 4, 4, round="judges")
     rows = list(csv.DictReader(io.StringIO(a.get("/api/me/results.csv").get_data(as_text=True))))
     assert [(r["round"], r["rank"], r["title"], r["total"]) for r in rows] == [

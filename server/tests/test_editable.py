@@ -118,6 +118,7 @@ def pooled(app):
     admin, revs = build(app, [[5, 5], [9, 9]])
     rid = app.repos["users"].get_by_email("r0@example.com")["id"]
     assert admin.post("/api/admin/judges-pool", json={"count": 1}).status_code == 201
+    admin.post("/api/admin/judges-pool/assign")
     extra = seed_film(app, "extra", "Extra")                                 # added and handed out after the pool was chosen
     app.repos["assignments"].add(rid, extra, "reviewers")
     return admin, revs[0], rid, revs[1]

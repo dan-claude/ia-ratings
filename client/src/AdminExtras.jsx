@@ -38,6 +38,7 @@ export function OverviewTab({ apiJson }) {
   const poolSize = d.pool.films.length
   const judgeRated = d.pool.judges.reduce((n, j) => n + j.rated, 0)
   const judgeTotal = d.pool.judges.length * poolSize
+  const given = d.pool.judges.some((j) => j.films > 0)      // have the judges been given the finalists?
 
   const done = [
     films > 0,                                         // 1 films imported
@@ -56,7 +57,7 @@ export function OverviewTab({ apiJson }) {
     { title: 'Films handed out', detail: o.distributed ? `${o.reviews_per_film} reviewers per film` : 'not yet', link: '#/admin/progress' },
     { title: 'Reviews', detail: o.distributed ? `${o.fully_reviewed} of ${o.films} films fully reviewed` : 'starts once films are handed out', bar: o.distributed ? o.fully_reviewed / Math.max(o.films, 1) : null, link: '#/admin/progress' },
     { title: 'Finalists', detail: done[4] ? `${plural(poolSize, 'film', 'films')} chosen` : done[3] ? 'ready to choose' : `needs every film reviewed ${o.reviews_per_film} times`, link: '#/admin/progress' },
-    { title: 'Judges rate the finalists', detail: done[4] ? `${judgeRated} of ${judgeTotal} ratings in (${plural(judges, 'judge', 'judges')})` : 'not started', bar: done[4] && judgeTotal ? judgeRated / judgeTotal : null, link: '#/admin/judging' },
+    { title: 'Judges rate the finalists', detail: done[4] ? (given || judges === 0 ? `${judgeRated} of ${judgeTotal} ratings in (${plural(judges, 'judge', 'judges')})` : 'the finalists are not given to the judges yet') : 'not started', bar: done[4] && judgeTotal ? judgeRated / judgeTotal : null, link: '#/admin/judging' },
   ]
 
   const needing = o.needing_reviews
@@ -66,7 +67,9 @@ export function OverviewTab({ apiJson }) {
     ['Hand out the films', `Give every film to ${o.reviews_per_film} reviewers.`, '#/admin/progress', 'Go to Progress'],
     ['Chase the last reviews', `${plural(needing, 'film', 'films')} still ${needing === 1 ? 'needs' : 'need'} a review. Choosing the finalists unlocks once every film has ${o.reviews_per_film}.`, '#/admin/progress', 'See who owes reviews'],
     ['Choose the finalists', 'Every film has its reviews. Preview the top films and confirm.', '#/admin/progress', 'Open Progress and Pooling'],
-    ['Wait for the judges', `${judgeRated} of ${judgeTotal} judge ratings are in.`, '#/admin/judging', "See the judges' progress"],
+    given || judges === 0
+      ? ['Wait for the judges', `${judgeRated} of ${judgeTotal} judge ratings are in.`, '#/admin/judging', "See the judges' progress"]
+      : ['Give the finalists to the judges', 'The finalists are chosen but no judge holds them yet. Give them to the judges, then email them.', '#/admin/judging', 'Open Judging'],
   ][firstOpen]
 
   const expired = d.users.filter((u) => u.link?.state === 'expired').length

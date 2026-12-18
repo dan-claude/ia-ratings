@@ -33,7 +33,7 @@ Production runs on Railway (new deployment being set up; URL to follow).
   (manages everything, doesn't rate), *reviewer* and *judge* (both rate their own
   films). A user with no role sees no films.
 - **Sign-in is by personal magic link only.** An admin invites a person by email address
-  (People page → Add person). Adding a person **sends nothing**: reviewers are emailed their own link and film list when the films are handed out, and judges when the pool is confirmed. The admin can instead email a one-time link right away, or copy a link to pass on (see below). The link opens a
+  (People page → Add person). Adding a person **sends nothing**: reviewers are emailed their own link and film list with a separate button once the films are handed out, and judges with another once they have been given the finalists. The admin can instead email a one-time link right away, or copy a link to pass on (see below). The link opens a
   page with a **Sign in** button (so chat and email apps that preview links can't use it),
   works repeatedly until the expiry date the admin chose, and is replaced or cancelled by
   the admin (which also logs that person out). There are no passwords, archive.org logins

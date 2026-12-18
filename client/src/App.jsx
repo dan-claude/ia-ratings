@@ -104,8 +104,6 @@ function ReviewsTab({ apiJson, onDataChanged }) {
   const [openPerson, setOpenPerson] = useState(null)   // person id whose films are shown
   const [onlyNeeding, setOnlyNeeding] = useState(false)
   const [addChoice, setAddChoice] = useState({})       // film identifier -> user id chosen in its "add" select
-  const [mailInfo, setMailInfo] = useState(null)       // GET /api/admin/email: is sending set up?
-  const [emailThem, setEmailThem] = useState(null)     // the "email each reviewer" tick-box (null = follow the default: on when email is set up)
   const [panelKey, setPanelKey] = useState(0)          // bumped after handing out, so the emails panel looks again
 
   async function load() {
@@ -113,20 +111,15 @@ function ReviewsTab({ apiJson, onDataChanged }) {
     const { ok, data: d } = await apiJson('/api/admin/progress')
     if (ok) setData(d)
     else setError(d?.error || 'Could not load progress')
-    const m = await apiJson('/api/admin/email')
-    if (m.ok) setMailInfo(m.data)
   }
   useEffect(() => { load() }, [])
 
   async function distribute() {
     setBusy(true); setMsg('')
-    const { ok, data: d } = await apiJson('/api/admin/distribute', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: emailThem ?? !!mailInfo?.configured }),
-    })
+    const { ok, data: d } = await apiJson('/api/admin/distribute', { method: 'POST' })
     setBusy(false); setConfirmDistribute(false)
     if (!ok) { setMsg(`Error: ${d?.error || 'Could not hand out the films'}`); return }
-    const sent = d.emails?.queued ? ` Emails to ${d.emails.queued} reviewers are being sent.` : d.emails?.skipped === 'not_configured' ? ' Email is not set up, so no emails were sent.' : ''
-    setMsg(`Handed out ${d.films} films to ${d.reviewers} reviewers (${d.assignments} reviews; each reviewer has ${d.per_reviewer.min === d.per_reviewer.max ? d.per_reviewer.min : `${d.per_reviewer.min}–${d.per_reviewer.max}`} films).${sent}`)
+    setMsg(`Handed out ${d.films} films to ${d.reviewers} reviewers (${d.assignments} reviews; each reviewer has ${d.per_reviewer.min === d.per_reviewer.max ? d.per_reviewer.min : `${d.per_reviewer.min}–${d.per_reviewer.max}`} films). Nobody has been emailed yet: use the button below when you are ready.`)
     setPanelKey((k) => k + 1)
     await load(); onDataChanged()
   }
@@ -182,17 +175,13 @@ function ReviewsTab({ apiJson, onDataChanged }) {
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Hand out the films</div>
           <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
             Gives every film to {o.reviews_per_film} different reviewers, chosen at random and spread evenly. It runs once; to run it again you must reset first.
+            Handing out does not email anyone: the reviewers are emailed with a separate button afterwards.
           </div>
           {!confirmDistribute ? (
-            <button className="btn-primary" onClick={() => setConfirmDistribute(true)} disabled={o.films === 0}>Distribute films to reviewers…</button>
+            <button className="btn-primary" onClick={() => setConfirmDistribute(true)} disabled={o.films === 0}>Hand out the films…</button>
           ) : (
             <div>
               <div style={{ fontSize: 13, marginBottom: 6 }}>Hand out {o.films} films to the {raters.filter((p) => p.roles.includes('reviewer')).length} reviewers now?</div>
-              <label style={{ display: 'block', fontSize: 13, margin: '4px 0 8px' }} title={mailInfo?.configured ? undefined : 'Email is not set up (see the People page)'}>
-                <input type="checkbox" checked={emailThem ?? !!mailInfo?.configured} disabled={!mailInfo?.configured} onChange={(e) => setEmailThem(e.target.checked)} />{' '}
-                <strong>Email each of the {raters.filter((p) => p.roles.includes('reviewer')).length} reviewers</strong> a sign-in link and their list of films now
-                <div style={{ fontSize: 12, color: 'var(--muted-2)', marginLeft: 22 }}>Each email is sent separately, with that person's own link. Unticked, the films are handed out silently and you can send the lists later.</div>
-              </label>
               <button className="btn-primary" onClick={distribute} disabled={busy}>{busy ? 'Working…' : 'Yes, hand them out'}</button>{' '}
               <button onClick={() => setConfirmDistribute(false)} disabled={busy}>Cancel</button>
             </div>
@@ -205,8 +194,8 @@ function ReviewsTab({ apiJson, onDataChanged }) {
         </div>
       )}
 
-      {o.distributed && <NotificationPanel apiJson={apiJson} kind="reviewers_ready" title="Emails to reviewers" refreshKey={panelKey}
-        blurb="“Your films are ready to review”: each reviewer's own link and film list." unsentLabel="Send the lists now" />}
+      {o.distributed && <NotificationPanel apiJson={apiJson} kind="reviewers_ready" title="Email the reviewers" refreshKey={panelKey}
+        blurb="“Your films are ready to review”: each reviewer's own sign-in link and film list, sent separately to each of them. Nothing is sent until you press the button." unsentLabel="Email the reviewers their films" />}
 
       <div>
         <div style={{ fontWeight: 600, marginBottom: 6 }}>People</div>
@@ -925,7 +914,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                 <label style={{ display: 'block', margin: '3px 0' }}>
                   <input type="radio" name="after-adding" checked={invMode === 'none'} onChange={() => setInvMode('none')} />{' '}
                   <strong>Just add the account.</strong> Send nothing now.
-                  <div style={{ fontSize: 12, color: 'var(--muted-2)', marginLeft: 22 }}>Reviewers are emailed their link and film list when you hand out the films; judges when you confirm the finalists.</div>
+                  <div style={{ fontSize: 12, color: 'var(--muted-2)', marginLeft: 22 }}>Nobody is emailed just because they were added. Reviewers are emailed their films from Progress and Pooling (Reviewing) once the films are handed out, and judges from Progress and Pooling (Judging).</div>
                 </label>
                 <label style={{ display: 'block', margin: '3px 0' }} title={emailInfo?.configured ? undefined : 'Email is not set up (see above)'}>
                   <input type="radio" name="after-adding" checked={invMode === 'email'} disabled={!emailInfo?.configured} onChange={() => setInvMode('email')} />{' '}

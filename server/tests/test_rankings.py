@@ -70,6 +70,7 @@ def test_averages_are_compared_exactly_not_as_rounded_decimals():
 def test_judges_ratings_do_not_change_the_reviewers_average(app):
     admin, revs = build(app, [[5, 5], [9, 9]])
     assert admin.post("/api/admin/judges-pool", json={"count": 1}).status_code == 201
+    admin.post("/api/admin/judges-pool/assign")
     _, jid = make_user(app, "j@example.com", ["judge"])
     admin.post("/api/admin/judges-pool/assign")
     j = login_as(app, jid)
@@ -94,6 +95,7 @@ def test_rankings_csv_has_every_film_detail(app):
 def test_fully_reviewed_counts_only_the_reviewers_round(app):
     admin, revs = build(app, [[5, 5], [6, 6]])
     admin.post("/api/admin/judges-pool", json={"count": 2})
+    admin.post("/api/admin/judges-pool/assign")
     _, jid = make_user(app, "j@example.com", ["judge"])
     admin.post("/api/admin/judges-pool/assign")
     login_as(app, jid).post("/api/films/f0/ratings", json={"scores": all_scores()})
@@ -117,6 +119,7 @@ def test_preview_is_blocked_until_every_film_has_both_reviews(app):
                             {"identifier": "f2", "title": "Film 2", "rated": 0, "needed": 2}]
     # confirming is blocked the same way, and nothing changes
     assert admin.post("/api/admin/judges-pool", json={"count": 1}).status_code == 409
+    admin.post("/api/admin/judges-pool/assign")
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM films WHERE in_judges_pool = 1")["n"] == 0
 
 
@@ -147,6 +150,7 @@ def test_a_tie_at_the_cutoff_is_not_valid_and_nearby_valid_numbers_are_offered(a
     assert admin.get("/api/admin/judges-pool/preview?count=5").get_json()["valid"] is True
     assert admin.get("/api/admin/judges-pool/preview?count=6").get_json()["valid"] is True     # everything: no film after the cut
     r = admin.post("/api/admin/judges-pool", json={"count": 3})
+    admin.post("/api/admin/judges-pool/assign")
     assert r.status_code == 409 and r.get_json()["code"] == "tie_at_cutoff"
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM films WHERE in_judges_pool = 1")["n"] == 0
 
@@ -158,6 +162,7 @@ def test_count_validation_and_default(app):
         assert admin.get(f"/api/admin/judges-pool/preview?count={bad}").status_code == 400, bad
     for bad in (0, 4, "2", True, 2.5):
         assert admin.post("/api/admin/judges-pool", json={"count": bad}).status_code == 400, bad
+        admin.post("/api/admin/judges-pool/assign")
 
 
 # ---- confirm --------------------------------------------------------------------------
@@ -167,9 +172,11 @@ def test_confirm_sets_the_pool_and_gives_every_judge_every_pool_film(app):
     judges = [make_user(app, f"j{i}@example.com", ["judge"]) for i in range(3)]
     r = admin.post("/api/admin/judges-pool", json={"count": 2})
     assert r.status_code == 201
-    body = r.get_json()
-    assert {k: v for k, v in body.items() if k != "emails"} == {"ok": True, "count": 2, "judges": 3, "assigned": 6}
-    assert body["emails"]["skipped"] == "not_configured"                       # (no email set up in this test)
+    assert r.get_json() == {"ok": True, "count": 2, "automatic": 2, "added": [], "removed": []}
+    for _, uid in judges:                                                       # confirming gives the films to nobody ...
+        assert app.db.fetchall("SELECT 1 FROM assignments WHERE user_id = ? AND round = 'judges'", (uid,)) == []
+    r = admin.post("/api/admin/judges-pool/assign")                             # ... giving them is its own step
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "judges": 3, "films": 2, "assigned": 6}
     pool = {row["ia_identifier"] for row in app.db.fetchall("SELECT ia_identifier FROM films WHERE in_judges_pool = 1")}
     assert pool == {"f1", "f3"}
     for c, uid in judges:
@@ -187,7 +194,9 @@ def test_confirm_sets_the_pool_and_gives_every_judge_every_pool_film(app):
 def test_confirm_only_once(app):
     admin, _ = build(app, [[5, 5], [9, 9]])
     assert admin.post("/api/admin/judges-pool", json={"count": 1}).status_code == 201
+    admin.post("/api/admin/judges-pool/assign")
     r = admin.post("/api/admin/judges-pool", json={"count": 2})
+    admin.post("/api/admin/judges-pool/assign")
     assert r.status_code == 409 and r.get_json()["code"] == "pool_already_set"
 
 
@@ -196,6 +205,7 @@ def test_a_judge_who_also_reviewed_a_pool_film_gets_a_separate_judging_copy(app)
     rev_uid = app.repos["users"].get_by_email("r0@example.com")["id"]
     app.repos["users"].set_roles(rev_uid, ["reviewer", "judge"])      # r0 is a reviewer and a judge
     admin.post("/api/admin/judges-pool", json={"count": 1})           # pool: f1
+    admin.post("/api/admin/judges-pool/assign")
     assert app.repos["assignments"].get(rev_uid, 2, "reviewers")["status"] == "rated"      # reviewing copy, untouched
     assert app.repos["assignments"].get(rev_uid, 2, "judges")["status"] == "assigned"      # a separate judging copy
     assert app.repos["ratings"].get_for_user_film(rev_uid, 2)["scores"]["appeal"] == 9
@@ -212,6 +222,7 @@ def test_a_judge_who_also_reviewed_a_pool_film_gets_a_separate_judging_copy(app)
 def test_assigning_the_pool_again_reaches_judges_added_later_and_is_idempotent(app):
     admin, _ = build(app, [[5, 5], [9, 9]])
     admin.post("/api/admin/judges-pool", json={"count": 2})
+    admin.post("/api/admin/judges-pool/assign")
     _, jid = make_user(app, "late@example.com", ["judge"])
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM assignments WHERE user_id=?", (jid,))["n"] == 0
     r = admin.post("/api/admin/judges-pool/assign").get_json()
@@ -229,16 +240,19 @@ def test_clearing_the_pool(app):
     admin, _ = build(app, [[5, 5], [9, 9]])
     _, jid = make_user(app, "j@example.com", ["judge"])
     admin.post("/api/admin/judges-pool", json={"count": 1})
+    admin.post("/api/admin/judges-pool/assign")
     assert admin.delete("/api/admin/judges-pool").get_json() == {"ok": True, "removed_assignments": 1}
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM films WHERE in_judges_pool = 1")["n"] == 0
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM assignments WHERE user_id=?", (jid,))["n"] == 0
     assert admin.post("/api/admin/judges-pool", json={"count": 2}).status_code == 201     # can choose again
+    admin.post("/api/admin/judges-pool/assign")
 
 
 def test_the_pool_cannot_be_cleared_once_a_judge_has_rated(app):
     admin, _ = build(app, [[5, 5], [9, 9]])
     _, jid = make_user(app, "j@example.com", ["judge"])
     admin.post("/api/admin/judges-pool", json={"count": 1})
+    admin.post("/api/admin/judges-pool/assign")
     login_as(app, jid).post("/api/films/f1/ratings", json={"scores": all_scores()})
     r = admin.delete("/api/admin/judges-pool")
     assert r.status_code == 409 and r.get_json()["code"] == "judges_have_rated"
@@ -248,6 +262,7 @@ def test_the_pool_cannot_be_cleared_once_a_judge_has_rated(app):
 def test_hand_assigning_a_pool_film_to_a_judge_uses_the_judges_round(app):
     admin, _ = build(app, [[5, 5], [9, 9]])
     admin.post("/api/admin/judges-pool", json={"count": 1})
+    admin.post("/api/admin/judges-pool/assign")
     _, jid = make_user(app, "late@example.com", ["judge"])
     _, rid = make_user(app, "late-r@example.com", ["reviewer"])
     admin.post("/api/admin/assignments", json={"user_id": jid, "identifier": "f1"})
@@ -259,6 +274,7 @@ def test_hand_assigning_a_pool_film_to_a_judge_uses_the_judges_round(app):
 def test_reset_clears_the_pool_too(app):
     admin, _ = build(app, [[5, 5], [9, 9]])
     admin.post("/api/admin/judges-pool", json={"count": 1})
+    admin.post("/api/admin/judges-pool/assign")
     admin.post("/api/admin/distribute/reset", json={"confirm": "RESET"})
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM films WHERE in_judges_pool = 1")["n"] == 0
 
@@ -280,6 +296,7 @@ def judged_pool(app, n_pool=3, judges=2):
     admin, _ = build(app, [[3 * 0 + 1 + i, 1 + i] for i in range(n_pool)])      # reviewers' scores rise with i
     js = [make_user(app, f"j{i}@example.com", ["judge"]) for i in range(judges)]
     assert admin.post("/api/admin/judges-pool", json={"count": n_pool}).status_code == 201
+    admin.post("/api/admin/judges-pool/assign")
     return admin, js
 
 
@@ -325,6 +342,7 @@ def test_a_judges_reviewing_rating_is_never_counted_as_a_judging_rating(app):
     rev_uid = app.repos["users"].get_by_email("r0@example.com")["id"]
     app.repos["users"].set_roles(rev_uid, ["reviewer", "judge"])
     admin.post("/api/admin/judges-pool", json={"count": 1})                                # pool: f1
+    admin.post("/api/admin/judges-pool/assign")
     d = admin.get("/api/admin/judges-pool/results").get_json()
     f1 = d["films"][0]
     assert (f1["identifier"], f1["reviews"], f1["average"]) == ("f1", 0, None)             # nothing judged yet
@@ -360,3 +378,94 @@ def test_judges_results_csv(app):
     assert rows[1][:9] == ["1", "Film 0", "", "27.0", "9.0", "9.0", "9.0", "2", "3.0"]
     assert rows[2][0] == "" and rows[2][3] == ""                 # unrated films have no rank or average
     assert len(rows) == 4
+
+
+# ---- adding and removing finalists by hand -----------------------------------------------------------------
+
+def pool_of(app):
+    return sorted(r["ia_identifier"] for r in app.db.fetchall("SELECT ia_identifier FROM films WHERE in_judges_pool = 1"))
+
+
+def by_hand(app):
+    return sorted(r["ia_identifier"] for r in app.db.fetchall("SELECT ia_identifier FROM films WHERE added_by_hand = 1"))
+
+
+def test_a_film_can_be_added_by_hand_and_is_marked(app):
+    admin, _ = build(app, [[10, 10], [9, 9], [8, 8], [4, 4]])                     # f0 > f1 > f2 > f3
+    r = admin.post("/api/admin/judges-pool", json={"count": 2, "add": ["f3"]})
+    assert r.status_code == 201
+    assert r.get_json() == {"ok": True, "count": 3, "automatic": 2, "added": ["f3"], "removed": []}
+    assert pool_of(app) == ["f0", "f1", "f3"] and by_hand(app) == ["f3"]
+    films = {f["identifier"]: f for f in admin.get("/api/admin/rankings").get_json()["films"]}
+    assert films["f3"]["added_by_hand"] is True and films["f0"]["added_by_hand"] is False
+    rows = {r["identifier"]: r for r in admin.get("/api/admin/results/films").get_json()["rows"]}
+    assert rows["f3"]["in_judges_pool"] and rows["f3"]["added_by_hand"] and not rows["f1"]["added_by_hand"]
+    pool = admin.get("/api/admin/judges-pool").get_json()
+    assert sorted(f["identifier"] for f in pool["films"]) == ["f0", "f1", "f3"]
+    assert next(f for f in pool["films"] if f["identifier"] == "f3")["added_by_hand"] is True
+
+
+def test_a_finalist_can_be_removed_before_confirming(app):
+    admin, _ = build(app, [[10, 10], [9, 9], [8, 8], [4, 4]])
+    r = admin.post("/api/admin/judges-pool", json={"count": 3, "remove": ["f1"]})
+    assert r.status_code == 201 and r.get_json()["count"] == 2 and r.get_json()["removed"] == ["f1"]
+    assert pool_of(app) == ["f0", "f2"] and by_hand(app) == []
+
+
+def test_hand_adding_is_the_way_out_of_a_tie(app):
+    admin, _ = build(app, [[10, 10], [10, 10], [8, 8], [8, 8], [8, 8], [4, 4]])      # f2, f3, f4 tie after the top two
+    assert admin.post("/api/admin/judges-pool", json={"count": 3}).status_code == 409   # the tie rule still holds ...
+    r = admin.post("/api/admin/judges-pool", json={"count": 2, "add": ["f2", "f3", "f4"]})   # ... so take the tied films by hand
+    assert r.status_code == 201 and r.get_json()["count"] == 5
+    assert pool_of(app) == ["f0", "f1", "f2", "f3", "f4"] and by_hand(app) == ["f2", "f3", "f4"]
+
+
+def test_adding_a_film_that_is_already_in_the_top_films_changes_nothing(app):
+    admin, _ = build(app, [[10, 10], [9, 9], [8, 8]])
+    r = admin.post("/api/admin/judges-pool", json={"count": 2, "add": ["f0", "f2", "f2"]})
+    assert r.get_json()["added"] == ["f2"] and r.get_json()["count"] == 3
+    assert by_hand(app) == ["f2"]
+
+
+@pytest.mark.parametrize("body", [{"count": 2, "add": ["nope"]}, {"count": 2, "remove": ["f3"]}, {"count": 2, "add": "f3"},
+                                  {"count": 2, "remove": [1]}, {"count": 2, "add": ["f3"], "remove": ["f3"]},
+                                  {"count": 2, "remove": ["f0", "f1"]}])
+def test_bad_adds_and_removes_are_refused_and_change_nothing(app, body):
+    admin, _ = build(app, [[10, 10], [9, 9], [8, 8], [4, 4]])
+    assert admin.post("/api/admin/judges-pool", json=body).status_code == 400
+    assert pool_of(app) == [] and by_hand(app) == []
+
+
+def test_hand_adding_waits_for_every_film_to_be_reviewed(app):
+    admin, _ = build(app, [[10, 10], [9, 9], [None, None]])
+    r = admin.post("/api/admin/judges-pool", json={"count": 1, "add": ["f2"]})
+    assert r.status_code == 409 and r.get_json()["code"] == "reviews_missing"
+    assert pool_of(app) == []
+
+
+def test_clearing_the_finalists_forgets_which_were_added_by_hand(app):
+    admin, _ = build(app, [[10, 10], [9, 9], [4, 4]])
+    admin.post("/api/admin/judges-pool", json={"count": 1, "add": ["f2"]})
+    assert by_hand(app) == ["f2"]
+    assert admin.delete("/api/admin/judges-pool").status_code == 200
+    assert pool_of(app) == [] and by_hand(app) == []
+    assert admin.post("/api/admin/judges-pool", json={"count": 2}).status_code == 201     # can choose again
+    assert by_hand(app) == []
+
+
+def test_reviewing_closes_when_the_finalists_are_confirmed_even_before_the_judges_get_them(app):
+    admin, reviewers = build(app, [[10, 10], [9, 9]])
+    assert admin.post("/api/admin/judges-pool", json={"count": 1}).status_code == 201
+    r = reviewers[0].post("/api/films/f0/ratings", json={"scores": all_scores(3)})
+    assert r.status_code == 409 and r.get_json()["code"] == "reviewing_closed"
+
+
+def test_a_backup_made_before_the_hand_added_mark_still_restores(app):
+    admin, _ = build(app, [[10, 10], [9, 9], [4, 4]])
+    admin.post("/api/admin/judges-pool", json={"count": 1, "add": ["f2"]})
+    backup = admin.get("/api/admin/db/backup").get_json()
+    for film in backup["tables"]["films"]:
+        film.pop("added_by_hand")                                  # (older backups have no such column)
+    backup["schema_version"] = 7
+    assert admin.post("/api/admin/db/restore?email=false", json=backup).status_code == 200
+    assert pool_of(app) == ["f0", "f2"] and by_hand(app) == []

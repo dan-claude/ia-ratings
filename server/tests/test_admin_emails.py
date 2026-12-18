@@ -221,6 +221,7 @@ def judged(app, admin, fake):
     app.db.connect().execute("DELETE FROM email_login_tokens").connection.commit()        # (the per-person throttle: one a minute)
     js = [make_user(app, f"judge{i}@example.org", ["judge"]) for i in range(2)]
     assert admin.post("/api/admin/judges-pool", json={"count": 2, "email": False}).status_code == 201
+    admin.post("/api/admin/judges-pool/assign")
     return js
 
 

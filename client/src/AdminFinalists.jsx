@@ -12,23 +12,24 @@ function ScoreCell({ f }) {
   return f.average === null ? <span style={{ color: 'var(--faint)' }}>—</span> : <>{f.average.toFixed(2)}</>
 }
 
-function RankingTable({ films, openId, setOpenId }) {
+function RankingTable({ films, openId, setOpenId, removed, onToggleRemove }) {
   return (
     <div style={{ overflowX: 'auto' }}>
       <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13 }}>
-        <thead><tr><th>rank</th><th>film</th><th>average</th><th>reviews</th><th></th></tr></thead>
+        <thead><tr><th>rank</th><th>film</th><th>average</th><th>reviews</th><th></th>{onToggleRemove && <th></th>}</tr></thead>
         <tbody>
           {films.map((f) => (
             <Fragment key={f.identifier}>
-              <tr>
+              <tr style={removed?.has(f.identifier) ? { opacity: 0.45, textDecoration: 'line-through' } : undefined}>
                 <td>{f.rank ?? '—'}</td>
-                <td>{f.title}{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}{f.in_judges_pool && <span style={FINALIST_BADGE}>finalist</span>}</td>
+                <td>{f.title}{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}{f.in_judges_pool && <span style={FINALIST_BADGE}>finalist</span>}{f.added_by_hand && <span style={FINALIST_BADGE}>added by hand</span>}</td>
                 <td><ScoreCell f={f} /></td>
                 <td>{f.reviews}</td>
                 <td>{setOpenId && <button style={{ fontSize: 12 }} onClick={() => setOpenId(openId === f.identifier ? null : f.identifier)}>{openId === f.identifier ? 'Hide details' : 'Details'}</button>}</td>
+                {onToggleRemove && <td><button style={{ fontSize: 12 }} onClick={() => onToggleRemove(f.identifier)}>{removed?.has(f.identifier) ? 'Put back' : 'Remove'}</button></td>}
               </tr>
               {openId === f.identifier && (
-                <tr><td colSpan={5} style={{ whiteSpace: 'pre-wrap', background: 'var(--surface-alt)', fontSize: 13 }}>
+                <tr><td colSpan={onToggleRemove ? 6 : 5} style={{ whiteSpace: 'pre-wrap', background: 'var(--surface-alt)', fontSize: 13 }}>
                   <div><strong>Archive.org:</strong> <a href={`https://archive.org/details/${f.identifier}`} target="_blank" rel="noreferrer">{f.identifier}</a></div>
                   {f.description && <div style={{ marginTop: 6 }}><strong>Description</strong>{'\n'}{f.description}</div>}
                   {f.public_domain_works && <div style={{ marginTop: 6 }}><strong>Public domain works used</strong>{'\n'}{f.public_domain_works}</div>}
@@ -54,13 +55,13 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
   const [preview, setPreview] = useState(null) // ok preview, or { blocked: {...} }
   const [confirming, setConfirming] = useState(false)
   const [openId, setOpenId] = useState(null)
-  const [mailInfo, setMailInfo] = useState(null)   // GET /api/admin/email
-  const [emailThem, setEmailThem] = useState(null) // "email each judge" tick-box (null = on when email is set up)
+  const [removed, setRemoved] = useState(() => new Set())   // identifiers of top films the admin took out of the draft
+  const [added, setAdded] = useState([])        // films the admin added by hand: { identifier, title, creator, rank, average, reviews }
+  const [query, setQuery] = useState('')
+  const [found, setFound] = useState(null)      // search results (GET /api/admin/results/films?q=)
   const [panelKey, setPanelKey] = useState(0)
 
   async function load() {
-    const m = await apiJson('/api/admin/email')
-    if (m.ok) setMailInfo(m.data)
     setError('')
     const [r, p, s] = await Promise.all([apiJson('/api/admin/rankings'), apiJson('/api/admin/judges-pool'), apiJson('/api/admin/settings')])
     if (r.ok && p.ok) {
@@ -72,24 +73,39 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
   useEffect(() => { load() }, [])
 
   async function runPreview(n = count) {
-    setMsg(''); setConfirming(false); setPreview(null)
+    setMsg(''); setConfirming(false); setPreview(null); setRemoved(new Set())
     const { ok, status, data } = await apiJson(`/api/admin/judges-pool/preview?count=${encodeURIComponent(n)}`)
     if (ok) setPreview(data)
     else if (status === 409) setPreview({ blocked: data })
     else setMsg(`Error: ${data?.error || 'Could not preview'}`)
   }
 
+  // Search every film by title, creator or identifier, to add one by hand.
+  useEffect(() => {
+    if (!query.trim()) { setFound(null); return undefined }
+    let live = true
+    const t = setTimeout(async () => {
+      const { ok, data } = await apiJson(`/api/admin/results/films?q=${encodeURIComponent(query.trim())}`)
+      if (live) setFound(ok ? data.rows : [])
+    }, 200)
+    return () => { live = false; clearTimeout(t) }
+  }, [query])
+
+  function toggleRemove(identifier) {
+    setRemoved((s) => { const n = new Set(s); if (n.has(identifier)) n.delete(identifier); else n.add(identifier); return n })
+  }
+
   async function confirmPool() {
     setBusy(true); setMsg('')
-    const { ok, data } = await apiJson('/api/admin/judges-pool', {
-      method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ count: Number(count), email: emailThem ?? !!mailInfo?.configured }),
-    })
+    const top = new Set((preview?.films || []).map((f) => f.identifier))
+    const body = { count: Number(count), add: added.filter((f) => !top.has(f.identifier)).map((f) => f.identifier), remove: [...removed] }
+    const { ok, data } = await apiJson('/api/admin/judges-pool', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) })
     setBusy(false); setConfirming(false)
     if (!ok) { setMsg(`Error: ${data?.error || 'Could not set the finalists'}`); return }
-    const sent = data.emails?.queued ? ` Emails to ${data.emails.queued} judges are being sent.` : data.emails?.skipped === 'not_configured' ? ' Email is not set up, so no emails were sent.' : ''
-    setMsg(`The finalists are set: ${data.count} films, given to ${data.judges} judge${data.judges === 1 ? '' : 's'}.${sent}`)
+    const extra = [data.added.length ? `${data.added.length} added by hand` : '', data.removed.length ? `${data.removed.length} removed` : ''].filter(Boolean).join(', ')
+    setMsg(`The finalists are set: ${data.count} films${extra ? ` (${extra})` : ''}. Reviewing is now closed. Next, give them to the judges on Judging.`)
     setPanelKey((k) => k + 1)
-    setPreview(null)
+    setPreview(null); setAdded([]); setRemoved(new Set()); setQuery('')
     await load(); onDataChanged()
   }
 
@@ -97,6 +113,8 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
 
   const o = rank.overall
   const blocked = preview?.blocked
+  const topIds = new Set((preview?.films || []).map((f) => f.identifier))
+  const finalCount = (preview?.films?.length || 0) - removed.size + added.filter((f) => !topIds.has(f.identifier)).length
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18, marginTop: 24 }}>
@@ -105,11 +123,14 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
         {msg && <div style={{ fontSize: 13, marginBottom: 8, color: msgColor(msg) }}>{msg}</div>}
 
         {pool.exists ? (
-          <div style={{ fontSize: 13 }}>
-            {pool.films.length} films are finalists. Every judge rates all of them and never sees any scores.
-            {' '}See the judges' progress, and send them their films, on <a href="#/admin/judging">Judging</a>.
-            {' '}To choose again, use <a href="#/admin/data">Clear the finalists</a> under Exports and safety.
-          </div>
+          <>
+            <div style={{ fontSize: 13, marginBottom: 8 }}>
+              {pool.films.length} films are finalists. Every judge rates all of them and never sees any scores.
+              {' '}Give them to the judges, send the judges their email and see their progress on <a href="#/admin/judging">Judging</a>.
+              {' '}To choose again, use <a href="#/admin/data">Clear the finalists</a> under Exports and safety.
+            </div>
+            <RankingTable films={pool.films} openId={openId} setOpenId={setOpenId} />
+          </>
         ) : (
           <>
             <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
@@ -138,25 +159,55 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
               <div style={{ marginTop: 10 }}>
                 {!preview.valid && (
                   <div role="alert" style={{ marginBottom: 8, border: '1px solid var(--danger-border)', background: 'var(--danger-bg)', borderRadius: 6, padding: '8px 10px', fontSize: 13 }}>
-                    {preview.tie.message} It can't be confirmed. Valid numbers nearby:{' '}
+                    {preview.tie.message} It can't be confirmed as it is. Choose one of the valid numbers nearby, and add the tied films by hand if you want them:{' '}
                     {[preview.tie.nearest_valid_counts.lower, preview.tie.nearest_valid_counts.higher].filter((n) => n !== null).map((n) => (
                       <button key={n} style={{ fontSize: 12, marginRight: 6 }} onClick={() => { setCount(String(n)); runPreview(n) }}>{n}</button>
                     ))}
                     {preview.tie.nearest_valid_counts.lower === null && preview.tie.nearest_valid_counts.higher === null && 'none'}
                   </div>
                 )}
-                <div style={{ fontSize: 13, marginBottom: 4 }}>The {preview.count} highest-scoring films:</div>
-                <RankingTable films={preview.films} openId={openId} setOpenId={setOpenId} />
+                <div style={{ fontSize: 13, marginBottom: 4 }}>The {preview.count} highest-scoring films (take any out with <em>Remove</em>):</div>
+                <RankingTable films={preview.films} openId={openId} setOpenId={setOpenId} removed={removed} onToggleRemove={toggleRemove} />
+                <div style={{ marginTop: 12, fontSize: 13 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 4 }}>Add a film by hand</div>
+                  <input type="search" placeholder="Search title, creator or identifier" value={query} onChange={(e) => setQuery(e.target.value)} style={{ width: 260 }} aria-label="Search films to add" />
+                  {found && (
+                    <ul style={{ listStyle: 'none', margin: '6px 0 0', padding: 0, maxWidth: 560 }}>
+                      {found.slice(0, 8).map((f) => {
+                        const inTop = preview.films.some((x) => x.identifier === f.identifier)
+                        const isAdded = added.some((x) => x.identifier === f.identifier)
+                        return (
+                          <li key={f.identifier} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '3px 0', borderBottom: '1px solid var(--border-soft)' }}>
+                            <span style={{ flex: 1 }}>{f.title}{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</span>
+                            <span style={{ color: 'var(--muted-2)' }}>{f.rank ? `#${f.rank}` : 'no rank'}</span>
+                            {inTop ? <span style={{ color: 'var(--muted)' }}>already in the top {preview.count}</span>
+                              : isAdded ? <span style={{ color: 'var(--ok)' }}>added</span>
+                              : <button style={{ fontSize: 12 }} onClick={() => setAdded((a) => [...a, f])}>Add</button>}
+                          </li>
+                        )
+                      })}
+                      {found.length === 0 && <li style={{ color: 'var(--muted)' }}>No film matches.</li>}
+                      {found.length > 8 && <li style={{ color: 'var(--muted)' }}>{found.length - 8} more match: keep typing to narrow it down.</li>}
+                    </ul>
+                  )}
+                  {added.length > 0 && (
+                    <div style={{ marginTop: 8 }}>
+                      <div style={{ fontWeight: 600, marginBottom: 2 }}>Added by hand ({added.length})</div>
+                      <ul style={{ margin: 0, paddingLeft: 18 }}>
+                        {added.map((f) => (
+                          <li key={f.identifier}>{f.title}{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}{' '}
+                            <button style={{ fontSize: 12 }} onClick={() => setAdded((a) => a.filter((x) => x.identifier !== f.identifier))}>Take out</button></li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
                 {preview.valid && (
                   <div style={{ marginTop: 10 }}>
                     {!confirming
-                      ? <button className="btn-primary" onClick={() => setConfirming(true)}>Confirm {preview.count} finalists…</button>
-                      : <div style={{ fontSize: 13 }}>Make these {preview.count} films the finalists and give them to every judge?
-                          <label style={{ display: 'block', margin: '6px 0' }} title={mailInfo?.configured ? undefined : 'Email is not set up (see the People page)'}>
-                            <input type="checkbox" checked={emailThem ?? !!mailInfo?.configured} disabled={!mailInfo?.configured} onChange={(e) => setEmailThem(e.target.checked)} />{' '}
-                            <strong>Email each judge</strong> a sign-in link and the list of films to judge
-                            <div style={{ fontSize: 12, color: 'var(--muted-2)', marginLeft: 22 }}>The list is alphabetical and shows <strong>no scores</strong>, so judges aren't told the ratings.</div>
-                          </label>
+                      ? <button className="btn-primary" onClick={() => setConfirming(true)} disabled={finalCount < 1}>Confirm {finalCount} finalists…</button>
+                      : <div style={{ fontSize: 13 }}>Make these {finalCount} films the finalists?
+                          <div style={{ fontSize: 12, color: 'var(--muted-2)', margin: '4px 0' }}>This does not give the films to the judges and does not email anyone: both are separate steps on Judging.</div>
                           <div role="status" style={{ margin: '6px 0 8px', padding: '6px 10px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 6 }}>
                             <strong>Confirming also locks the reviewers' scores.</strong> The finalists are chosen from them, so reviewers can no longer change their scores (judges still can). Clearing the finalists unlocks them again.
                           </div>
@@ -209,6 +260,8 @@ export function JudgingProgress({ apiJson }) {
   if (!pool.exists) {
     return <p style={{ color: 'var(--muted)' }}>There are no finalists yet. Choose them on <a href="#/admin/progress">Progress and Pooling</a> under Reviewing.</p>
   }
+  const missing = pool.judges.some((j) => j.films < pool.films.length)    // some judge doesn't hold every finalist yet
+  const holders = pool.judges.some((j) => j.films > 0)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div style={box}>
@@ -225,13 +278,16 @@ export function JudgingProgress({ apiJson }) {
           </tbody>
         </table>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button onClick={assignAgain}>Give the finalists to all judges again</button>
-          <span style={{ fontSize: 13, color: 'var(--muted-2)', alignSelf: 'center' }}>Use it after adding a judge on the People page.</span>
+          <button className={missing ? 'btn-primary' : undefined} onClick={assignAgain}>Give the finalists to the judges</button>
+          <span style={{ fontSize: 13, color: 'var(--muted-2)', alignSelf: 'center' }}>
+            {missing ? 'The judges only get their films when you press this.' : 'Every judge has all the finalists. Press it again after adding a judge on the People page.'}
+          </span>
         </div>
       </div>
 
-      <NotificationPanel apiJson={apiJson} kind="judges_ready" title="Emails to judges" refreshKey={panelKey}
-        blurb="“Films to judge”: each judge's own link and the finalist films (alphabetical, no scores)." unsentLabel="Send the films now" />
+      {!holders && <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>The judges can be emailed their films once they have been given them.</div>}
+      <NotificationPanel apiJson={apiJson} kind="judges_ready" title="Email the judges" refreshKey={panelKey}
+        blurb="“Films to judge”: each judge's own sign-in link and the finalist films (alphabetical, no scores), sent separately to each of them. Nothing is sent until you press the button." unsentLabel="Email the judges their films" />
 
       {jres?.complete && <NotificationPanel apiJson={apiJson} kind="judges_done" title="Email to admins: the judges have finished"
         blurb="Sent automatically when the last judge rated the last film: every admin gets the judges' table and their own sign-in link." unsentLabel="Send it now" />}

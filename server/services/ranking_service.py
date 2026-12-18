@@ -81,6 +81,7 @@ class RankingService:
                 "public_domain_works": f["public_domain_works"],
                 "ai_disclosure": f["ai_disclosure"],
                 "in_judges_pool": bool(f["in_judges_pool"]),
+                "added_by_hand": bool(f["added_by_hand"]),
                 "reviews": n,
                 "total": total,
                 # For display only; compare with total / reviews (exact), never with this.
@@ -135,7 +136,7 @@ class RankingService:
         return {"total_films": len(everything), "shown": len(rows), "finalist_count": self.finalist_count(), "rows": [
             {"rank": r["rank"], "identifier": r["identifier"], "title": r["title"], "creator": r["creator"],
              "reviews": r["reviews"], "average": r["average"], "category_averages": r["category_averages"],
-             "in_judges_pool": r["in_judges_pool"]} for r in rows]}
+             "in_judges_pool": r["in_judges_pool"], "added_by_hand": r["added_by_hand"]} for r in rows]}
 
     def results_films_csv(self, q: str = "", sort: str = "rank", direction: Optional[str] = None) -> str:
         out = StringIO()
@@ -257,16 +258,44 @@ class RankingService:
             raise ValueError(f"count must be between 1 and {total}")
         return count
 
-    def confirm(self, count) -> dict:
-        """Make the top `count` films the judges' pool and give all of them to every judge."""
-        pv = self.preview(count)          # same checks as the preview: blocked, bad count
+    def confirm(self, count, add=None, remove=None) -> dict:
+        """Make the top `count` films the finalists, less any in `remove` and plus any in `add` (film
+        identifiers; an added film is marked "added by hand"). This closes the reviewing round but gives the
+        films to nobody: `assign_pool` does that, and the judges' email is sent separately. The tie rule
+        applies to the automatic top `count`; adding the tied films by hand is the way out of a tie.
+        ValueError for a bad `add` / `remove` (unknown film, a film that isn't in the top `count`)."""
+        pv = self.preview(count)          # same checks as the preview: blocked (reviews missing), bad count
         if pv["pool_exists"]:
             raise PoolError("pool_already_set", "The finalists are already set. Clear them first to choose again.")
         if not pv["valid"]:
             raise PoolError("tie_at_cutoff", pv["tie"]["message"], {"tie": pv["tie"]})
-        self.films.set_judges_pool([f["id"] for f in pv["films"]])
-        assigned = self.assign_pool()
-        return {"count": pv["count"], "judges": assigned["judges"], "assigned": assigned["assigned"]}
+        add = self._identifiers(add, "add")
+        remove = self._identifiers(remove, "remove")
+        top = {f["identifier"]: f for f in pv["films"]}
+        for ident in remove:
+            if ident not in top:
+                raise ValueError(f"Can't remove {ident}: it is not one of the top {pv['count']} films")
+        clash = [i for i in add if i in remove]
+        if clash:
+            raise ValueError(f"{clash[0]} can't be both added and removed")
+        everything = {f["identifier"]: f for f in self.rankings()}
+        unknown = [i for i in add if i not in everything]
+        if unknown:
+            raise ValueError(f"Unknown film: {unknown[0]}")
+        added = [i for i in add if i not in top]             # one already in the top films needs no adding
+        chosen = [f["id"] for i, f in top.items() if i not in remove] + [everything[i]["id"] for i in added]
+        if not chosen:
+            raise ValueError("The finalists need at least one film")
+        self.films.set_judges_pool(chosen, [everything[i]["id"] for i in added])
+        return {"count": len(chosen), "automatic": len(top) - len(remove), "added": added, "removed": remove}
+
+    @staticmethod
+    def _identifiers(value, name: str) -> list[str]:
+        if value is None:
+            return []
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ValueError(f"{name} must be a list of film identifiers")
+        return list(dict.fromkeys(value))
 
     def assign_pool(self) -> dict:
         """Give every pool film to every judge in the judges' round (idempotent). A judge who also
