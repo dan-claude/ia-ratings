@@ -88,10 +88,11 @@ function FilmsTable({ apiJson }) {
   )
 }
 
-function RatingsTable({ apiJson }) {
+// `fixedRound`: show only one round's ratings (the round filter is then hidden)
+function RatingsTable({ apiJson, fixedRound = '' }) {
   const [q, setQ] = useState('')
   const [person, setPerson] = useState('')
-  const [round, setRound] = useState('')
+  const [round, setRound] = useState(fixedRound)
   const [hasComment, setHasComment] = useState(false)
   const [sort, setSort] = useState('updated')
   const [dir, setDir] = useState('desc')
@@ -126,9 +127,11 @@ function RatingsTable({ apiJson }) {
           <option value="">Everyone</option>
           {people.map((p) => <option key={p.id} value={p.id}>{p.email}</option>)}
         </select>
-        <select value={round} onChange={(e) => setRound(e.target.value)} aria-label="Round">
-          <option value="">Both rounds</option><option value="reviewers">Reviewing</option><option value="judges">Judging</option>
-        </select>
+        {!fixedRound && (
+          <select value={round} onChange={(e) => setRound(e.target.value)} aria-label="Round">
+            <option value="">Both rounds</option><option value="reviewers">Reviewing</option><option value="judges">Judging</option>
+          </select>
+        )}
         <label style={{ fontSize: 13 }}><input type="checkbox" checked={hasComment} onChange={(e) => setHasComment(e.target.checked)} /> Has a comment</label>
         <a href={`/api/admin/results/ratings.csv?${filters}`} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download all {total} matching (CSV)</a>
       </div>
@@ -180,7 +183,7 @@ function JudgesTable({ apiJson }) {
   const [res, setRes] = useState(undefined)   // undefined = loading, null = no pool yet
   useEffect(() => { (async () => { const { ok, data } = await apiJson('/api/admin/judges-pool/results'); setRes(ok ? data : null) })() }, [])
   if (res === undefined) return <p style={{ color: 'var(--muted)' }}>Loading…</p>
-  if (res === null) return <p style={{ color: 'var(--muted)' }}>There are no finalists yet. Choose them on <a href="#/admin/rankings">Rankings and pool</a>.</p>
+  if (res === null) return <p style={{ color: 'var(--muted)' }}>There are no finalists yet. Choose them on <a href="#/admin/progress">Progress and Pooling</a> under Reviewing.</p>
   return (
     <div>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
@@ -214,22 +217,30 @@ function JudgesTable({ apiJson }) {
   )
 }
 
-export function ResultsTab({ apiJson }) {
-  const [tab, setTab] = useState('films')
-  const TABS = [['films', 'Films'], ['ratings', 'Ratings'], ['judges', "Judges' results"]]
+// A row of tabs; `tabs` is [[id, label, element]].
+function Tabs({ tabs }) {
+  const [tab, setTab] = useState(tabs[0][0])
   return (
     <div>
       <div role="tablist" style={{ display: 'flex', gap: 4, borderBottom: '1px solid var(--border)', marginBottom: 12 }}>
-        {TABS.map(([id, label]) => (
+        {tabs.map(([id, label]) => (
           <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
             style={{ border: '1px solid transparent', borderBottom: 0, borderRadius: '6px 6px 0 0', background: tab === id ? 'var(--surface)' : 'none', borderColor: tab === id ? 'var(--border)' : 'transparent', fontWeight: tab === id ? 600 : 400, padding: '6px 14px', marginBottom: -1 }}>
             {label}
           </button>
         ))}
       </div>
-      {tab === 'films' && <FilmsTable apiJson={apiJson} />}
-      {tab === 'ratings' && <RatingsTable apiJson={apiJson} />}
-      {tab === 'judges' && <JudgesTable apiJson={apiJson} />}
+      {tabs.find(([id]) => id === tab)[2]}
     </div>
   )
+}
+
+// Reviewing -> Results and Rankings: the films ranked by the reviewers' average, and every reviewing rating.
+export function ResultsTab({ apiJson }) {
+  return <Tabs tabs={[['films', 'Films', <FilmsTable apiJson={apiJson} />], ['ratings', 'Ratings', <RatingsTable apiJson={apiJson} fixedRound="reviewers" />]]} />
+}
+
+// Judging -> Results and Rankings: the finalists ranked by the judges' average, and every judging rating.
+export function JudgingResultsTab({ apiJson }) {
+  return <Tabs tabs={[['finalists', 'Finalists', <JudgesTable apiJson={apiJson} />], ['ratings', 'Ratings', <RatingsTable apiJson={apiJson} fixedRound="judges" />]]} />
 }

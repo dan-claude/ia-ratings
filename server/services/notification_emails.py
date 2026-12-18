@@ -207,9 +207,9 @@ class NotificationEmails:
         intro = f"Every film has now been rated by {REVIEWS_PER_FILM} reviewers. Highest average total first."
         more_text = more_html = ""
         if shown < n:
-            more_text = f"\nShowing the top {shown} of {n} films. The full table, with downloads, is on the Results page: {site}/#/admin/results\n"
+            more_text = f"\nShowing the top {shown} of {n} films. The full table, with downloads, is on the Results and Rankings page: {site}/#/admin/results\n"
             more_html = (f'<p>Showing the top {shown} of {n} films. The full table, with downloads, is on the '
-                         f'<a href="{escape(site, quote=True)}/#/admin/results">Results page</a>.</p>')
+                         f'<a href="{escape(site, quote=True)}/#/admin/results">Results and Rankings page</a>.</p>')
         text_rows = "\n".join(
             f"{r['rank']:>3}. {r['title']} - " + ", ".join(f"{k} {_num(r['category_averages'][k])}" for k in cats)
             + f", total {_num(r['average'])} ({r['reviews']} reviews)" for r in rows[:shown])

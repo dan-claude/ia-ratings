@@ -55,8 +55,8 @@ export function OverviewTab({ apiJson }) {
     { title: 'People invited', detail: `${plural(reviewers, 'reviewer', 'reviewers')}, ${plural(judges, 'judge', 'judges')}, ${plural(admins, 'admin', 'admins')}${done[1] ? '' : ' (at least 2 reviewers are needed)'}`, link: '#/admin/people' },
     { title: 'Films handed out', detail: o.distributed ? `${o.reviews_per_film} reviewers per film` : 'not yet', link: '#/admin/progress' },
     { title: 'Reviews', detail: o.distributed ? `${o.fully_reviewed} of ${o.films} films fully reviewed` : 'starts once films are handed out', bar: o.distributed ? o.fully_reviewed / Math.max(o.films, 1) : null, link: '#/admin/progress' },
-    { title: 'Finalists', detail: done[4] ? `${plural(poolSize, 'film', 'films')} chosen` : done[3] ? 'ready to choose' : `needs every film reviewed ${o.reviews_per_film} times`, link: '#/admin/rankings' },
-    { title: 'Judges rate the finalists', detail: done[4] ? `${judgeRated} of ${judgeTotal} ratings in (${plural(judges, 'judge', 'judges')})` : 'not started', bar: done[4] && judgeTotal ? judgeRated / judgeTotal : null, link: '#/admin/rankings' },
+    { title: 'Finalists', detail: done[4] ? `${plural(poolSize, 'film', 'films')} chosen` : done[3] ? 'ready to choose' : `needs every film reviewed ${o.reviews_per_film} times`, link: '#/admin/progress' },
+    { title: 'Judges rate the finalists', detail: done[4] ? `${judgeRated} of ${judgeTotal} ratings in (${plural(judges, 'judge', 'judges')})` : 'not started', bar: done[4] && judgeTotal ? judgeRated / judgeTotal : null, link: '#/admin/judging' },
   ]
 
   const needing = o.needing_reviews
@@ -65,8 +65,8 @@ export function OverviewTab({ apiJson }) {
     ['Invite the reviewers', 'At least 2 people with the reviewer role are needed to hand out films.', '#/admin/people', 'Invite people'],
     ['Hand out the films', `Give every film to ${o.reviews_per_film} reviewers.`, '#/admin/progress', 'Go to Progress'],
     ['Chase the last reviews', `${plural(needing, 'film', 'films')} still ${needing === 1 ? 'needs' : 'need'} a review. Choosing the finalists unlocks once every film has ${o.reviews_per_film}.`, '#/admin/progress', 'See who owes reviews'],
-    ['Choose the finalists', 'Every film has its reviews. Preview the top films and confirm.', '#/admin/rankings', 'Open rankings and pool'],
-    ['Wait for the judges', `${judgeRated} of ${judgeTotal} judge ratings are in.`, '#/admin/rankings', "See the judges' progress"],
+    ['Choose the finalists', 'Every film has its reviews. Preview the top films and confirm.', '#/admin/progress', 'Open Progress and Pooling'],
+    ['Wait for the judges', `${judgeRated} of ${judgeTotal} judge ratings are in.`, '#/admin/judging', "See the judges' progress"],
   ][firstOpen]
 
   const expired = d.users.filter((u) => u.link?.state === 'expired').length
@@ -80,9 +80,9 @@ export function OverviewTab({ apiJson }) {
   const kinds = d.notes?.kinds
   const EMAILS = kinds ? [
     ['Films are ready', 'reviewers', kinds.reviewers_ready, o.distributed ? 'not sent yet' : 'films not handed out yet', '#/admin/progress', 'Progress'],
-    ['All films reviewed', 'admins', kinds.all_reviewed, o.distributed ? `waiting · ${o.fully_reviewed} of ${o.films} reviewed` : 'not yet', '#/admin/rankings', 'Rankings and pool'],
-    ['Films to judge', 'judges', kinds.judges_ready, d.pool.exists ? 'not sent yet' : 'no finalists yet', '#/admin/rankings', 'Rankings and pool'],
-    ['Judges are done', 'admins', kinds.judges_done, d.pool.exists ? `waiting · ${judgeRated} of ${judgeTotal} rated` : 'not yet', '#/admin/rankings', 'Rankings and pool'],
+    ['All films reviewed', 'admins', kinds.all_reviewed, o.distributed ? `waiting · ${o.fully_reviewed} of ${o.films} reviewed` : 'not yet', '#/admin/progress', 'Progress and Pooling'],
+    ['Films to judge', 'judges', kinds.judges_ready, d.pool.exists ? 'not sent yet' : 'no finalists yet', '#/admin/judging', 'Judging'],
+    ['Judges are done', 'admins', kinds.judges_done, d.pool.exists ? `waiting · ${judgeRated} of ${judgeTotal} rated` : 'not yet', '#/admin/judging', 'Judging'],
     // only once a restore has sent it
     ...(kinds.restored && kinds.restored.sent + kinds.restored.failed + kinds.restored.waiting > 0
       ? [['After the restore', 'everyone', kinds.restored, 'not sent', '#/admin/data', 'Exports and safety']] : []),
