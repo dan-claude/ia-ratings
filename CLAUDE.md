@@ -155,10 +155,12 @@ Each test gets its own temp DB (`tmp_path/test.db`); `server/tests/test_isolatio
 
 ### Hosting: Railway
 
-Deploys come from Railway's **GitHub integration**: the Railway service is connected to `dan-claude/ia-ratings` and builds every push to `main`. GitHub Actions does not deploy (there is no `RAILWAY_TOKEN`).
+Deploys come from **GitHub Actions**: a push to `main` runs the tests and the client build, and **only if both pass** the `deploy` job uploads the code to Railway with the Railway CLI (`railway up --ci --service ia-ratings`) using the repository secret `RAILWAY_TOKEN`, a Railway **project token** for the production environment. Railway builds the Dockerfile and its own health check (`railway.toml`) decides whether the new deployment replaces the running one. The repository is `internetarchivecanada/ia-ratings` (moved from `dan-claude/ia-ratings` on 2026-12-20; GitHub redirects the old name).
 
-- **Project:** `ia-ratings` on [railway.com](https://railway.com) (Railway account signed in with GitHub as `dan-claude`; set up fresh 2026-11)
-- **Production URL:** *(set when the new Railway domain is generated — update here and in README.md)*
+**Why not Railway's GitHub integration.** Until 2026-12-20 the service built from the repository through Railway's GitHub app. After the move to the organization, Railway's repository picker never offered the organization's repository to the project owner's login (the app was installed on the organization by another account), so the service could no longer be pointed at it. The Actions deploy doesn't depend on that, doesn't need the Railway GitHub app installed on the organization, and makes a failing test run block the deploy. **The Railway service should have no GitHub source connected**, or a push could deploy twice (Settings → Source → Disconnect, once the first Actions deploy has worked).
+
+- **Project:** `ia-ratings` on [railway.com](https://railway.com) (Railway account signed in with GitHub as `dan-claude`; set up fresh 2026-11). Only that account can manage it; to give someone else access, add them as a member of the Railway project (it may need a team workspace) or move it to a workspace owned by the organization
+- **Production URL:** <https://ia-ratings.org>
 - **Builder:** Dockerfile (multi-stage — Node builds client, Python runs server)
 - **Volume:** mounted at `/data`; `DB_PATH=/data/app.db` points the app at it. Without the volume the DB is wiped on every deploy.
 - **Config file:** `railway.toml` — Dockerfile builder, healthcheck at `/api/health`, restart on failure
@@ -171,7 +173,9 @@ Railway service variables:
 - `DB_PATH` — `/data/app.db`
 - `PORT` is provided by Railway; don't set it
 
-If Railway's service settings offer a "wait for CI" option, enable it so a failing test run blocks the deploy.
+**Setting up or replacing the deploy token** (the `deploy` job fails with a clear message if it is missing): in Railway open the project → **Settings → Tokens**, create a token for the `production` environment, and add it to the repository as the Actions secret `RAILWAY_TOKEN` (GitHub → Settings → Secrets and variables → Actions). Only someone with admin on the repository can do that. A leaked token can deploy to production, so create a new one and delete the old one if in doubt. The workflow pins the CLI version (`@railway/cli@5.77.1`); update it deliberately.
+
+**What the Actions deploy does not do:** `railway up --ci` exits when the *build* finishes; it doesn't wait for the health check. A deployment that builds but fails its health check leaves the previous one running, visible in the Railway dashboard (Deployments), not as a red job in GitHub.
 
 ### CI: GitHub Actions (`.github/workflows/ci.yml`)
 
@@ -179,6 +183,7 @@ On every push to `main` and on pull requests:
 
 1. **test** — installs Python deps, runs `make test`
 2. **build-client** — runs `npm ci && npm run build` in `client/`
+3. **deploy** — **only on a push to `main` in `internetarchivecanada/ia-ratings`, and only after 1 and 2 passed**: installs the Railway CLI and runs `railway up` (see **Hosting: Railway**). One deploy at a time (`concurrency`, never cancelled half-way). Pull requests never deploy.
 
 The workflow has `permissions: contents: read`, and each `uses:` is pinned to a full commit SHA (the comment names the tag). To update an action, look up the new tag's commit (`git ls-remote https://github.com/actions/checkout 'refs/tags/v4*'`).
 
@@ -233,7 +238,7 @@ A failure always appears on the admin page (Progress or Rankings and pool, the P
 
 ### Redeploy and production shell
 
-Push to `main` → Railway rebuilds. To redeploy without a code change, use **Redeploy** on the latest deployment in the Railway dashboard.
+Push to `main` → CI → deploy. To redeploy without a code change, re-run the latest **CI** workflow on `main` (GitHub → Actions → the run → **Re-run all jobs**) or use **Redeploy** on the latest deployment in the Railway dashboard.
 
 For one-off production DB work (e.g. creating the first admin), use the Railway CLI's SSH and the bundled tools:
 

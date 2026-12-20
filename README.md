@@ -18,7 +18,7 @@ Sound(track), Appeal; 1–10 each) with an optional comment, and move on. Admins
 films, manage users and roles, browse the database, export ratings as CSV, and back
 up / restore the database from an admin panel inside the app.
 
-Production runs on Railway (new deployment being set up; URL to follow).
+Production runs on Railway at <https://ia-ratings.org>.
 
 ## Features
 
@@ -67,7 +67,7 @@ Production runs on Railway (new deployment being set up; URL to follow).
 | Server | Flask 3 app factory; routes → services → repositories |
 | Database | SQLite (WAL mode), baseline schema created at startup in `server/db.py` |
 | Auth | Flask cookie sessions with a server-side record; magic-link sign-in |
-| Hosting | Railway (Dockerfile build, deploys from GitHub on push to `main`); GitHub Actions CI |
+| Hosting | Railway (Dockerfile build); GitHub Actions runs the tests and then deploys on push to `main` |
 
 ## Running locally
 
@@ -184,9 +184,10 @@ The tool is also in the production image: run them on Railway with `railway ssh`
 
 ## Deployment
 
-Railway is connected to the GitHub repo and deploys every push to `main`.
 GitHub Actions (`.github/workflows/ci.yml`) runs the Python tests and a client
-build on pushes and pull requests.
+build on pushes and pull requests. A push to `main` that passes both is then deployed
+to Railway by the `deploy` job (it needs the repository secret `RAILWAY_TOKEN`, a Railway
+project token); a failing test run blocks the deploy.
 The multi-stage `Dockerfile` builds the client with Node 20 and runs the server on
 Python 3.12 under gunicorn (one worker, eight threads); `railway.toml` sets the `/api/health` health check. The production DB
 lives on a Railway volume at `/data/app.db` (`DB_PATH=/data/app.db`). The new schema can't
