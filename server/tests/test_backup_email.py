@@ -149,9 +149,13 @@ def test_bad_settings_are_refused(mail):
 def test_changing_the_schedule_the_password_or_turning_it_off(mail):
     app, fake, admin = mail
     enable(admin, "weekly")
-    before = app.repos["backup_settings"].get(1)
+    t0 = datetime.now(timezone.utc)
     d = admin.put("/api/admin/backup-email", json={"frequency": "daily"}).get_json()
-    assert d["frequency"] == "daily" and d["enabled"] and d["next_due_at"] != before["next_due_at"].replace(" ", "T") + "Z"
+    t1 = datetime.now(timezone.utc)
+    # The due time moves to the next daily slot. (Not "differs from the weekly one": on a Sunday
+    # after 03:00 UTC the next daily and next weekly slots are the same Monday 03:00.)
+    expected = {next_due("daily", t).strftime("%Y-%m-%dT%H:%M:%SZ") for t in (t0, t1)}
+    assert d["frequency"] == "daily" and d["enabled"] and d["next_due_at"] in expected
     key = app.repos["backup_settings"].get(1)["key_hex"]
     admin.put("/api/admin/backup-email", json={"password": "a brand new password"})
     row = app.repos["backup_settings"].get(1)
