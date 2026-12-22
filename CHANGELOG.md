@@ -1,5 +1,6 @@
 ## Unreleased (branch `ci-node24`)
-- **CI actions moved to their Node 24 releases.** GitHub warned that `actions/checkout` and `actions/setup-node` (v4) run on the deprecated Node 20 and were being forced onto Node 24. `checkout` is now v6.0.2, `setup-node` v6.3.0 and `setup-python` v6.2.0, still pinned to full commit SHAs. The Node version the client is built with (`node-version: "20"`) is a separate setting and is unchanged.
+- **CI actions moved to their Node 24 releases.** GitHub warned that `actions/checkout` and `actions/setup-node` (v4) run on the deprecated Node 20 and were being forced onto Node 24. `checkout` is now v6.0.2, `setup-node` v6.3.0 and `setup-python` v6.2.0, still pinned to full commit SHAs.
+- **The client is now built with Node 26** (the current LTS; Node 20 reached end of life in April 2026): `node-version: "26"` in the build and deploy jobs and `FROM node:26-slim` in the Dockerfile. `vite build` was run under Node 26.15.1 first and builds the same way.
 
 ## Unreleased (branch `reel-style`): the "Reel" look
 A film-site look for every page (dark by default on a dark device, with a matching light theme), built from the mockups. No server or API change.

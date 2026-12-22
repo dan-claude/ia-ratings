@@ -1,5 +1,5 @@
 # Stage 1: build the React client
-FROM node:20-slim AS client-builder
+FROM node:26-slim AS client-builder
 WORKDIR /client
 # The lockfile is copied and `npm ci` used so every build installs exactly the
 # reviewed dependency versions.

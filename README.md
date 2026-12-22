@@ -73,7 +73,7 @@ Production runs on Railway at <https://ia-ratings.org>.
 
 ## Running locally
 
-Requires Python 3.12 (CI and Docker use 3.12) and Node 20.
+Requires Python 3.12 (CI and Docker use 3.12) and Node 26 (the client is built with it in CI and Docker; Vite itself needs 20.19+ or 22.12+).
 
 ### Server
 
@@ -190,7 +190,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the Python tests and a client
 build on pushes and pull requests. A push to `main` that passes both is then deployed
 to Railway by the `deploy` job (it needs the repository secret `RAILWAY_TOKEN`, a Railway
 project token); a failing test run blocks the deploy.
-The multi-stage `Dockerfile` builds the client with Node 20 and runs the server on
+The multi-stage `Dockerfile` builds the client with Node 26 and runs the server on
 Python 3.12 under gunicorn (one worker, eight threads); `railway.toml` sets the `/api/health` health check. The production DB
 lives on a Railway volume at `/data/app.db` (`DB_PATH=/data/app.db`). The new schema can't
 reuse the old production database: set `LEGACY_DB=move-aside` once and the old file is renamed aside

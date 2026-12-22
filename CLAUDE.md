@@ -203,13 +203,13 @@ On every push to `main` and on pull requests:
 2. **build-client** — runs `npm ci && npm run build` in `client/`
 3. **deploy** — **only on a push to `main` in `internetarchivecanada/ia-ratings`, and only after 1 and 2 passed**: installs the Railway CLI and runs `railway up` (see **Hosting: Railway**). One deploy at a time (`concurrency`, never cancelled half-way). Pull requests never deploy.
 
-The workflow has `permissions: contents: read`, and each `uses:` is pinned to a full commit SHA (the comment names the tag); the actions are on their Node 24 releases (`checkout` v6, `setup-node` v6, `setup-python` v6), because GitHub warns when an action still runs on Node 20 (that is separate from the Node version the client is built with, set by `node-version` in the workflow and the Dockerfile). To update an action, look up the new tag's commit (`git ls-remote https://github.com/actions/checkout 'refs/tags/v4*'`).
+The workflow has `permissions: contents: read`, and each `uses:` is pinned to a full commit SHA (the comment names the tag); the actions are on their Node 24 releases (`checkout` v6, `setup-node` v6, `setup-python` v6), because GitHub warns when an action still runs on Node 20 (that is separate from the Node version the client is built with: Node 26, the current LTS, set by `node-version` in the workflow and `FROM node:26-slim` in the Dockerfile; keep the two in step, and Vite needs Node 20.19+ or 22.12+). To update an action, look up the new tag's commit (`git ls-remote https://github.com/actions/checkout 'refs/tags/v4*'`).
 
 ### Dockerfile
 
 Multi-stage build to avoid Python version conflicts:
 
-1. `node:20-slim` stage — builds the React client (`npm run build`)
+1. `node:26-slim` stage — builds the React client (`npm run build`)
 2. `python:3.12-slim` stage — installs Python deps, copies server code and built client `dist/`
 
 **The container runs as an unprivileged user (`app`, uid 10001).** It has to *start* as root so `docker-entrypoint.sh` can `chown` the Railway volume (mounted at `/data`, `DB_PATH=/data/app.db`) and then drop privileges with `setpriv`; if chown or setpriv isn't possible it logs a warning and keeps running as root rather than failing the deploy. Don't add `USER app` to the Dockerfile (the chown would stop working) or set `RAILWAY_RUN_UID`. The client is built with `npm ci` from the committed lockfile.
