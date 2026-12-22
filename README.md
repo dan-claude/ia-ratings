@@ -3,7 +3,7 @@
 A React + Flask + SQLite web app for judging the public-domain films submitted to the
 Public Domain Day film contest (the films are played from archive.org).
 
-> **Status.** The app was rebuilt in three rounds (and a fourth, watch parties, is on the `watch-parties` branch and not yet live). Round 1: a clean database schema, the three roles
+> **Status.** The app was rebuilt in three rounds (and a fourth, watch parties, which is now live). Round 1: a clean database schema, the three roles
 > (admin / reviewer / judge), hard-coded rating categories, per-person film assignments, sign-in by invite
 > (magic link), the spreadsheet import, distribution and progress views, the new rating screen, rankings
 > and the judges' pool, judge results and dark mode. Round 2: separate ratings per round, editable scores,
