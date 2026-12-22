@@ -1,3 +1,6 @@
+## Unreleased (branch `ci-node24`)
+- **CI actions moved to their Node 24 releases.** GitHub warned that `actions/checkout` and `actions/setup-node` (v4) run on the deprecated Node 20 and were being forced onto Node 24. `checkout` is now v6.0.2, `setup-node` v6.3.0 and `setup-python` v6.2.0, still pinned to full commit SHAs. The Node version the client is built with (`node-version: "20"`) is a separate setting and is unchanged.
+
 ## Unreleased (branch `reel-style`): the "Reel" look
 A film-site look for every page (dark by default on a dark device, with a matching light theme), built from the mockups. No server or API change.
 
