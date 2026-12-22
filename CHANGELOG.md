@@ -1,3 +1,6 @@
+## Unreleased (branch `thumbnails`)
+- **Film cards show archive.org's own thumbnail.** My films and My ranked films now use the picture archive.org keeps for each item (a small landscape frame) instead of a card drawn from the title; the cards are landscape to suit it. An item with no thumbnail (archive.org answers with a stock "not found" picture, which the page recognises by its size) or an image that fails to load falls back to the drawn card. The browser fetches the pictures from archive.org directly, as it already does for the player. No server change.
+
 ## Unreleased (branch `topbar-account`)
 - **The top bar stays on one line.** The signed-in address, the role pills and Logout moved into a small account menu (the round initial at the right of the bar; Escape or a click elsewhere closes it), beside the place switcher and the theme button. Before, they didn't fit next to the page buttons on a normal screen and wrapped onto a second row.
 

@@ -1332,9 +1332,27 @@ function hueOf(text) {
   return (h >>> 0) % 360
 }
 
+// archive.org's own thumbnail for the item (a small landscape frame, 180 x 124). For an item with no thumbnail the
+// service answers with a 160 x 110 "not found" picture, which is recognised by its size and replaced by the drawn card.
+const NOT_FOUND_SIZE = [160, 110]
+
 function Poster({ film, badge, mini }) {
+  const [missing, setMissing] = useState(false)
+  const [loaded, setLoaded] = useState(false)
+  const src = film.identifier ? `https://archive.org/services/img/${encodeURIComponent(film.identifier)}` : null
+  const showImg = !!src && !missing
   return (
-    <div className={`poster${mini ? ' mini' : ''}`} style={{ '--h': hueOf(film.identifier || film.title) }}>
+    <div className={`poster${mini ? ' mini' : ''}${showImg && loaded ? ' has-img' : ''}`} style={{ '--h': hueOf(film.identifier || film.title) }}>
+      {showImg && (
+        <img
+          className="p-img" src={src} alt="" loading="lazy" referrerPolicy="no-referrer"
+          onLoad={(e) => {
+            const { naturalWidth: w, naturalHeight: h } = e.currentTarget
+            if (w === NOT_FOUND_SIZE[0] && h === NOT_FOUND_SIZE[1]) setMissing(true); else setLoaded(true)
+          }}
+          onError={() => setMissing(true)}
+        />
+      )}
       {badge}
       <span className="p-title">{film.title}</span>
     </div>
