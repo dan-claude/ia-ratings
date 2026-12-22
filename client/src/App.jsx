@@ -1449,6 +1449,33 @@ function currentTheme() {
   return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
 }
 
+// The person's own corner of the top bar: their address, their roles in this place and Logout, in a small menu.
+function AccountMenu({ email, roles, onLogout }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    const close = (e) => { if (ref.current && ref.current.open && !ref.current.contains(e.target)) ref.current.open = false }
+    const esc = (e) => { if (e.key === 'Escape' && ref.current) ref.current.open = false }
+    document.addEventListener('click', close)
+    document.addEventListener('keydown', esc)
+    return () => { document.removeEventListener('click', close); document.removeEventListener('keydown', esc) }
+  }, [])
+  return (
+    <details className="account" ref={ref}>
+      <summary aria-label={`Account menu for ${email}`}>
+        <span className="avatar" aria-hidden="true">{(email || '?')[0].toUpperCase()}</span>
+        <span className="caret" aria-hidden="true" />
+      </summary>
+      <div className="account-panel">
+        <div className="account-email">{email}</div>
+        <div className="roles" aria-label={`Your roles here: ${roles.length ? roles.join(', ') : 'none'}`}>
+          {roles.length === 0 ? <span className="pill warn">no role yet</span> : roles.map((r) => <span key={r} className="pill">{r}</span>)}
+        </div>
+        <button onClick={onLogout}>Logout</button>
+      </div>
+    </details>
+  )
+}
+
 // The card the signed-out pages sit in.
 function SignedOutShell({ children }) {
   return (
@@ -1993,14 +2020,8 @@ export default function App() {
         </nav>
         <div className="tools">
           <PlaceSwitcher places={me.places || []} party={party} onChange={(id) => navigate(hashFor(id, ''))} />
-          <span className="roles" aria-label={`Your roles here: ${shownRoles.length ? shownRoles.join(', ') : 'none'}`}>
-            {shownRoles.length === 0
-              ? <span className="pill warn">no role yet</span>
-              : shownRoles.map((r) => <span key={r} className="pill">{r}</span>)}
-          </span>
-          <span title="Signed in as">{me.email}</span>
           <ThemeToggle />
-          <button onClick={logout}>Logout</button>
+          <AccountMenu email={me.email} roles={shownRoles} onLogout={logout} />
         </div>
       </div>
       </div></div>
