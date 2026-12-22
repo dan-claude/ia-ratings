@@ -25,16 +25,20 @@ export function PlaceSwitcher({ places, party, onChange }) {
 export function PlaceBanner({ name, isMain, closed, actingAsAdmin }) {
   if (isMain) return null
   return (
-    <div style={{ marginTop: 10 }}>
-      <div style={{ fontSize: 14, color: 'var(--text-2)' }}>Watch party: <strong>{name}</strong></div>
+    <div>
+      <div className="banner party">
+        <strong>{name}</strong>
+        <span style={{ color: 'var(--muted)' }}>Watch party</span>
+        {closed && <span className="pill warn">Closed</span>}
+      </div>
       {actingAsAdmin && (
-        <div role="status" style={{ marginTop: 6, padding: '6px 12px', border: '1px solid var(--info-border)', background: 'var(--info-bg)', borderRadius: 8, fontSize: 14 }}>
-          You are acting as admin of <strong>{name}</strong>. Everything you do here applies to this party only.
+        <div role="status" className="banner" style={{ marginTop: 8, borderColor: 'var(--info-border)', background: 'var(--info-bg)', fontSize: 14 }}>
+          <span>You are acting as admin of <b>{name}</b>. Everything you do here applies to this party only.</span>
         </div>
       )}
       {closed && (
-        <div role="status" style={{ marginTop: 6, padding: '8px 12px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8, fontSize: 14 }}>
-          <strong>This watch party is closed.</strong> It can be looked at and downloaded from, but nothing can be changed until the site admin reopens it.
+        <div role="status" className="banner closed" style={{ marginTop: 8, fontSize: 14 }}>
+          <span><b>This watch party is closed.</b> It can be looked at and downloaded from, but nothing can be changed until the site admin reopens it.</span>
         </div>
       )}
     </div>

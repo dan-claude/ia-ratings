@@ -753,8 +753,8 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
       <div className="admin-main">
         {PAGE_INTRO[tab] && (
           <>
-            <h3 style={{ margin: '0 0 2px' }}>{PAGE_INTRO[tab][0]}</h3>
-            <p style={{ margin: '0 0 14px', color: 'var(--muted-2)', fontSize: 14 }}>{PAGE_INTRO[tab][1]}</p>
+            <h2 className="admin-title">{PAGE_INTRO[tab][0]}</h2>
+            <p className="admin-sub">{PAGE_INTRO[tab][1]}</p>
           </>
         )}
 
@@ -1322,53 +1322,68 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
 // ---------------------------------------------------------------------------
 // A person's own ranked films: one block per round they hold films in (Reviewing; Judges' pool), each
 // ranked on its own and never mixed. Shown from "My ranked films" and after a judge's last film.
+// A poster drawn from the title (a colour taken from the identifier), until real thumbnails are used.
+function hueOf(text) {
+  let h = 2166136261
+  for (const ch of String(text || '')) h = Math.imul(h ^ ch.charCodeAt(0), 16777619)
+  h ^= h >>> 13
+  h = Math.imul(h, 0x5bd1e995)
+  h ^= h >>> 15
+  return (h >>> 0) % 360
+}
+
+function Poster({ film, badge, mini }) {
+  return (
+    <div className={`poster${mini ? ' mini' : ''}`} style={{ '--h': hueOf(film.identifier || film.title) }}>
+      {badge}
+      <span className="p-title">{film.title}</span>
+    </div>
+  )
+}
+
 function ResultsScreen({ results, categories, onBack }) {
   const { link, api } = usePlace()
   const rounds = results.rounds || []
-  const chip = { fontSize: 12, borderRadius: 10, padding: '1px 8px', background: 'var(--chip-assigned-bg)', color: 'var(--chip-assigned-fg)' }
+  const chip = { fontSize: 12, borderRadius: 999, padding: '1px 10px', background: 'var(--chip-assigned-bg)', color: 'var(--chip-assigned-fg)' }
   return (
-    <div style={{ marginTop: 14 }}>
-      <h3 style={{ margin: '0 0 4px' }}>Your ranked films</h3>
-      <div style={{ fontSize: 14, color: 'var(--text-2)', marginBottom: 10 }}>
-        These are your own scores and comments; nobody else can see them here. Each round is ranked on its own.
-      </div>
-      <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
-        {rounds.length > 1 && <a href={api('/api/me/results.csv')} style={{ fontSize: 14 }}>⬇ Download all rounds (CSV)</a>}
-        {onBack && <button onClick={onBack}>Back to rating</button>}
+    <div>
+      <div className="page-head">
+        <div>
+          <h2>My ranked films</h2>
+          <p>Your own scores and comments; nobody else can see them here. Each round is ranked on its own.</p>
+        </div>
+        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          {rounds.length > 1 && <a className="button" href={api('/api/me/results.csv')} style={{ textDecoration: 'none', color: 'var(--text)' }}>Download all rounds (CSV)</a>}
+          {onBack && <button onClick={onBack}>Back to rating</button>}
+        </div>
       </div>
       {rounds.length === 0 ? (
         <p>You haven't rated any films yet. <a href={link('#/')}>Start rating</a></p>
       ) : rounds.map((b) => (
-        <div key={b.round} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, marginBottom: 14 }}>
-          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
-            <strong>{b.label}</strong>
+        <div key={b.round} className="rank-card">
+          <div className="rank-head" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0 }}>{b.label}</h3>
             <span style={chip}>{b.rated} of {b.assigned} rated</span>
             {b.locked && <span style={chip} title="The finalists were chosen from the reviewing scores">locked: the finalists were chosen</span>}
-            {b.films.length > 0 && <a href={api(`/api/me/results.csv?round=${b.round}`)} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>}
+            {b.films.length > 0 && <a href={api(`/api/me/results.csv?round=${b.round}`)} style={{ fontSize: 13, marginLeft: 'auto' }}>Download CSV</a>}
           </div>
-          {b.films.length === 0 ? <p style={{ color: 'var(--muted)', margin: '6px 0 0' }}>You haven't rated any of these films yet. <a href={link('#/')}>Start rating</a></p> : (
-            <div style={{ overflowX: 'auto' }}>
-              <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 14 }}>
-                <thead>
-                  <tr>
-                    <th>rank</th><th>film</th>
-                    {categories.map((c) => <th key={c.key}>{c.label}</th>)}
-                    <th>total</th><th>your comment</th><th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {b.films.map((f) => (
-                    <tr key={f.identifier}>
-                      <td>{f.rank}</td>
-                      <td><a href={f.archiveUrl} target="_blank" rel="noreferrer">{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
-                      {categories.map((c) => <td key={c.key}>{f.scores[c.key]}</td>)}
-                      <td><strong>{f.total}</strong></td>
-                      <td style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxWidth: 360 }}>{f.comment}</td>
-                      <td style={{ whiteSpace: 'nowrap' }}><a href={filmHref({ identifier: f.identifier, round: b.round }, link)}>{b.locked ? 'View' : 'Edit'}</a></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          {b.films.length === 0 ? <p style={{ color: 'var(--muted)', margin: '6px 0 12px' }}>You haven't rated any of these films yet. <a href={link('#/')}>Start rating</a></p> : (
+            <div>
+              {b.films.map((f) => (
+                <div key={f.identifier} className={`rank${f.rank <= 3 ? ' top' : ''}`}>
+                  <div className="n">{f.rank}</div>
+                  <Poster film={f} mini />
+                  <div style={{ minWidth: 0 }}>
+                    <h3><a href={f.archiveUrl} target="_blank" rel="noreferrer" style={{ color: 'inherit', textDecoration: 'none' }}>{f.title}</a></h3>
+                    {f.creator && <div className="by">by {f.creator}</div>}
+                    <div className="mine">
+                      {categories.map((c) => <span key={c.key} style={{ '--cat': `var(--cat-${c.key}, var(--accent))` }}>{c.label} <b>{f.scores[c.key]}</b></span>)}
+                    </div>
+                    {f.comment ? <div style={{ marginTop: 6, fontSize: 13, color: 'var(--muted-2)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxWidth: 560 }}>{f.comment}</div> : null}
+                  </div>
+                  <div className="tot">{f.total}<a href={filmHref({ identifier: f.identifier, round: b.round }, link)}>{b.locked ? 'View' : 'Edit scores'}</a></div>
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -1434,6 +1449,21 @@ function currentTheme() {
   return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'
 }
 
+// The card the signed-out pages sit in.
+function SignedOutShell({ children }) {
+  return (
+    <div className="signed-out">
+      <div className="signed-out-card">
+        <div className="signed-out-head">
+          <h2 className="brand"><span className="dots" aria-hidden="true"><i /><i /><i /></span>IA Film Rater</h2>
+          <ThemeToggle />
+        </div>
+        {children}
+      </div>
+    </div>
+  )
+}
+
 function ThemeToggle() {
   const [theme, setTheme] = useState(currentTheme)
   function toggle() {
@@ -1449,9 +1479,13 @@ function ThemeToggle() {
       onClick={toggle}
       aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
       title={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-      style={{ fontSize: 18, lineHeight: 1, padding: '4px 8px' }}
+      style={{ lineHeight: 0, padding: '7px 9px' }}
     >
-      {dark ? '☀️' : '🌙'}
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        {dark
+          ? <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" /></>
+          : <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />}
+      </svg>
     </button>
   )
 }
@@ -1547,39 +1581,50 @@ function RoundChip({ judges }) {
   )
 }
 
+const FILM_FILTERS = [['all', 'All'], ['assigned', 'Not opened'], ['seen', 'Opened'], ['rated', 'Rated']]
+const STATUS_WORDS = { assigned: 'Not opened', seen: 'Opened', rated: 'Rated' }
+
 function MyFilmsScreen({ films, roles, watchTime }) {
   const { link } = usePlace()
   const bothRoles = roles.includes('reviewer') && roles.includes('judge')
-  const [onlyOpen, setOnlyOpen] = useState(false)
+  const [filter, setFilter] = useState('all')
   const count = (st) => films.filter((f) => f.status === st).length
-  const shown = onlyOpen ? films.filter((f) => f.status !== 'rated') : films
+  const shown = filter === 'all' ? films : films.filter((f) => f.status === filter)
   return (
-    <div style={{ marginTop: 14 }}>
-      <h3 style={{ margin: '0 0 4px' }}>My films</h3>
-      <div style={{ fontSize: 14, color: 'var(--text-2)', marginBottom: 8 }}>
-        {films.length} film{films.length === 1 ? '' : 's'}: {count('rated')} rated, {count('seen')} opened, {count('assigned')} not opened.
-        Open any film to rate it, or to change a rating. <a href={link('#/')}>Rate the next film</a>
+    <div>
+      <div className="page-head">
+        <div>
+          <h2>My films</h2>
+          <p>
+            {films.length} film{films.length === 1 ? '' : 's'}: {count('rated')} rated, {count('seen')} opened, {count('assigned')} not opened.
+            {' '}Open any film to rate it, or to change a rating. <a href={link('#/')}>Rate the next film</a>
+          </p>
+        </div>
       </div>
       <RoundProgress rounds={roundsOf(films)} named={bothRoles} watchTime={watchTime} />
       {films.length === 0 ? <p style={{ color: 'var(--muted)' }}>No films have been assigned to you yet.</p> : (
         <>
-          <label style={{ fontSize: 13, display: 'block', marginBottom: 8 }}>
-            <input type="checkbox" checked={onlyOpen} onChange={(e) => setOnlyOpen(e.target.checked)} /> Only films I haven't rated
-          </label>
-          <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 15, maxWidth: 760 }}>
-            <thead><tr><th>film</th>{bothRoles && <th>round</th>}<th>status</th></tr></thead>
-            <tbody>
-              {shown.map((f) => (
-                <tr key={`${f.identifier}:${f.round}`}>
-                  <td><a href={filmHref(f, link)}>{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
-                  {bothRoles && <td><RoundChip judges={f.round === 'judges'} /></td>}
-                  <td><StatusChip status={f.status} />{f.locked && <span style={{ marginLeft: 6, fontSize: 12, color: 'var(--muted)' }} title="The finalists have been chosen, so reviewing scores can't be changed">locked</span>}</td>
-                </tr>
-              ))}
-              {shown.length === 0 && <tr><td colSpan={bothRoles ? 3 : 2} style={{ color: 'var(--muted)' }}>You have rated every film.</td></tr>}
-            </tbody>
-          </table>
-          {bothRoles && <div style={{ fontSize: 13, color: 'var(--muted-2)', marginTop: 8 }}>A finalist film is listed twice: once for reviewing and once for judging. Each is rated on its own and the two are never added together.</div>}
+          <div className="filters" role="group" aria-label="Show films">
+            {FILM_FILTERS.map(([key, label]) => (
+              <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}>{label}</button>
+            ))}
+          </div>
+          <div className="poster-grid">
+            {shown.map((f) => (
+              <a key={`${f.identifier}:${f.round}`} className="tile" href={filmHref(f, link)}>
+                <Poster film={f} badge={f.status === 'rated' ? <em className="badge">Rated</em> : f.status === 'seen' ? <em className="badge open">Opened</em> : null} />
+                <div className="cap">
+                  {f.title}
+                  <small>
+                    {f.creator ? `by ${f.creator} · ` : ''}{STATUS_WORDS[f.status] || f.status}{f.locked ? ' · locked' : ''}
+                  </small>
+                  {bothRoles && <span style={{ display: 'inline-block', marginTop: 4 }}><RoundChip judges={f.round === 'judges'} /></span>}
+                </div>
+              </a>
+            ))}
+          </div>
+          {shown.length === 0 && <p style={{ color: 'var(--muted)' }}>No films match. {filter === 'assigned' ? 'You have opened every film.' : ''}</p>}
+          {bothRoles && <div style={{ fontSize: 13, color: 'var(--muted-2)', marginTop: 14 }}>A finalist film is listed twice: once for reviewing and once for judging. Each is rated on its own and the two are never added together.</div>}
         </>
       )}
     </div>
@@ -1898,14 +1943,14 @@ export default function App() {
   const rated = film?.status === 'rated'
   const allChosen = !!film?.identifier && categories.length > 0 && categories.every((c) => Number.isInteger(scores[c.key]))
   const total = categories.reduce((sum, c) => sum + (scores[c.key] || 0), 0)
+  const maxTotal = categories.reduce((sum, c) => sum + c.max, 0) || 1
   // The person's other copy of this film (a pool film is rated once in each round), for the locked banner.
   const judgingCopy = locked && film && myFilmList ? myFilmList.find((f) => f.identifier === film.identifier && f.round === 'judges') : null
 
   // Also when someone is already signed in: opening a new link means they want to switch accounts.
   if (window.location.pathname === '/signin' && (!me || signinToken)) {
     return (
-      <div style={{ padding: 20, maxWidth: 520 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><h2>IA Film Rater</h2><ThemeToggle /></div>
+      <SignedOutShell>
         {signinToken ? (
           <>
             <p style={{ marginTop: 0 }}>You've been invited to rate films. Press the button to sign in on this device.</p>
@@ -1917,89 +1962,50 @@ export default function App() {
           <p style={{ marginTop: 0 }}>This sign-in link is incomplete. Open the whole link from your invitation again, or ask an administrator for a new one.</p>
         )}
         {!signinToken ? <RequestLinkForm /> : null}
-      </div>
+      </SignedOutShell>
     )
   }
 
   if (!me) {
     return (
-      <div style={{ padding: 20, maxWidth: 520 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}><h2>IA Film Rater</h2><ThemeToggle /></div>
+      <SignedOutShell>
         {meLoaded ? (
           <p style={{ marginTop: 0 }}>
             Sign-in is by invitation. Open the personal sign-in link an administrator sent you.
           </p>
         ) : null}
         {meLoaded ? <RequestLinkForm /> : null}
-      </div>
+      </SignedOutShell>
     )
   }
 
   return (
     <PlaceContext.Provider value={placeValue}>
-    <div style={{ padding: 20, maxWidth: 980 }}>
-      <style>{`
-        .grid-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-        .grid-table th { text-align: left; font-weight: 600; border-bottom: 2px solid var(--border); padding: 10px 8px; }
-        .grid-table td { border-bottom: 1px solid var(--border-soft); padding: 10px 8px; vertical-align: middle; }
-        .admin-shell { display: grid; grid-template-columns: 190px minmax(0, 1fr); margin-top: 12px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-        .admin-nav { background: var(--surface-alt); padding: 10px 8px; border-right: 1px solid var(--border); }
-        .admin-nav-group { font-size: 11px; color: var(--muted); margin: 12px 8px 4px; }
-        .admin-nav a { display: block; padding: 6px 10px; border-radius: 6px; color: var(--text-2); text-decoration: none; border: 1px solid transparent; }
-        .admin-nav a.on { background: var(--surface); color: var(--text); font-weight: 600; border-color: var(--border); }
-        .admin-main { padding: 16px; min-width: 0; }
-        @media (max-width: 768px) {
-          .admin-shell { grid-template-columns: 1fr; }
-          .admin-nav { border-right: 0; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 4px; }
-          .admin-nav-group { display: none; }
-        }
-        .btn-primary { padding: 10px 14px; }
-        .btn-primary[disabled] { opacity: 0.5; cursor: not-allowed; }
-        .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-        .film-panel { margin-top: 14px; max-width: 900px; }
-        .film-title { margin: 0 0 4px; font-size: 24px; }
-        .film-section { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--border-soft); border-radius: 10px; background: var(--surface-alt); color: var(--text); white-space: pre-wrap; word-break: break-word; overflow-wrap: break-word; }
-        .film-section h4 { margin: 0 0 4px; font-size: 14px; }
-        .player { width: 100%; aspect-ratio: 16/9; border: 0; margin: 12px 0 16px; }
-        .category { margin: 18px 0; }
-        .category h4 { margin: 0; font-size: 17px; }
-        .category .cat-desc { font-weight: 700; margin: 2px 0 8px; }
-        .scale { display: flex; flex-wrap: wrap; gap: 6px; }
-        .scale button { min-width: 42px; padding: 8px 0; font-size: 16px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; }
-        .scale button.chosen { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 700; }
-        .scale button[disabled] { cursor: not-allowed; opacity: 0.7; }
-        .anchors { font-size: 13px; color: var(--muted-2); margin-top: 6px; }
-        .total { font-size: 18px; margin: 14px 0 4px; min-height: 28px; }
-        .comment-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-top: 20px; }
-        .comment-head h4 { margin: 0; font-size: 17px; }
-        .comment-head small { color: var(--muted-2); }
-        @media (max-width: 768px) {
-          .grid-table, .grid-table thead, .grid-table tbody, .grid-table th, .grid-table td, .grid-table tr { display: block; }
-          .grid-table thead { display: none; }
-          .grid-table tr { border: 1px solid var(--border-soft); border-radius: 10px; margin-bottom: 10px; padding: 10px; }
-          .grid-table td { border: 0; padding: 6px 0; }
-        }
-      `}</style>
-
-      <div className="topbar" style={{ flexWrap: 'wrap' }}>
-        <h2 style={{ margin: 0 }}>IA Film Rater</h2>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <ThemeToggle />
-          <span style={{ fontSize: 14, color: 'var(--text-2)' }}>{me.email}</span>
+    <div>
+      <div className="bar-wrap"><div className="frame">
+      <div className="topbar">
+        <h2 className="brand"><span className="dots" aria-hidden="true"><i /><i /><i /></span>IA Film Rater</h2>
+        <nav className="mainnav" aria-label="Pages">
+          {canRate && <button onClick={() => navigate(link(''))} aria-current={route.view === 'rate' ? 'page' : undefined}>Rate</button>}
+          {canRate && <button onClick={() => navigate(link('#/films'))} aria-current={route.view === 'films' ? 'page' : undefined}>My films</button>}
+          {canRate && <button onClick={() => navigate(link('#/results'))} aria-current={route.view === 'results' ? 'page' : undefined}>My ranked films</button>}
+          {isHost && <button onClick={() => navigate(link('#/admin'))} aria-current={route.view === 'admin' ? 'page' : undefined}>Admin</button>}
+        </nav>
+        <div className="tools">
           <PlaceSwitcher places={me.places || []} party={party} onChange={(id) => navigate(hashFor(id, ''))} />
-          <span aria-label={`Your roles here: ${shownRoles.length ? shownRoles.join(', ') : 'none'}`} style={{ display: 'inline-flex', gap: 4 }}>
+          <span className="roles" aria-label={`Your roles here: ${shownRoles.length ? shownRoles.join(', ') : 'none'}`}>
             {shownRoles.length === 0
-              ? <span style={{ background: 'var(--warn-bg)', color: 'var(--warn)', border: '1px solid var(--warn-border)', borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>no role yet</span>
-              : shownRoles.map((r) => <span key={r} style={{ background: 'var(--badge-bg)', color: 'var(--text)', borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>{r}</span>)}
+              ? <span className="pill warn">no role yet</span>
+              : shownRoles.map((r) => <span key={r} className="pill">{r}</span>)}
           </span>
-          {isHost && <button onClick={() => navigate(link('#/admin'))} disabled={route.view === 'admin'}>Admin</button>}
-          {canRate && <button onClick={() => navigate(link(''))} disabled={route.view === 'rate'}>Rate</button>}
-          {canRate && <button onClick={() => navigate(link('#/films'))} disabled={route.view === 'films'}>My films</button>}
-          {canRate && <button onClick={() => navigate(link('#/results'))} disabled={route.view === 'results'}>My ranked films</button>}
+          <span title="Signed in as">{me.email}</span>
+          <ThemeToggle />
           <button onClick={logout}>Logout</button>
         </div>
       </div>
+      </div></div>
 
+      <div className="frame">
       <PlaceBanner name={placeName} isMain={isMain} closed={closed} actingAsAdmin={!isMain && isSiteAdmin && !roles.includes('host')} />
       {!placeKnown ? (
         <div role="alert" style={{ marginTop: 14, padding: '12px 14px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8, maxWidth: 620 }}>
@@ -2038,112 +2044,121 @@ export default function App() {
       {flash && inRateView ? <div role="status" style={{ marginTop: 12, color: 'var(--chip-seen-fg)' }}>{flash}</div> : null}
 
       {film && inRateView ? (
-        <div className="film-panel">
-          {myFilmList && <RoundProgress rounds={roundsOf(myFilmList)} named={roles.includes('reviewer') && roles.includes('judge')} watchTime={watchTime} />}
-          <h3 className="film-title">
-            <a href={film.archiveUrl} target="_blank" rel="noreferrer">{film.title}</a>
-            {film.creator ? <span style={{ fontWeight: 400 }}> by {film.creator}</span> : null}
-            {roles.includes('reviewer') && roles.includes('judge') && film.round && <span style={{ marginLeft: 10, verticalAlign: 'middle' }}><RoundChip judges={film.round === 'judges'} /></span>}
-          </h3>
+        <div className="rate">
+          <div className="rate-main" style={{ minWidth: 0 }}>
+            {myFilmList && <RoundProgress rounds={roundsOf(myFilmList)} named={roles.includes('reviewer') && roles.includes('judge')} watchTime={watchTime} />}
+            <h3 className="film-title">
+              <a href={film.archiveUrl} target="_blank" rel="noreferrer" style={{ color: 'inherit', textDecoration: 'none' }}>{film.title}</a>
+              {roles.includes('reviewer') && roles.includes('judge') && film.round && <span style={{ marginLeft: 12, verticalAlign: 'middle', fontFamily: 'var(--font-body)', letterSpacing: 0 }}><RoundChip judges={film.round === 'judges'} /></span>}
+            </h3>
+            {film.creator ? <p className="film-by">by {film.creator}</p> : null}
 
-          {film.description ? (
-            <div className="film-section">{linkifyText(film.description)}</div>
-          ) : null}
-          {film.publicDomainWorks ? (
-            <div className="film-section"><h4>List of public domain works used</h4>{linkifyText(film.publicDomainWorks)}</div>
-          ) : null}
-          {film.aiDisclosure ? (
-            <div className="film-section"><h4>AI disclosure</h4>{linkifyText(film.aiDisclosure)}</div>
-          ) : null}
+            {film.embedUrl ? (
+              <iframe className="player" src={film.embedUrl} allowFullScreen title={film.title} />
+            ) : null}
 
-          {film.embedUrl ? (
-            <iframe className="player" src={film.embedUrl} allowFullScreen title={film.title} />
-          ) : null}
-
-          {saved?.kind === 'next' ? (
-            <div role="status" style={{ margin: '10px 0', padding: '8px 12px', border: '1px solid var(--ok-border)', background: 'var(--ok-bg)', borderRadius: 8 }}>
-              Saved <strong>{saved.title}</strong> ({saved.total}) · <a href={saved.href}>Change</a>
-            </div>
-          ) : null}
-          {locked ? (
-            <div role="status" style={{ margin: '10px 0', padding: '10px 14px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8 }}>
-              {closed
-                ? <><strong>This watch party is closed.</strong> You can look at {rated ? 'your scores' : 'this film'}, but nothing can be {rated ? 'changed' : 'rated'} any more.</>
-                : <><strong>Reviewing is closed.</strong> The finalists have been chosen, so {rated ? 'these scores' : 'this film'} can't be {rated ? 'changed' : 'rated'}.</>}
-              {judgingCopy ? <> This film is also a finalist: your judging copy is separate. <a href={filmHref(judgingCopy, link)}>Open the judging copy</a></> : null}
-            </div>
-          ) : rated ? (
-            <div role="status" style={{ margin: '10px 0', padding: '8px 12px', border: '1px solid var(--ok-border)', background: 'var(--ok-bg)', borderRadius: 8 }}>
-              You rated this film. You can change your scores{film.round === 'judges' ? '' : " until the finalists are chosen"}.
-            </div>
-          ) : null}
-
-          {categories.map((c) => (
-            <div className="category" key={c.key}>
-              <h4>{c.label}</h4>
-              <div className="cat-desc">{c.description}</div>
-              <div className="scale" role="group" aria-label={`Score for ${c.label}`}>
-                {Array.from({ length: c.max - c.min + 1 }, (_, i) => c.min + i).map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    className={scores[c.key] === n ? 'chosen' : ''}
-                    aria-pressed={scores[c.key] === n}
-                    disabled={submitting || locked}
-                    onClick={() => { setSaved((cur) => (cur?.kind === 'update' ? null : cur)); setScores((prev) => ({ ...prev, [c.key]: n })) }}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-              <div className="anchors">
-                {Object.entries(c.anchors || {}).map(([n, label]) => `${label} (${n})`).join(', ')}
-              </div>
-            </div>
-          ))}
-
-          <div className="total" aria-live="polite">
-            {allChosen
-              ? <>Your score: <strong>{categories.map((c) => scores[c.key]).join(' + ')} = {total}</strong></>
-              : <span style={{ color: 'var(--muted)', fontSize: 14 }}>Choose a score in every category to see your total.</span>}
+            {film.description ? (
+              <div className="film-section">{linkifyText(film.description)}</div>
+            ) : null}
+            {film.publicDomainWorks ? (
+              <div className="film-section"><h4>List of public domain works used</h4>{linkifyText(film.publicDomainWorks)}</div>
+            ) : null}
+            {film.aiDisclosure ? (
+              <div className="film-section"><h4>AI disclosure</h4>{linkifyText(film.aiDisclosure)}</div>
+            ) : null}
           </div>
 
-          <div className="comment-head">
-            <h4>Comments on Film</h4>
-            <small>(May be used in presentation)</small>
-          </div>
-          <textarea
-            value={comment}
-            onChange={(e) => { setSaved((cur) => (cur?.kind === 'update' ? null : cur)); setComment(e.target.value.slice(0, 1000)) }}
-            rows={5}
-            disabled={submitting}
-            readOnly={locked}
-            aria-label="Comments on Film"
-            style={{ display: 'block', width: '100%', boxSizing: 'border-box', font: 'inherit', padding: 8, marginTop: 6 }}
-          />
-          {!locked && <div style={{ fontSize: 12, color: 'var(--muted)' }}>{comment.length} / 1000</div>}
+          <aside className="rate-side" aria-label="Your scores">
+            {saved?.kind === 'next' ? (
+              <div role="status" className="saved-note" style={{ marginBottom: 14 }}>
+                Saved <strong>{saved.title}</strong> ({saved.total}) · <a href={saved.href}>Change</a>
+              </div>
+            ) : null}
+            {locked ? (
+              <div role="status" style={{ margin: '0 0 14px', padding: '10px 14px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8 }}>
+                {closed
+                  ? <><strong>This watch party is closed.</strong> You can look at {rated ? 'your scores' : 'this film'}, but nothing can be {rated ? 'changed' : 'rated'} any more.</>
+                  : <><strong>Reviewing is closed.</strong> The finalists have been chosen, so {rated ? 'these scores' : 'this film'} can't be {rated ? 'changed' : 'rated'}.</>}
+                {judgingCopy ? <> This film is also a finalist: your judging copy is separate. <a href={filmHref(judgingCopy, link)}>Open the judging copy</a></> : null}
+              </div>
+            ) : rated ? (
+              <div role="status" className="saved-note" style={{ marginBottom: 14 }}>
+                You rated this film. You can change your scores{film.round === 'judges' ? '' : ' until the finalists are chosen'}.
+              </div>
+            ) : null}
 
-          {locked ? (
-            <div style={{ marginTop: 14 }}><a href={link('#/films')}>Back to my films</a> · <a href={link('#/')}>Rate the next film</a></div>
-          ) : (
-            <div style={{ marginTop: 14 }}>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10 }}>
-                {saved?.kind === 'update' ? <span role="status" style={{ color: 'var(--ok)', fontSize: 14 }}>Saved just now ({saved.total})</span> : null}
-                {rated ? <a href={link('#/')} style={{ fontSize: 14 }}>Next film</a> : null}
-                <button className="btn-primary" onClick={submit} disabled={!allChosen || submitting}>
+            <div className="score-sum" aria-live="polite">
+              <div className="total" style={{ '--p': Math.round((total / maxTotal) * 100) }}><b>{total}<em>/{maxTotal}</em></b></div>
+              <div>
+                <div style={{ fontSize: 12, letterSpacing: '.1em', textTransform: 'uppercase', color: 'var(--muted)', fontWeight: 500 }}>Your score</div>
+                <div style={{ fontWeight: 500 }}>
+                  {allChosen ? <>{categories.map((c) => scores[c.key]).join(' + ')} = <strong>{total}</strong></> : <span style={{ color: 'var(--muted)' }}>Choose a score in every category.</span>}
+                </div>
+              </div>
+            </div>
+
+            {categories.map((c) => (
+              <div className="category" key={c.key} style={{ '--cat': `var(--cat-${c.key}, var(--accent))` }}>
+                <h4>{c.label}</h4>
+                <div className="cat-desc">{c.description}</div>
+                <div className="scale" role="group" aria-label={`Score for ${c.label}`}>
+                  {Array.from({ length: c.max - c.min + 1 }, (_, i) => c.min + i).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={scores[c.key] === n ? 'chosen' : ''}
+                      aria-pressed={scores[c.key] === n}
+                      disabled={submitting || locked}
+                      onClick={() => { setSaved((cur) => (cur?.kind === 'update' ? null : cur)); setScores((prev) => ({ ...prev, [c.key]: n })) }}
+                    >
+                      {n}
+                    </button>
+                  ))}
+                </div>
+                <div className="anchors">
+                  {Object.entries(c.anchors || {}).map(([n, label]) => <span key={n}>{label} ({n})</span>)}
+                </div>
+              </div>
+            ))}
+
+            <div className="comment-head">
+              <h4>Comments on Film</h4>
+              <small>(May be used in presentation)</small>
+            </div>
+            <textarea
+              value={comment}
+              onChange={(e) => { setSaved((cur) => (cur?.kind === 'update' ? null : cur)); setComment(e.target.value.slice(0, 1000)) }}
+              rows={5}
+              disabled={submitting}
+              readOnly={locked}
+              aria-label="Comments on Film"
+              style={{ display: 'block', marginTop: 6 }}
+            />
+            {!locked && <div style={{ fontSize: 12, color: 'var(--muted)', textAlign: 'right' }}>{comment.length} / 1000</div>}
+
+            {locked ? (
+              <div style={{ marginTop: 14 }}><a href={link('#/films')}>Back to my films</a> · <a href={link('#/')}>Rate the next film</a></div>
+            ) : (
+              <div style={{ marginTop: 14 }}>
+                <button className="btn-primary" onClick={submit} disabled={!allChosen || submitting} style={{ width: '100%', padding: '12px 14px' }}>
                   {submitting ? (rated ? 'Saving…' : 'Loading next film…') : (rated ? 'Update scores' : 'Submit & Next')}
                 </button>
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center', marginTop: 8, minHeight: 20 }}>
+                  {saved?.kind === 'update' ? <span role="status" style={{ color: 'var(--ok)', fontSize: 14 }}>Saved just now ({saved.total})</span> : <span />}
+                  {rated ? <a href={link('#/')} style={{ fontSize: 14 }}>Next film</a> : null}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
+                  You can change your scores later from <a href={link('#/films')}>My films</a>{film.round === 'judges' ? '.' : ', until the finalists are chosen.'}
+                </div>
               </div>
-              <div style={{ fontSize: 12, color: 'var(--muted)', textAlign: 'right', marginTop: 6 }}>
-                You can change your scores later from <a href={link('#/films')}>My films</a>{film.round === 'judges' ? '.' : ", until the finalists are chosen."}
-              </div>
-            </div>
-          )}
+            )}
 
-          {submitError ? <div role="alert" style={{ marginTop: 10, color: 'var(--danger)' }}>{submitError}</div> : null}
+            {submitError ? <div role="alert" style={{ marginTop: 10, color: 'var(--danger)' }}>{submitError}</div> : null}
+          </aside>
         </div>
       ) : null}
 
+      </div>
     </div>
     </PlaceContext.Provider>
   )

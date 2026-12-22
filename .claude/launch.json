@@ -4,19 +4,37 @@
     {
       "name": "Flask server",
       "runtimeExecutable": "python",
-      "runtimeArgs": ["-m", "server.app"],
+      "runtimeArgs": [
+        "-m",
+        "server.app"
+      ],
       "port": 5001
     },
     {
       "name": "Demo (watch parties)",
       "runtimeExecutable": "sh",
-      "runtimeArgs": ["-c", "DB_PATH=${DEMO_DB:-/private/tmp/claude-503/demo.db} SESSION_SECRET=demo PYTHONPATH=. /Users/dan-claude/projects/ia_ratings/.venv/bin/python -m server.app --port 5002 --no-debug"],
+      "runtimeArgs": [
+        "-c",
+        "DB_PATH=${DEMO_DB:-/private/tmp/claude-503/demo.db} SESSION_SECRET=demo PYTHONPATH=. /Users/dan-claude/projects/ia_ratings/.venv/bin/python -m server.app --port 5002 --no-debug"
+      ],
       "port": 5002
     },
     {
       "name": "Vite dev client",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev"],
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
+      "port": 5173
+    },
+    {
+      "name": "Vite (demo)",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": [
+        "-c",
+        "cd client && API_URL=http://127.0.0.1:5002 npm run dev -- --port 5173"
+      ],
       "port": 5173
     }
   ]

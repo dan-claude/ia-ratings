@@ -1,85 +1,102 @@
-/* Colours for light and dark mode. The theme is set by data-theme on <html> (see index.html
-   and ThemeToggle in App.jsx); every colour in the app comes from these variables. */
+/* Colours and type for light and dark mode ("Reel": a film-site look; shared styles are in reel.css). The theme is set by data-theme on <html>
+   (see index.html and ThemeToggle in App.jsx); every colour in the app comes from these variables, so never hard-code
+   one. Both themes share the type, shapes and the three category colours. */
+@import '@fontsource/bebas-neue/400.css';
+@import '@fontsource/dm-sans/400.css';
+@import '@fontsource/dm-sans/500.css';
+@import '@fontsource/dm-sans/700.css';
+
 :root {
   color-scheme: light;
-  --bg: #ffffff;
-  --text: #222222;
-  --text-2: #444444;
-  --muted: #666666;
-  --muted-2: #555555;
-  --faint: #aaaaaa;
-  --link: #0b57d0;
-  --border: #dddddd;
-  --border-soft: #eeeeee;
-  --border-strong: #cccccc;
+  --font-display: 'Bebas Neue', 'Arial Narrow', Impact, sans-serif;
+  --font-body: 'DM Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --bg: #eef1f4;
+  --text: #14181c;
+  --text-2: #2c3640;
+  --muted: #55636f;
+  --muted-2: #475561;
+  --faint: #8a98a4;
+  --link: #0b63c4;
+  --border: #d5dce3;
+  --border-soft: #e3e8ed;
+  --border-strong: #b9c4ce;
   --surface: #ffffff;
-  --surface-alt: #fafafa;
-  --surface-tab: #f5f5f5;
-  --danger: #aa0000;
-  --danger-bg: #fff6f6;
-  --danger-border: #e0b4b4;
-  --danger-solid: #cc0000;
-  --warn: #aa6600;
-  --warn-bg: #fffaf0;
-  --warn-border: #e0cfa8;
-  --warn-strong-border: #f0a030;
-  --ok: #006600;
-  --ok-bg: #f3faf3;
-  --ok-border: #b9d9b9;
-  --info-bg: #f4f8fc;
-  --info-border: #cfd8e3;
-  --accent: #1a56c4;
+  --surface-alt: #f6f8fa;
+  --surface-2: #e9edf1;
+  --surface-tab: #f6f8fa;
+  --danger: #b3261e;
+  --danger-bg: #fdf0ef;
+  --danger-border: #e8b4b0;
+  --danger-solid: #c62839;
+  --warn: #8f5b00;
+  --warn-bg: #fff6e5;
+  --warn-border: #e6cf9d;
+  --warn-strong-border: #e69a1e;
+  --ok: #0f7a43;
+  --ok-bg: #eaf7ef;
+  --ok-border: #a9d8bc;
+  --info-bg: #eef5fb;
+  --info-border: #c3d6e8;
+  --accent: #0e8a4f;
   --on-accent: #ffffff;
-  --selected-bg: #e8f0fe;
-  --badge-bg: #e5ecff;
-  --chip-seen-bg: #fff3cd;
+  --selected-bg: #dff3e7;
+  --badge-bg: #e1e8ef;
+  --chip-seen-bg: #fff0c2;
   --chip-seen-fg: #6b5300;
-  --chip-rated-bg: #d9f2d9;
-  --chip-rated-fg: #14561a;
-  --chip-assigned-bg: #eeeeee;
-  --chip-assigned-fg: #444444;
+  --chip-rated-bg: #d6f0df;
+  --chip-rated-fg: #11592f;
+  --chip-assigned-bg: #e4e9ee;
+  --chip-assigned-fg: #3b4752;
+  --cat-aesthetic: #d9640f;
+  --cat-sound: #7c4dd6;
+  --cat-appeal: #1a7fc7;
   --overlay: rgba(0, 0, 0, 0.4);
-  --shadow: rgba(0, 0, 0, 0.3);
+  --shadow: rgba(0, 0, 0, 0.25);
+  --radius: 10px;
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #15171a;
-  --text: #e6e6e6;
-  --text-2: #cfcfcf;
-  --muted: #a8a8a8;
-  --muted-2: #b5b5b5;
-  --faint: #7a7a7a;
-  --link: #8ab4f8;
-  --border: #3a3d42;
-  --border-soft: #2b2e33;
-  --border-strong: #4a4d52;
-  --surface: #1f2226;
-  --surface-alt: #1b1e22;
-  --surface-tab: #1b1e22;
+  --bg: #12171c;
+  --text: #e9eef2;
+  --text-2: #cdd7df;
+  --muted: #a3b3c0;
+  --muted-2: #b2c0cb;
+  --faint: #6c7e8c;
+  --link: #6fc2ff;
+  --border: #2f3a45;
+  --border-soft: #252f38;
+  --border-strong: #3d4b58;
+  --surface: #1b2229;
+  --surface-alt: #171d23;
+  --surface-2: #232c35;
+  --surface-tab: #171d23;
   --danger: #ff8a80;
   --danger-bg: #3a1f1f;
   --danger-border: #6e3a3a;
-  --danger-solid: #b3261e;
-  --warn: #e0a24a;
+  --danger-solid: #c62839;
+  --warn: #f2b84b;
   --warn-bg: #33291a;
   --warn-border: #6b5530;
   --warn-strong-border: #a8741f;
-  --ok: #7ddb8a;
-  --ok-bg: #1d2f20;
-  --ok-border: #3f6b46;
-  --info-bg: #1b2a3a;
-  --info-border: #38506b;
-  --accent: #5b8def;
-  --on-accent: #ffffff;
-  --selected-bg: #263654;
-  --badge-bg: #2a3556;
+  --ok: #2fd67b;
+  --ok-bg: #16301f;
+  --ok-border: #2f6b46;
+  --info-bg: #182838;
+  --info-border: #35506b;
+  --accent: #2fd67b;
+  --on-accent: #08170e;
+  --selected-bg: #1b3a2b;
+  --badge-bg: #263444;
   --chip-seen-bg: #4a3d12;
   --chip-seen-fg: #f1d98a;
-  --chip-rated-bg: #1f4a28;
+  --chip-rated-bg: #1b4a2a;
   --chip-rated-fg: #a9e7b3;
-  --chip-assigned-bg: #33363b;
-  --chip-assigned-fg: #cfcfcf;
+  --chip-assigned-bg: #2c3640;
+  --chip-assigned-fg: #cdd7df;
+  --cat-aesthetic: #ff8a3d;
+  --cat-sound: #b48cff;
+  --cat-appeal: #3fb7ff;
   --overlay: rgba(0, 0, 0, 0.65);
   --shadow: rgba(0, 0, 0, 0.6);
 }
@@ -87,6 +104,8 @@
 body {
   background: var(--bg);
   color: var(--text);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.5;
+  margin: 0;
 }
-
-a { color: var(--link); }
