@@ -1,3 +1,6 @@
+## Unreleased (branch `score-submit`)
+- **A second Submit button beside the score.** The *Submit & Next* / *Update scores* button also sits under "Your score" at the top of the score panel, so after the last category there is no scrolling down to the bottom to submit; the one at the bottom is still there. Both do the same thing, and "Saved just now" shows by both.
+
 ## Unreleased (branch `thumbnails`)
 - **Film cards show archive.org's own thumbnail.** My films and My ranked films now use the picture archive.org keeps for each item (a small landscape frame) instead of a card drawn from the title; the cards are landscape to suit it. An item with no thumbnail (archive.org answers with a stock "not found" picture, which the page recognises by its size) or an image that fails to load falls back to the drawn card. The browser fetches the pictures from archive.org directly, as it already does for the player. No server change.
 

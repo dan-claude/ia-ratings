@@ -1989,6 +1989,7 @@ export default function App() {
   const allChosen = !!film?.identifier && categories.length > 0 && categories.every((c) => Number.isInteger(scores[c.key]))
   const total = categories.reduce((sum, c) => sum + (scores[c.key] || 0), 0)
   const maxTotal = categories.reduce((sum, c) => sum + c.max, 0) || 1
+  const submitLabel = submitting ? (rated ? 'Saving…' : 'Loading next film…') : (rated ? 'Update scores' : 'Submit & Next')
   // The person's other copy of this film (a pool film is rated once in each round), for the locked banner.
   const judgingCopy = locked && film && myFilmList ? myFilmList.find((f) => f.identifier === film.identifier && f.round === 'judges') : null
 
@@ -2133,6 +2134,12 @@ export default function App() {
                 <div style={{ fontWeight: 500 }}>
                   {allChosen ? <>{categories.map((c) => scores[c.key]).join(' + ')} = <strong>{total}</strong></> : <span style={{ color: 'var(--muted)' }}>Choose a score in every category.</span>}
                 </div>
+                {!locked && (
+                  <div className="score-action">
+                    <button className="btn-primary" onClick={submit} disabled={!allChosen || submitting}>{submitLabel}</button>
+                    {saved?.kind === 'update' ? <span role="status" style={{ color: 'var(--ok)', fontSize: 13 }}>Saved just now ({saved.total})</span> : null}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2180,7 +2187,7 @@ export default function App() {
             ) : (
               <div style={{ marginTop: 14 }}>
                 <button className="btn-primary" onClick={submit} disabled={!allChosen || submitting} style={{ width: '100%', padding: '12px 14px' }}>
-                  {submitting ? (rated ? 'Saving…' : 'Loading next film…') : (rated ? 'Update scores' : 'Submit & Next')}
+                  {submitLabel}
                 </button>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, alignItems: 'center', marginTop: 8, minHeight: 20 }}>
                   {saved?.kind === 'update' ? <span role="status" style={{ color: 'var(--ok)', fontSize: 14 }}>Saved just now ({saved.total})</span> : <span />}

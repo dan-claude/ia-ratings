@@ -192,3 +192,5 @@ a.button:hover { border-color: var(--muted); }
 .poster.has-img .p-title { display: none; }
 .poster.has-img::after { display: none; }
 @media (max-width: 800px) { .rank { grid-template-columns: 34px 72px minmax(0, 1fr); } }
+.score-action { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 8px; }
+.score-action .btn-primary { padding: 7px 16px; }
