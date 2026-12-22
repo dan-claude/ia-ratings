@@ -76,5 +76,12 @@ jobs:
       - name: Install the Railway CLI
         run: npm install --global @railway/cli@5.77.1
 
+      # Railway names an uploaded deployment after --message (otherwise it just says "railway up"). The commit
+      # message goes in through an environment variable, never pasted into the script, so it can't run as code.
       - name: Deploy
-        run: railway up --ci --service ia-ratings
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          subject=$(printf '%s' "$COMMIT_MESSAGE" | head -n 1 | cut -c1-100)
+          railway up --ci --service ia-ratings --message "${COMMIT_SHA:0:7} $subject"
