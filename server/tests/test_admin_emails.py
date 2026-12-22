@@ -78,7 +78,7 @@ def test_nothing_is_sent_until_every_film_has_both_reviews(mail):
             client.post(f"/api/films/f{i}/ratings", json={"scores": sc(s)})
     revs[0][0].post("/api/films/f3/ratings", json={"scores": sc(FILMS[3][2])})
     settle(app)
-    assert fake.calls == [] and not app.repos["notifications"].exists("all_reviewed")
+    assert fake.calls == [] and not app.repos["notifications"].exists(1, "all_reviewed")
 
 
 def test_the_table_is_in_the_email_ranked_with_exact_category_averages(mail):
@@ -112,7 +112,7 @@ def test_it_is_sent_once_and_an_edit_afterwards_sends_nothing_more(mail):
     seed_film(app, "late", "Late film")                                                     # and a film added later
     settle(app)
     assert len(fake.calls) == 2
-    assert app.services["notifications"].queue("all_reviewed") == 0
+    assert app.services["notifications"].for_party(1).queue("all_reviewed") == 0
 
 
 def test_two_last_reviews_at_the_same_moment_send_one_email_per_admin(mail):
@@ -152,7 +152,7 @@ def test_without_email_set_up_the_rating_still_works_and_the_email_can_be_sent_l
     admin, _ = make_user(app, "admin@example.com", ["admin"])
     revs = setup(app, admin)
     rate_all(app, revs)                                          # every call returns 200
-    assert app.repos["notifications"].list_all() == []           # nothing recorded
+    assert app.repos["notifications"].list_all(1) == []           # nothing recorded
     assert admin.post("/api/admin/notifications/all_reviewed/send", json={}).status_code == 409
 
 
@@ -162,7 +162,7 @@ def test_resetting_the_distribution_lets_the_email_fire_again(mail):
     rate_all(app, revs)
     settle(app)
     assert admin.post("/api/admin/distribute/reset", json={"confirm": "RESET"}).status_code == 200
-    assert not app.repos["notifications"].exists("all_reviewed")
+    assert not app.repos["notifications"].exists(1, "all_reviewed")
 
 
 # ---- how big the email is --------------------------------------------------------------------------------------
@@ -176,8 +176,8 @@ def bulk_reviewed(app, n_films):
             fid = conn.execute("INSERT INTO films (ia_identifier, title, creator) VALUES (?, ?, ?)",
                                (f"film-{i:04d}", f"An Average Film Title Number {i}", f"A Creator Name {i % 50}")).lastrowid
             for k, uid in enumerate(uids):
-                conn.execute("INSERT INTO assignments (user_id, film_id, round, status) VALUES (?, ?, 'reviewers', 'rated')", (uid, fid))
-                rid = conn.execute("INSERT INTO ratings (user_id, film_id, round) VALUES (?, ?, 'reviewers')", (uid, fid)).lastrowid
+                conn.execute("INSERT INTO assignments (party_id, user_id, film_id, round, status) VALUES (1, ?, ?, 'reviewers', 'rated')", (uid, fid))
+                rid = conn.execute("INSERT INTO ratings (party_id, user_id, film_id, round) VALUES (1, ?, ?, 'reviewers')", (uid, fid)).lastrowid
                 for cat, base in (("aesthetic", 3), ("sound", 5), ("appeal", 7)):
                     conn.execute("INSERT INTO rating_scores (rating_id, category, score) VALUES (?, ?, ?)", (rid, cat, 1 + (i * 7 + base + k) % 10))
     conn.close()
@@ -188,7 +188,7 @@ def test_three_hundred_films_fit_in_one_email_under_the_gmail_limit(mail):
     bulk_reviewed(app, 300)
     admin_row = app.repos["users"].get_by_email("admin@example.org")
     emails = app.services["notifications"].builders["all_reviewed"].__self__
-    subject, text, html = emails.all_reviewed(admin_row, "https://ratings.example.org/signin#abc", "2026-12-09T00:00:00Z")
+    subject, text, html = emails.all_reviewed(1, admin_row, "https://ratings.example.org/signin#abc", "2026-12-09T00:00:00Z")
     assert subject == "All 300 films have their reviews"
     assert html.count("<tr>") == 301                                         # every film, plus the header
     assert len(html.encode("utf-8")) < 95_000, len(html.encode("utf-8"))      # under Gmail's cut-off (about 102 KB)
@@ -202,7 +202,7 @@ def test_a_table_that_would_be_too_big_is_cut_and_points_to_the_results_page(mai
     admin_row = app.repos["users"].get_by_email("admin@example.org")
     emails = app.services["notifications"].builders["all_reviewed"].__self__
     emails.table_budget = 5_000
-    subject, text, html = emails.all_reviewed(admin_row, "https://ratings.example.org/signin#abc", "2026-12-09T00:00:00Z")
+    subject, text, html = emails.all_reviewed(1, admin_row, "https://ratings.example.org/signin#abc", "2026-12-09T00:00:00Z")
     shown = html.count("<tr>") - 1
     assert 5 < shown < 60
     assert f"Showing the top {shown} of 300 films" in html and "https://ratings.example.org/#/admin/results" in html
@@ -267,6 +267,6 @@ def test_reviewing_ratings_never_fire_the_judges_email_and_edits_never_repeat_it
 def test_clearing_the_pool_forgets_the_judges_done_email(mail):
     app, fake, admin = mail
     js = judged(app, admin, fake)
-    app.repos["notifications"].queue("judges_done", [1], "all")
+    app.repos["notifications"].queue(1, "judges_done", [1], "all")
     assert admin.delete("/api/admin/judges-pool").status_code == 200
-    assert not app.repos["notifications"].exists("judges_done")
+    assert not app.repos["notifications"].exists(1, "judges_done")

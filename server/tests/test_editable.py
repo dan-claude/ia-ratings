@@ -105,7 +105,7 @@ def test_a_judges_edit_shows_in_their_ranked_list(app):
     app.repos["assignments"].add(uid, fid, "judges")
     post(c, all_scores(4), "meh")
     post(c, all_scores(9), "better")
-    app.repos["films"].set_judges_pool([fid])
+    app.repos["films"].for_party(1).set_judges_pool([fid])
     films = c.get("/api/me/results").get_json()["rounds"][0]["films"]
     assert (films[0]["total"], films[0]["comment"]) == (27, "better")
 
@@ -183,7 +183,7 @@ def test_clearing_the_pool_opens_reviewing_again(app):
 def test_resetting_the_distribution_opens_everything_again(app):
     admin, r0, rid, r1 = pooled(app)
     assert admin.post("/api/admin/distribute/reset", json={"confirm": "RESET"}).status_code == 200
-    assert app.repos["films"].count_in_judges_pool() == 0
+    assert app.repos["films"].for_party(1).count_in_judges_pool() == 0
     assert admin.post("/api/admin/distribute").status_code == 200                        # start again
     nxt = r0.get("/api/films/next").get_json()
     assert nxt["locked"] is False

@@ -3,10 +3,13 @@ from typing import Optional
 
 from ..repositories.assignment_repo import ROUNDS, AssignmentRepository
 from ..repositories.film_repo import FilmRepository
+from ..repositories.membership_repo import PartyMembers
+from ..repositories.party_repo import MAIN_PARTY_ID
 from ..repositories.user_repo import UserRepository
+from .settings_service import EVERYONE, SettingsService
 
-# Every film is reviewed by this many different reviewers, and counts as "fully reviewed"
-# once this many have submitted.
+# The main contest gives every film to this many different reviewers (a watch party's host chooses its own number,
+# or "everyone": see SettingsService.reviews_per_film).
 REVIEWS_PER_FILM = 2
 
 
@@ -19,14 +22,30 @@ class DistributionError(Exception):
 
 
 class DistributionService:
-    """Hands the films out to reviewers, and reports how far reviewing has got."""
+    """Hands the films out to reviewers, and reports how far reviewing has got. **Bound to one place**: it uses that
+    place's reviewers, assignments, finalists and settings."""
 
     def __init__(self, users: UserRepository, films: FilmRepository, assignments: AssignmentRepository,
-                 rng: Optional[random.Random] = None):
+                 members: PartyMembers, settings: SettingsService, rng: Optional[random.Random] = None):
         self.users = users
         self.films = films
         self.assignments = assignments
+        self.members = members
+        self.settings = settings
         self.rng = rng or random.Random()
+
+    # -- how many reviews every film needs --------------------------------------------------
+
+    def reviews_needed(self) -> int:
+        """How many reviews make a film "fully reviewed" here: the number fixed when the films were handed out; before
+        that, the setting (and for "everyone", how many reviewers there are now, at least 1)."""
+        fixed = self.settings.reviews_needed()
+        if fixed is not None and self.assignments.count() > 0:
+            return fixed
+        wanted = self.settings.reviews_per_film()
+        if wanted == EVERYONE:
+            return max(1, len(self.members.user_ids_with_role("reviewer")))
+        return int(wanted)
 
     # -- distribute / reset --------------------------------------------------
 
@@ -43,11 +62,13 @@ class DistributionService:
         films = self.films.list_all()
         if not films:
             raise DistributionError("no_films", "There are no films to hand out. Import the spreadsheet first.")
-        reviewers = [int(r["id"]) for r in self.users.list_with_role("reviewer")]
-        if len(reviewers) < REVIEWS_PER_FILM:
+        reviewers = self.members.user_ids_with_role("reviewer")
+        wanted = self.settings.reviews_per_film()
+        needed = len(reviewers) if wanted == EVERYONE else int(wanted)
+        if not reviewers or len(reviewers) < needed:
             raise DistributionError(
                 "too_few_reviewers",
-                f"Every film needs {REVIEWS_PER_FILM} different reviewers, but only {len(reviewers)} "
+                f"Every film needs {max(needed, 1)} different reviewers, but only {len(reviewers)} "
                 f"{'has' if len(reviewers) == 1 else 'have'} the reviewer role.")
 
         load = {uid: 0 for uid in reviewers}
@@ -57,10 +78,11 @@ class DistributionService:
         for film in order:
             # Fewest films first; a random number breaks ties so nobody is favoured by id order.
             ranked = sorted(reviewers, key=lambda uid: (load[uid], self.rng.random()))
-            for uid in ranked[:REVIEWS_PER_FILM]:
+            for uid in ranked[:needed]:
                 pairs.append((uid, int(film["id"])))
                 load[uid] += 1
         self.assignments.add_many(pairs)
+        self.settings.set_reviews_needed(needed)       # what "fully reviewed" means for this place from now on
         return {
             "films": len(films),
             "reviewers": len(reviewers),
@@ -69,7 +91,9 @@ class DistributionService:
         }
 
     def reset(self) -> dict:
-        return self.assignments.reset_all()
+        deleted = self.assignments.reset_all()
+        self.settings.set_reviews_needed(None)
+        return deleted
 
     # -- hand assignment -----------------------------------------------------
 
@@ -82,7 +106,7 @@ class DistributionService:
             raise LookupError("User not found")
         if not film:
             raise LookupError("Film not found")
-        roles = set(UserRepository.roles_of(user))
+        roles = set(self.members.roles(user_id))
         if not roles & {"reviewer", "judge"}:
             raise ValueError("Only reviewers and judges can be given films")
         # A pool film given to a judge belongs to the judges' round; anything else to the reviewers'.
@@ -105,6 +129,7 @@ class DistributionService:
         """How far reviewing has got: overall counter, one row per person, one row per film."""
         films = self.films.list_all()
         rows = self.assignments.list_with_people()
+        needed = self.reviews_needed()
 
         by_film: dict[str, list[dict]] = {}
         per_user: dict[int, dict] = {}
@@ -129,13 +154,16 @@ class DistributionService:
                 "in_judges_pool": bool(f["in_judges_pool"]),
                 "assignees": assignees,
                 "rated": rated,
-                "fully_reviewed": rated >= REVIEWS_PER_FILM,
+                "fully_reviewed": rated >= needed,
             })
         fully = sum(1 for f in film_rows if f["fully_reviewed"])
 
         people = []
+        role_names = {m["id"]: m["roles"] for m in self.members.members()}
         for u in self.users.list_all():
-            roles = UserRepository.roles_of(u)
+            roles = role_names.get(int(u["id"]), [])
+            if self.members.party_id == MAIN_PARTY_ID and u["is_admin"]:
+                roles = ["admin", *roles]           # (the main contest is run by the site admins)
             counts = per_user.get(int(u["id"]))
             if not (set(roles) & {"reviewer", "judge"}) and not counts:
                 continue
@@ -147,7 +175,7 @@ class DistributionService:
                 "films": len(film_rows),
                 "fully_reviewed": fully,
                 "needing_reviews": len(film_rows) - fully,
-                "reviews_per_film": REVIEWS_PER_FILM,
+                "reviews_per_film": needed,
                 "distributed": len(rows) > 0,
                 "assignments": totals,
             },

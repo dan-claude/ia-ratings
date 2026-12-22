@@ -4,8 +4,15 @@ from ..db import Database
 
 
 class RatingRepository:
-    def __init__(self, db: Database):
+    """Ratings and their scores. **Bound to one place** (the main contest or one watch party): every query only sees
+    and changes that place's ratings, and one can't be built without naming the party."""
+
+    def __init__(self, db: Database, party_id: int):
         self.db = db
+        self.party_id = int(party_id)
+
+    def for_party(self, party_id: int) -> "RatingRepository":
+        return RatingRepository(self.db, party_id)
 
     def submit(self, user_id: int, film_id: int, round: str, scores: dict[str, int], comment: str) -> dict:
         """Create the person's rating of a film in one round, or replace it if they already have one,
@@ -24,19 +31,19 @@ class RatingRepository:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 a = conn.execute(
-                    "SELECT status FROM assignments WHERE user_id = ? AND film_id = ? AND round = ?",
-                    (user_id, film_id, round),
+                    "SELECT status FROM assignments WHERE party_id = ? AND user_id = ? AND film_id = ? AND round = ?",
+                    (self.party_id, user_id, film_id, round),
                 ).fetchone()
                 if a is None:
                     raise LookupError("This film is not assigned to you")
                 row = conn.execute(
-                    "SELECT id, comment FROM ratings WHERE user_id = ? AND film_id = ? AND round = ?",
-                    (user_id, film_id, round),
+                    "SELECT id, comment FROM ratings WHERE party_id = ? AND user_id = ? AND film_id = ? AND round = ?",
+                    (self.party_id, user_id, film_id, round),
                 ).fetchone()
                 if row is None:
                     cur = conn.execute(
-                        "INSERT INTO ratings (user_id, film_id, round, comment) VALUES (?, ?, ?, ?)",
-                        (user_id, film_id, round, comment),
+                        "INSERT INTO ratings (party_id, user_id, film_id, round, comment) VALUES (?, ?, ?, ?, ?)",
+                        (self.party_id, user_id, film_id, round, comment),
                     )
                     rating_id, saved = int(cur.lastrowid), "created"
                     conn.executemany(
@@ -45,8 +52,8 @@ class RatingRepository:
                     )
                     conn.execute(
                         "UPDATE assignments SET status = 'rated', rated_at = datetime('now'), "
-                        "seen_at = COALESCE(seen_at, datetime('now')) WHERE user_id = ? AND film_id = ? AND round = ?",
-                        (user_id, film_id, round),
+                        "seen_at = COALESCE(seen_at, datetime('now')) WHERE party_id = ? AND user_id = ? AND film_id = ? AND round = ?",
+                        (self.party_id, user_id, film_id, round),
                     )
                 else:
                     rating_id = int(row["id"])
@@ -74,7 +81,8 @@ class RatingRepository:
     def get_for_user_film(self, user_id: int, film_id: int, round: str = "reviewers") -> Optional[dict]:
         """The person's submitted rating of a film in one round: {"scores": {key: n}, "comment": str}, or None."""
         row = self.db.fetchone(
-            "SELECT id, comment FROM ratings WHERE user_id = ? AND film_id = ? AND round = ?", (user_id, film_id, round)
+            "SELECT id, comment FROM ratings WHERE party_id = ? AND user_id = ? AND film_id = ? AND round = ?",
+            (self.party_id, user_id, film_id, round)
         )
         if not row:
             return None
@@ -91,14 +99,16 @@ class RatingRepository:
                    r.round AS round
             FROM ratings r
             JOIN films f ON f.id = r.film_id
-            WHERE r.user_id = ? AND r.round = ? AND (r.round = 'reviewers' OR f.in_judges_pool = 1)
+            WHERE r.party_id = ? AND r.user_id = ? AND r.round = ?
+              AND (r.round = 'reviewers' OR EXISTS(SELECT 1 FROM finalists fin WHERE fin.party_id = r.party_id AND fin.film_id = r.film_id))
             """,
-            (int(user_id), round),
+            (self.party_id, int(user_id), round),
         )
         scores: dict[int, dict[str, int]] = {}
         for s in self.db.fetchall(
-            "SELECT s.rating_id, s.category, s.score FROM rating_scores s JOIN ratings r ON r.id = s.rating_id WHERE r.user_id = ?",
-            (int(user_id),),
+            "SELECT s.rating_id, s.category, s.score FROM rating_scores s JOIN ratings r ON r.id = s.rating_id "
+            "WHERE r.party_id = ? AND r.user_id = ?",
+            (self.party_id, int(user_id)),
         ):
             scores.setdefault(int(s["rating_id"]), {})[s["category"]] = int(s["score"])
         return [{**{k: r[k] for k in r.keys()}, "scores": scores.get(int(r["rating_id"]), {})} for r in rows]
@@ -115,26 +125,27 @@ class RatingRepository:
             SELECT r.film_id AS film_id, COUNT(DISTINCT r.id) AS n, SUM(s.score) AS total
             FROM ratings r
             JOIN rating_scores s ON s.rating_id = r.id
-            WHERE r.round = 'reviewers'
+            WHERE r.party_id = ? AND r.round = 'reviewers'
             GROUP BY r.film_id
-            """
+            """,
+            (self.party_id,),
         )
         return {int(r["film_id"]): (int(r["n"]), int(r["total"])) for r in rows}
 
     def _category_sums(self, round: str) -> dict[int, tuple[int, dict[str, int]]]:
         # The judging round only counts pool films and people who still hold the judge role (as judge_totals does).
-        extra = ("JOIN users u ON u.id = r.user_id AND u.is_judge = 1 "
-                 "JOIN films f ON f.id = r.film_id AND f.in_judges_pool = 1") if round == "judges" else ""
+        extra = ("JOIN memberships m ON m.party_id = r.party_id AND m.user_id = r.user_id AND m.role = 'judge' "
+                 "JOIN finalists fin ON fin.party_id = r.party_id AND fin.film_id = r.film_id") if round == "judges" else ""
         rows = self.db.fetchall(
             f"""
             SELECT r.film_id AS film_id, s.category AS category, COUNT(DISTINCT r.id) AS n, SUM(s.score) AS total
             FROM ratings r
             {extra}
             JOIN rating_scores s ON s.rating_id = r.id
-            WHERE r.round = ?
+            WHERE r.party_id = ? AND r.round = ?
             GROUP BY r.film_id, s.category
             """,
-            (round,),
+            (self.party_id, round),
         )
         out: dict[int, tuple[int, dict[str, int]]] = {}
         for r in rows:
@@ -160,12 +171,13 @@ class RatingRepository:
             """
             SELECT r.film_id AS film_id, COUNT(DISTINCT r.id) AS n, SUM(s.score) AS total
             FROM ratings r
-            JOIN films f ON f.id = r.film_id AND f.in_judges_pool = 1
-            JOIN users u ON u.id = r.user_id AND u.is_judge = 1
+            JOIN finalists fin ON fin.party_id = r.party_id AND fin.film_id = r.film_id
+            JOIN memberships m ON m.party_id = r.party_id AND m.user_id = r.user_id AND m.role = 'judge'
             JOIN rating_scores s ON s.rating_id = r.id
-            WHERE r.round = 'judges'
+            WHERE r.party_id = ? AND r.round = 'judges'
             GROUP BY r.film_id
-            """
+            """,
+            (self.party_id,),
         )
         return {int(r["film_id"]): (int(r["n"]), int(r["total"])) for r in rows}
 
@@ -184,7 +196,7 @@ class RatingRepository:
             raise ValueError(f"sort must be one of: {', '.join(self.SORTS)}")
         if direction not in ("asc", "desc"):
             raise ValueError("dir must be asc or desc")
-        where, params = ["1 = 1"], []
+        where, params = ["r.party_id = ?"], [self.party_id]
         if person is not None:
             where.append("r.user_id = ?"); params.append(int(person))
         if round is not None:
@@ -221,7 +233,8 @@ class RatingRepository:
     def people_with_ratings(self) -> list[dict]:
         """Everyone who has submitted a rating (id and email), for the Results table's person filter."""
         return [{"id": int(r["id"]), "email": r["email"]} for r in self.db.fetchall(
-            "SELECT DISTINCT u.id AS id, u.email AS email FROM ratings r JOIN users u ON u.id = r.user_id ORDER BY LOWER(u.email)")]
+            "SELECT DISTINCT u.id AS id, u.email AS email FROM ratings r JOIN users u ON u.id = r.user_id "
+            "WHERE r.party_id = ? ORDER BY LOWER(u.email)", (self.party_id,))]
 
     def list_for_export(self) -> list[dict]:
         """Every submitted rating, newest first: who, which film, scores by category, comment."""
@@ -232,10 +245,13 @@ class RatingRepository:
             FROM ratings r
             JOIN users u ON u.id = r.user_id
             JOIN films f ON f.id = r.film_id
+            WHERE r.party_id = ?
             ORDER BY r.created_at DESC, r.id DESC
-            """
+            """,
+            (self.party_id,),
         )
         scores: dict[int, dict[str, int]] = {}
-        for s in self.db.fetchall("SELECT rating_id, category, score FROM rating_scores"):
+        for s in self.db.fetchall("SELECT s.rating_id, s.category, s.score FROM rating_scores s "
+                                  "JOIN ratings r ON r.id = s.rating_id WHERE r.party_id = ?", (self.party_id,)):
             scores.setdefault(int(s["rating_id"]), {})[s["category"]] = int(s["score"])
         return [{**{k: r[k] for k in r.keys()}, "scores": scores.get(int(r["rating_id"]), {})} for r in rows]

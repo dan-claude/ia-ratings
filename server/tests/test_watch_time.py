@@ -166,7 +166,7 @@ def test_closed_reviewing_films_no_longer_count_but_the_judging_copy_does(app, a
     app.repos["assignments"].add(uid, f1, "reviewers")
     app.repos["assignments"].add(uid, f2, "reviewers")
     assert watch(both)["seconds_left"] == 1800
-    app.repos["films"].set_judges_pool([f1])                                       # the finalists exist: reviewing is closed
+    app.repos["films"].for_party(1).set_judges_pool([f1])                                       # the finalists exist: reviewing is closed
     app.repos["assignments"].add(uid, f1, "judges")
     assert watch(both)["seconds_left"] == 600                                       # only the judging copy of "a" is left to rate
 

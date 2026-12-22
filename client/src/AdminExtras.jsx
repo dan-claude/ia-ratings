@@ -1,6 +1,7 @@
 // Admin pieces that stand on their own: the Overview page and the controls for the actions
 // that can't be undone. They get `apiJson` (fetch + JSON) from the app.
 import { useEffect, useState } from 'react'
+import { usePlace } from './place.js'
 
 const STAGE_BADGE = {
   done: { label: 'done', style: { background: 'var(--ok-bg)', color: 'var(--ok)', border: '1px solid var(--ok-border)' } },
@@ -10,20 +11,29 @@ const STAGE_BADGE = {
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
 
-export function OverviewTab({ apiJson }) {
+export function OverviewTab({ apiJson, judgingOn = true }) {
+  const { isMain, link, party } = usePlace()
   const [d, setD] = useState(null)
   const [error, setError] = useState('')
 
   async function load() {
     setError('')
-    const [prog, users, pool, job, notes, backup] = await Promise.all([
-      apiJson('/api/admin/progress'), apiJson('/api/admin/users'),
-      apiJson('/api/admin/judges-pool'), apiJson('/api/admin/jobs/status'),
-      apiJson('/api/admin/notifications'), apiJson('/api/admin/backup-email'),
+    // The main contest's overview also looks at accounts, the film import and the caller's emailed backup (site-wide
+    // things); a watch party's looks at its own people instead.
+    const [prog, people, pool, job, notes, backup] = await Promise.all([
+      apiJson('/api/admin/progress'),
+      isMain ? apiJson('/api/admin/users') : apiJson(`/api/parties/${party}/members`),
+      judgingOn ? apiJson('/api/admin/judges-pool') : Promise.resolve({ ok: true, data: { exists: false, films: [], judges: [] } }),
+      isMain ? apiJson('/api/admin/jobs/status') : Promise.resolve({ ok: true, data: null }),
+      apiJson('/api/admin/notifications'), isMain ? apiJson('/api/admin/backup-email') : Promise.resolve({ ok: false }),
     ])
-    if (prog.ok && users.ok && pool.ok && job.ok) {
+    if (prog.ok && people.ok && pool.ok && job.ok) {
       // (the email boxes are extras: the overview still shows if they can't be loaded)
-      setD({ prog: prog.data, users: users.data, pool: pool.data, job: job.data, notes: notes.ok ? notes.data : null, backup: backup.ok ? backup.data : null })
+      const users = isMain ? people.data : people.data.members.map((m) => ({
+        id: m.id, email: m.email, roles: m.roles, is_reviewer: m.roles.includes('reviewer'), is_judge: m.roles.includes('judge'),
+        is_admin: false, link: null,
+      }))
+      setD({ prog: prog.data, users, pool: pool.data, job: job.data, notes: notes.ok ? notes.data : null, backup: backup.ok ? backup.data : null })
     } else setError('Could not load the overview.')
   }
   useEffect(() => { load() }, [])
@@ -31,64 +41,72 @@ export function OverviewTab({ apiJson }) {
   if (!d) return error ? <div role="alert" style={{ color: 'var(--danger)' }}>{error}</div> : <p style={{ color: 'var(--muted)' }}>Loading…</p>
 
   const o = d.prog.overall
-  const films = d.job.film_count
+  const films = isMain ? d.job.film_count : o.films
   const reviewers = d.users.filter((u) => u.is_reviewer).length
   const judges = d.users.filter((u) => u.is_judge).length
   const admins = d.users.filter((u) => u.is_admin).length
+  const hosts = isMain ? 0 : d.users.filter((u) => u.roles.includes('host')).length
   const poolSize = d.pool.films.length
   const judgeRated = d.pool.judges.reduce((n, j) => n + j.rated, 0)
   const judgeTotal = d.pool.judges.length * poolSize
   const given = d.pool.judges.some((j) => j.films > 0)      // have the judges been given the finalists?
+  const needed = o.reviews_per_film
 
-  const done = [
-    films > 0,                                         // 1 films imported
-    reviewers >= 2,                                    // 2 people invited (every film needs 2 reviewers)
-    o.distributed,                                     // 3 films handed out
-    o.distributed && o.needing_reviews === 0,          // 4 reviews finished
-    d.pool.exists,                                     // 5 judges' pool chosen
-    d.pool.exists && judgeTotal > 0 && judgeRated === judgeTotal,   // 6 judges finished
-  ]
+  // Each stage, in the order things happen. A watch party has no film import (the films are shared), and none of the
+  // finalist stages when its judging round is switched off.
+  const all = [
+    { key: 'films', show: isMain, done: films > 0, title: 'Films imported', detail: films ? plural(films, 'film', 'films') : 'none yet', link: '#/admin/films' },
+    {
+      key: 'people', show: true, done: reviewers >= needed, title: 'People invited', link: '#/admin/people',
+      detail: isMain
+        ? `${plural(reviewers, 'reviewer', 'reviewers')}, ${plural(judges, 'judge', 'judges')}, ${plural(admins, 'admin', 'admins')}${reviewers >= needed ? '' : ` (at least ${needed} reviewers are needed)`}`
+        : `${plural(reviewers, 'reviewer', 'reviewers')}${judgingOn ? `, ${plural(judges, 'judge', 'judges')}` : ''}, ${plural(hosts, 'host', 'hosts')}${reviewers >= needed || o.distributed ? '' : ` (the films need ${plural(needed, 'reviewer', 'reviewers')} each)`}`,
+    },
+    { key: 'out', show: true, done: o.distributed, title: 'Films handed out', detail: o.distributed ? `${plural(o.reviews_per_film, 'reviewer', 'reviewers')} per film` : 'not yet', link: '#/admin/progress' },
+    { key: 'reviews', show: true, done: o.distributed && o.needing_reviews === 0, title: 'Reviews', detail: o.distributed ? `${o.fully_reviewed} of ${o.films} films fully reviewed` : 'starts once films are handed out', bar: o.distributed ? o.fully_reviewed / Math.max(o.films, 1) : null, link: '#/admin/progress' },
+    { key: 'finalists', show: judgingOn, done: d.pool.exists, title: 'Finalists', detail: d.pool.exists ? `${plural(poolSize, 'film', 'films')} chosen` : (o.distributed && o.needing_reviews === 0) ? 'ready to choose' : `needs every film reviewed ${plural(o.reviews_per_film, 'time', 'times')}`, link: '#/admin/progress' },
+    { key: 'judges', show: judgingOn, done: d.pool.exists && judgeTotal > 0 && judgeRated === judgeTotal, title: 'Judges rate the finalists', detail: d.pool.exists ? (given || judges === 0 ? `${judgeRated} of ${judgeTotal} ratings in (${plural(judges, 'judge', 'judges')})` : 'the finalists are not given to the judges yet') : 'not started', bar: d.pool.exists && judgeTotal ? judgeRated / judgeTotal : null, link: '#/admin/judging' },
+  ].filter((st) => st.show)
+  const done = all.map((st) => st.done)
   const firstOpen = done.indexOf(false)
   const state = (i) => (done[i] ? 'done' : i === firstOpen ? 'now' : 'locked')
-
-  const stages = [
-    { title: 'Films imported', detail: films ? plural(films, 'film', 'films') : 'none yet', link: '#/admin/films' },
-    { title: 'People invited', detail: `${plural(reviewers, 'reviewer', 'reviewers')}, ${plural(judges, 'judge', 'judges')}, ${plural(admins, 'admin', 'admins')}${done[1] ? '' : ' (at least 2 reviewers are needed)'}`, link: '#/admin/people' },
-    { title: 'Films handed out', detail: o.distributed ? `${o.reviews_per_film} reviewers per film` : 'not yet', link: '#/admin/progress' },
-    { title: 'Reviews', detail: o.distributed ? `${o.fully_reviewed} of ${o.films} films fully reviewed` : 'starts once films are handed out', bar: o.distributed ? o.fully_reviewed / Math.max(o.films, 1) : null, link: '#/admin/progress' },
-    { title: 'Finalists', detail: done[4] ? `${plural(poolSize, 'film', 'films')} chosen` : done[3] ? 'ready to choose' : `needs every film reviewed ${o.reviews_per_film} times`, link: '#/admin/progress' },
-    { title: 'Judges rate the finalists', detail: done[4] ? (given || judges === 0 ? `${judgeRated} of ${judgeTotal} ratings in (${plural(judges, 'judge', 'judges')})` : 'the finalists are not given to the judges yet') : 'not started', bar: done[4] && judgeTotal ? judgeRated / judgeTotal : null, link: '#/admin/judging' },
-  ]
+  const stages = all.map((st) => ({ ...st, link: link(st.link) }))
 
   const needing = o.needing_reviews
-  const next = [
-    ['Import the films', 'Load the spreadsheet of submissions.', '#/admin/films', 'Import films'],
-    ['Invite the reviewers', 'At least 2 people with the reviewer role are needed to hand out films.', '#/admin/people', 'Invite people'],
-    ['Hand out the films', `Give every film to ${o.reviews_per_film} reviewers.`, '#/admin/progress', 'Go to Progress'],
-    ['Chase the last reviews', `${plural(needing, 'film', 'films')} still ${needing === 1 ? 'needs' : 'need'} a review. Choosing the finalists unlocks once every film has ${o.reviews_per_film}.`, '#/admin/progress', 'See who owes reviews'],
-    ['Choose the finalists', 'Every film has its reviews. Preview the top films and confirm.', '#/admin/progress', 'Open Progress and Pooling'],
-    given || judges === 0
+  const nextSteps = {
+    films: ['Import the films', 'Load the spreadsheet of submissions.', '#/admin/films', 'Import films'],
+    people: [isMain ? 'Invite the reviewers' : 'Add the reviewers', `At least ${plural(needed, 'person', 'people')} with the reviewer role ${needed === 1 ? 'is' : 'are'} needed to hand out films.`, '#/admin/people', isMain ? 'Invite people' : 'Add people'],
+    out: ['Hand out the films', `Give every film to ${plural(o.reviews_per_film, 'reviewer', 'reviewers')}.`, '#/admin/progress', 'Go to Progress'],
+    reviews: ['Chase the last reviews', `${plural(needing, 'film', 'films')} still ${needing === 1 ? 'needs' : 'need'} a review.${judgingOn ? ` Choosing the finalists unlocks once every film has ${o.reviews_per_film}.` : ''}`, '#/admin/progress', 'See who owes reviews'],
+    finalists: ['Choose the finalists', 'Every film has its reviews. Preview the top films and confirm.', '#/admin/progress', 'Open Progress and Pooling'],
+    judges: given || judges === 0
       ? ['Wait for the judges', `${judgeRated} of ${judgeTotal} judge ratings are in.`, '#/admin/judging', "See the judges' progress"]
       : ['Give the finalists to the judges', 'The finalists are chosen but no judge holds them yet. Give them to the judges, then email them.', '#/admin/judging', 'Open Judging'],
-  ][firstOpen]
+  }
+  const nextStep = firstOpen === -1 ? null : nextSteps[all[firstOpen].key]
+  const next = nextStep && [nextStep[0], nextStep[1], link(nextStep[2]), nextStep[3]]
 
   const expired = d.users.filter((u) => u.link?.state === 'expired').length
-  const noRole = d.users.filter((u) => u.roles.length === 0).length
+  const noRole = d.users.filter((u) => u.roles.length === 0 && !(u.watch_parties > 0)).length          // (someone who only takes part in a watch party has no role here, and that is fine)
   const attention = []   // { text, href, label }
-  if (expired) attention.push({ text: `${plural(expired, 'sign-in link has', 'sign-in links have')} expired`, href: '#/admin/people', label: 'People' })
-  if (noRole) attention.push({ text: `${plural(noRole, 'person has', 'people have')} no role yet`, href: '#/admin/people', label: 'People' })
-  if (done[4] && judges === 0) attention.push({ text: "The finalists are set but nobody has the judge role", href: '#/admin/people', label: 'People' })
+  const peopleHref = link('#/admin/people')
+  if (expired) attention.push({ text: `${plural(expired, 'sign-in link has', 'sign-in links have')} expired`, href: peopleHref, label: 'People' })
+  if (noRole) attention.push({ text: `${plural(noRole, 'person has', 'people have')} no role yet`, href: peopleHref, label: 'People' })
+  if (judgingOn && d.pool.exists && judges === 0) attention.push({ text: "The finalists are set but nobody has the judge role", href: peopleHref, label: 'People' })
 
   // The automatic emails and how each went (and the caller's own emailed backup).
   const kinds = d.notes?.kinds
+  const admin = isMain ? 'admins' : 'hosts'
   const EMAILS = kinds ? [
-    ['Films are ready', 'reviewers', kinds.reviewers_ready, o.distributed ? 'not sent yet' : 'films not handed out yet', '#/admin/progress', 'Progress'],
-    ['All films reviewed', 'admins', kinds.all_reviewed, o.distributed ? `waiting · ${o.fully_reviewed} of ${o.films} reviewed` : 'not yet', '#/admin/progress', 'Progress and Pooling'],
-    ['Films to judge', 'judges', kinds.judges_ready, d.pool.exists ? 'not sent yet' : 'no finalists yet', '#/admin/judging', 'Judging'],
-    ['Judges are done', 'admins', kinds.judges_done, d.pool.exists ? `waiting · ${judgeRated} of ${judgeTotal} rated` : 'not yet', '#/admin/judging', 'Judging'],
+    ['Films are ready', 'reviewers', kinds.reviewers_ready, o.distributed ? 'not sent yet' : 'films not handed out yet', link('#/admin/progress'), 'Progress'],
+    ['All films reviewed', admin, kinds.all_reviewed, o.distributed ? `waiting · ${o.fully_reviewed} of ${o.films} reviewed` : 'not yet', link('#/admin/progress'), 'Progress and Pooling'],
+    ...(judgingOn && kinds.judges_ready ? [
+      ['Films to judge', 'judges', kinds.judges_ready, d.pool.exists ? 'not sent yet' : 'no finalists yet', link('#/admin/judging'), 'Judging'],
+      ['Judges are done', admin, kinds.judges_done, d.pool.exists ? `waiting · ${judgeRated} of ${judgeTotal} rated` : 'not yet', link('#/admin/judging'), 'Judging'],
+    ] : []),
     // only once a restore has sent it
-    ...(kinds.restored && kinds.restored.sent + kinds.restored.failed + kinds.restored.waiting > 0
-      ? [['After the restore', 'everyone', kinds.restored, 'not sent', '#/admin/data', 'Exports and safety']] : []),
+    ...(isMain && kinds.restored && kinds.restored.sent + kinds.restored.failed + kinds.restored.waiting > 0
+      ? [['After the restore', 'everyone', kinds.restored, 'not sent', link('#/admin/data'), 'Exports and safety']] : []),
   ] : []
   const emailStatus = (k, none) => {
     const total = k.sent + k.failed + k.waiting
@@ -104,7 +122,7 @@ export function OverviewTab({ apiJson }) {
     }
   }
   const bk = d.backup
-  if (bk?.last_status === 'failed') attention.push({ text: `Your emailed backups: ${bk.last_error}`, href: '#/admin/data', label: 'Exports and safety' })
+  if (bk?.last_status === 'failed') attention.push({ text: `Your emailed backups: ${bk.last_error}`, href: link('#/admin/data'), label: 'Exports and safety' })
   const TONE = { bad: { color: 'var(--danger)', background: 'var(--danger-bg)', border: '1px solid var(--danger-border)' }, ok: { color: 'var(--chip-rated-fg)', background: 'var(--chip-rated-bg)' }, wait: { color: 'var(--chip-seen-fg)', background: 'var(--chip-seen-bg)' }, none: { color: 'var(--chip-assigned-fg)', background: 'var(--chip-assigned-bg)' } }
 
   return (
@@ -120,7 +138,7 @@ export function OverviewTab({ apiJson }) {
         </div>
       ) : (
         <div role="status" style={{ border: '1px solid var(--ok-border)', background: 'var(--ok-bg)', borderRadius: 8, padding: '10px 14px', marginBottom: 14 }}>
-          Everything is done. Download the results under <a href="#/admin/data">Exports and safety</a>.
+          Everything is done. Download the results under <a href={link('#/admin/data')}>{isMain ? 'Exports and safety' : 'Exports'}</a>.
         </div>
       )}
 
@@ -141,7 +159,7 @@ export function OverviewTab({ apiJson }) {
       {attention.length > 0 && (
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '10px 14px', marginTop: 14 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Needs attention</div>
-          {attention.map((a) => <div key={a.text} style={{ fontSize: 14, color: a.href === '#/admin/people' ? undefined : 'var(--danger)' }}>{a.text} · <a href={a.href}>{a.label}</a></div>)}
+          {attention.map((a) => <div key={a.text} style={{ fontSize: 14, color: a.href === peopleHref ? undefined : 'var(--danger)' }}>{a.text} · <a href={a.href}>{a.label}</a></div>)}
         </div>
       )}
 
@@ -159,7 +177,7 @@ export function OverviewTab({ apiJson }) {
           })}
           {bk && (
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', padding: '5px 0', borderTop: '1px solid var(--border-soft)', flexWrap: 'wrap', fontSize: 14 }}>
-              <a href="#/admin/data" style={{ minWidth: 190, color: 'var(--text)', textDecoration: 'none' }}>Your emailed backup</a>
+              <a href={link('#/admin/data')} style={{ minWidth: 190, color: 'var(--text)', textDecoration: 'none' }}>Your emailed backup</a>
               <span style={{ ...TONE[bk.last_status === 'failed' ? 'bad' : bk.enabled ? 'ok' : 'none'], borderRadius: 10, padding: '1px 9px', fontSize: 12 }}>
                 {!bk.enabled ? 'off' : bk.last_status === 'failed' ? `${bk.frequency} · last one failed` : bk.last_sent_at ? `${bk.frequency} · last sent ${new Date(bk.last_sent_at).toLocaleDateString()}` : `${bk.frequency} · none sent yet`}
               </span>
@@ -543,54 +561,101 @@ export function RestoreReport({ apiJson, result }) {
 // Settings: site-wide choices the admin can change
 // ---------------------------------------------------------------------------
 
-export function SettingsTab({ apiJson }) {
+export function SettingsTab({ apiJson, onChanged = () => {} }) {
+  const { isMain, link, name } = usePlace()
   const [settings, setSettings] = useState(null)
   const [count, setCount] = useState('')
+  const [reviews, setReviews] = useState('2')            // the reviewers-per-film box: a number, or "everyone"
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
+  function take(data) {
+    setSettings(data); setCount(String(data.finalist_count)); setReviews(String(data.reviews_per_film)); onChanged(data)
+  }
   async function load() {
     const { ok, data } = await apiJson('/api/admin/settings')
-    if (ok) { setSettings(data); setCount(String(data.finalist_count)) } else setMsg(`Error: ${data?.error || 'Could not load the settings'}`)
+    if (ok) take(data); else setMsg(`Error: ${data?.error || 'Could not load the settings'}`)
   }
   useEffect(() => { load() }, [])
   async function save(body) {
     setBusy(true); setMsg('')
     const { ok, data } = await apiJson('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     setBusy(false)
-    if (ok) { setSettings(data); setCount(String(data.finalist_count)); setMsg('Saved.') } else setMsg(`Error: ${data?.error || 'Could not save'}`)
-  }
-  async function toggleWatchTime(on) {
-    setBusy(true); setMsg('')
-    const { ok, data } = await apiJson('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ watch_time_enabled: on }) })
-    setBusy(false)
-    if (ok) { setSettings(data); setMsg('Saved.') } else setMsg(`Error: ${data?.error || 'Could not save'}`)
+    if (ok) { take(data); setMsg('Saved.') } else setMsg(`Error: ${data?.error || 'Could not save'}`)
   }
   if (!settings) return <p style={{ color: 'var(--muted)' }}>{msg || 'Loading…'}</p>
   const n = Number(count)
   const valid = Number.isInteger(n) && n >= 1 && n <= 1000
+  const r = reviews === 'everyone' ? 'everyone' : Number(reviews)
+  const reviewsValid = r === 'everyone' || (Number.isInteger(r) && r >= 1 && r <= 100)
+  const box = { border: '1px solid var(--border)', borderRadius: 8, padding: 12 }
+  const hint = { fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18, maxWidth: 640 }}>
-      <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>Number of finalists</div>
-        <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
-          How many films go on to the judges. The cut-off line on the ranking is drawn below this many films, and the finalists preview starts with it.
-        </div>
-        <label style={{ fontSize: 14 }}>Finalists:{' '}
-          <input type="number" min="1" max="1000" value={count} onChange={(e) => setCount(e.target.value)} style={{ width: 80 }} />
-        </label>{' '}
-        <button className="btn-primary" onClick={() => save({ finalist_count: n })} disabled={busy || !valid || n === settings.finalist_count}>Save</button>
-        {msg && <span style={{ marginLeft: 10, fontSize: 13, color: msgColor(msg) }}>{msg}</span>}
+      {msg && <div style={{ fontSize: 13, color: msgColor(msg) }}>{msg}</div>}
+
+      <div style={box}>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>Reviewers per film</div>
+        {isMain ? (
+          <div style={{ fontSize: 14 }}>Every film in the main contest goes to <strong>2 reviewers</strong>. That is fixed.</div>
+        ) : (
+          <>
+            <div style={hint}>
+              How many different reviewers each film is given when you hand the films out (Progress and Pooling). Choose <em>everyone</em> to have every reviewer
+              rate every film: the number is fixed at the moment the films are handed out. It can't be changed after that without resetting the distribution.
+            </div>
+            <label style={{ fontSize: 14 }}>Reviewers per film:{' '}
+              <select value={reviews === 'everyone' ? 'everyone' : 'number'} onChange={(e) => setReviews(e.target.value === 'everyone' ? 'everyone' : (settings.reviews_per_film === 'everyone' ? '2' : String(settings.reviews_per_film)))}>
+                <option value="number">a number</option>
+                <option value="everyone">everyone</option>
+              </select>
+            </label>{' '}
+            {reviews !== 'everyone' && <input type="number" min="1" max="100" value={reviews} onChange={(e) => setReviews(e.target.value)} style={{ width: 70 }} aria-label="Reviewers per film" />}{' '}
+            <button className="btn-primary" onClick={() => save({ reviews_per_film: r })} disabled={busy || !reviewsValid || r === settings.reviews_per_film}>Save</button>
+          </>
+        )}
       </div>
 
-      <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
+      <div style={box}>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>The judging round</div>
+        {isMain ? (
+          <div style={{ fontSize: 14 }}>The main contest always has a judging round, with finalists chosen from the reviewers' scores.</div>
+        ) : (
+          <>
+            <div style={hint}>
+              With the judging round on, once every film is reviewed you choose finalists and give them to your judges. With it off, {name} is just the reviewing
+              round: the films are ranked by the reviewers' average, there are no finalists and no judges' emails. You can switch it off until the first finalist
+              is confirmed (clear the finalists first if you already chose some), and switch it on again any time. Judges you have added are kept.
+            </div>
+            <label style={{ fontSize: 14 }}>
+              <input type="checkbox" checked={settings.judging_enabled} disabled={busy} onChange={(e) => save({ judging_enabled: e.target.checked })} />{' '}
+              This party has a judging round
+            </label>
+          </>
+        )}
+      </div>
+
+      {settings.judging_enabled && (
+        <div style={box}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>Number of finalists</div>
+          <div style={hint}>
+            How many films go on to the judges. The cut-off line on the ranking is drawn below this many films, and the finalists preview starts with it.
+          </div>
+          <label style={{ fontSize: 14 }}>Finalists:{' '}
+            <input type="number" min="1" max="1000" value={count} onChange={(e) => setCount(e.target.value)} style={{ width: 80 }} />
+          </label>{' '}
+          <button className="btn-primary" onClick={() => save({ finalist_count: n })} disabled={busy || !valid || n === settings.finalist_count}>Save</button>
+        </div>
+      )}
+
+      <div style={box}>
         <div style={{ fontWeight: 600, marginBottom: 6 }}>Watch time remaining</div>
-        <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
+        <div style={hint}>
           Reviewers and judges see how much film time is left, at the end of their "rated" progress bar (for example "about 2 h 40 min left"):
           the running times, from archive.org, of the films they haven't rated yet. Films with no known running time are counted, not timed.
-          Look up the missing running times on the <a href="#/admin/films">Films</a> page. Turning this off hides the figure for everyone and loses nothing.
+          {isMain && <> Look up the missing running times on the <a href={link('#/admin/films')}>Films</a> page.</>} Turning this off hides the figure for everyone{!isMain && ' in this party'} and loses nothing.
         </div>
         <label style={{ fontSize: 14 }}>
-          <input type="checkbox" checked={settings.watch_time_enabled} disabled={busy} onChange={(e) => toggleWatchTime(e.target.checked)} />{' '}
+          <input type="checkbox" checked={settings.watch_time_enabled} disabled={busy} onChange={(e) => save({ watch_time_enabled: e.target.checked })} />{' '}
           Show the time left to reviewers and judges
         </label>
       </div>

@@ -1,13 +1,14 @@
 """What a restore did to people: a snapshot taken just before it, a comparison just after, a report for the admin
 and one small note per person for the "after a restore" email.
 
-People are matched by **email** and films by **identifier**, never by id: a restore replaces the users and films
-tables, so the same id can belong to someone else afterwards. Everything here reads with plain SQL on the
+People are matched by **email**, films by **identifier** and places by **id** (the main contest is party 1, and a watch
+party keeps its id through a backup), never by a person's or film's id: a restore replaces the users and films tables,
+so the same id can belong to someone else afterwards. Everything here reads with plain SQL on the
 connection it is given and changes nothing."""
 from datetime import datetime
 from typing import Optional
 
-from ..repositories.user_repo import ROLE_COLUMNS
+from ..repositories.party_repo import MAIN_PARTY_ID
 
 ROUND_LABEL = {"reviewers": "Reviewing", "judges": "Judges' round"}
 BACKUP_OFF_REASON = "A restore switched your emailed backups off. Set the password again and turn them on."
@@ -24,37 +25,54 @@ def friendly(iso: Optional[str]) -> str:
 
 
 def read_state(conn) -> dict:
-    """Who exists, who holds which films, every rating, the judges' pool, the automatic emails already sent
-    and who had emailed backups on. All keyed by email and film identifier."""
+    """Who exists, which places exist, who holds which films where, every rating, each place's finalists, the
+    automatic emails already sent and who had emailed backups on. People by email, films by identifier, places by id.
+
+    `users[email]` has `roles` (the **main contest's**: admin, reviewer, judge, as before) and `places` ({party id:
+    roles there: host, reviewer, judge})."""
+    parties = {int(r["id"]): r["name"] for r in conn.execute("SELECT id, name FROM parties")}
     users = {}
-    for r in conn.execute("SELECT id, email, is_admin, is_reviewer, is_judge FROM users"):
-        users[r["email"]] = {"id": int(r["id"]), "roles": {name for name, col in ROLE_COLUMNS.items() if r[col]}}
-    films = {r["ia_identifier"]: {"title": r["title"] or r["ia_identifier"], "in_pool": bool(r["in_judges_pool"])}
-             for r in conn.execute("SELECT ia_identifier, title, in_judges_pool FROM films")}
-    holds = {(r["email"], r["ia_identifier"], r["round"]) for r in conn.execute(
-        "SELECT u.email, f.ia_identifier, a.round FROM assignments a "
+    for r in conn.execute("SELECT id, email, is_admin FROM users"):
+        users[r["email"]] = {"id": int(r["id"]), "roles": {"admin"} if r["is_admin"] else set(), "places": {}}
+    by_id = {u["id"]: e for e, u in users.items()}
+    for r in conn.execute("SELECT party_id, user_id, role FROM memberships"):
+        email = by_id.get(int(r["user_id"]))
+        if email is None:
+            continue
+        users[email]["places"].setdefault(int(r["party_id"]), set()).add(r["role"])
+        if int(r["party_id"]) == MAIN_PARTY_ID and r["role"] in ("reviewer", "judge"):
+            users[email]["roles"].add(r["role"])
+    films = {r["ia_identifier"]: {"title": r["title"] or r["ia_identifier"]}
+             for r in conn.execute("SELECT ia_identifier, title FROM films")}
+    pool: dict[int, set] = {}
+    for r in conn.execute("SELECT fi.party_id, f.ia_identifier FROM finalists fi JOIN films f ON f.id = fi.film_id"):
+        pool.setdefault(int(r["party_id"]), set()).add(r["ia_identifier"])
+    holds = {(int(r["party_id"]), r["email"], r["ia_identifier"], r["round"]) for r in conn.execute(
+        "SELECT a.party_id, u.email, f.ia_identifier, a.round FROM assignments a "
         "JOIN users u ON u.id = a.user_id JOIN films f ON f.id = a.film_id")}
     ratings: dict = {}
     for r in conn.execute(
-            "SELECT u.email, f.ia_identifier, r.round, r.comment, s.category, s.score FROM ratings r "
+            "SELECT r.party_id, u.email, f.ia_identifier, r.round, r.comment, s.category, s.score FROM ratings r "
             "JOIN users u ON u.id = r.user_id JOIN films f ON f.id = r.film_id "
             "LEFT JOIN rating_scores s ON s.rating_id = r.id"):
-        entry = ratings.setdefault((r["email"], r["ia_identifier"], r["round"]), {"comment": r["comment"] or "", "scores": {}})
+        entry = ratings.setdefault((int(r["party_id"]), r["email"], r["ia_identifier"], r["round"]),
+                                   {"comment": r["comment"] or "", "scores": {}})
         if r["category"] is not None:
             entry["scores"][r["category"]] = int(r["score"])
     for entry in ratings.values():
         entry["total"] = sum(entry["scores"].values())
-    sent = [(r["kind"], r["email"], r["sent_at"]) for r in conn.execute(
-        "SELECT n.kind, u.email, n.sent_at FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.status = 'sent'")]
+    sent = [(int(r["party_id"]), r["kind"], r["email"], r["sent_at"]) for r in conn.execute(
+        "SELECT n.party_id, n.kind, u.email, n.sent_at FROM notifications n JOIN users u ON u.id = n.user_id WHERE n.status = 'sent'")]
     backups_on = {r["email"] for r in conn.execute(
         "SELECT u.email FROM admin_backup_settings b JOIN users u ON u.id = b.user_id WHERE b.enabled = 1")}
-    return {"users": users, "films": films, "holds": holds, "ratings": ratings, "sent": sent, "backups_on": backups_on,
-            "pool": {i for i, f in films.items() if f["in_pool"]}}
+    return {"users": users, "parties": parties, "films": films, "holds": holds, "ratings": ratings, "sent": sent,
+            "backups_on": backups_on, "pool": pool}
 
 
 def _counts(state: dict) -> dict:
     return {"people": len(state["users"]), "films": len(state["films"]), "assignments": len(state["holds"]),
-            "ratings": len(state["ratings"]), "pool": len(state["pool"])}
+            "ratings": len(state["ratings"]), "pool": len(state["pool"].get(MAIN_PARTY_ID, ())),
+            "parties": max(0, len(state["parties"]) - 1)}
 
 
 def pool_change(before: set, after: set) -> str:
@@ -72,81 +90,130 @@ def _same_rating(a: dict, b: dict) -> bool:
     return a["scores"] == b["scores"] and a["comment"] == b["comment"]
 
 
+def _roles_in(user: dict, party_id: int) -> set:
+    """What the person holds in one place (for the main contest that includes the site admin role, as it always did)."""
+    return set(user["places"].get(party_id, ())) | (user["roles"] if party_id == MAIN_PARTY_ID else set())
+
+
 def compare(before: dict, after: dict, exported_at: Optional[str], kept_email: Optional[str]) -> tuple[dict, dict]:
     """Returns (report for the admin, notes by email for the people who should be emailed).
 
     `kept_email`: the admin who ran the restore, if their login survived (they are not told to sign in again).
     A rating that is gone is only something to redo for a person who still holds the film and can still rate it
-    (a reviewing copy can't be redone once the judges' pool exists)."""
+    (a reviewing copy can't be redone once the place has finalists). Everything is worked out **per place**: the report
+    has the main contest's numbers at the top (as it always did) and one entry per place in `places`; each person's
+    note groups what concerns them by place (every item names its party)."""
     users_after = after["users"]
-    locked_after = bool(after["pool"])
-    pool = pool_change(before["pool"], after["pool"])
-    notes = {e: {"exported_at": exported_at, "signed_out": e != kept_email, "lost": [], "changed": [], "pool": [], "backup_off": False}
-             for e, u in users_after.items() if u["roles"]}
+    names = {**before["parties"], **after["parties"]}
+    gone = {pid for pid in before["parties"] if pid not in after["parties"]}
+    # people who belonged to a party the restored data doesn't have are told it is gone (even if they hold no role now)
+    was_in_gone = {e for e, u in before["users"].items() if any(u["places"].get(pid) for pid in gone)}
+    notes = {e: {"exported_at": exported_at, "signed_out": e != kept_email, "lost": [], "changed": [], "pool": [],
+                 "backup_off": False, "parties_gone": []}
+             for e, u in users_after.items() if u["roles"] or any(u["places"].values()) or e in was_in_gone}
+    per_place: dict[int, dict] = {pid: {"party_id": pid, "name": names[pid], "gone": pid not in after["parties"],
+                                        "lost": [], "changed": [], "locked_lost": 0, "films_gone": 0, "ratings_back": 0,
+                                        "pool": pool_change(before["pool"].get(pid, set()), after["pool"].get(pid, set()))}
+                                  for pid in sorted(names)}
     lost_people: dict[str, list] = {}
     changed_people: dict[str, list] = {}
     missing: dict[str, int] = {}
-    locked_lost = films_gone = 0
+
+    def item(pid, ident, rnd, **more):
+        base = {"identifier": ident, "title": after["films"][ident]["title"], "round": rnd}
+        return {**base, **more} if pid == MAIN_PARTY_ID else {**base, "party_id": pid, "party": names[pid], **more}
+
     for key, was in sorted(before["ratings"].items()):
-        email, ident, rnd = key
+        pid, email, ident, rnd = key
+        place = per_place[pid]
         if email not in users_after:
             missing[email] = missing.get(email, 0) + 1
             continue
+        if place["gone"]:
+            continue                                        # the whole party is gone: it is reported once, below
         if ident not in after["films"]:
-            films_gone += 1
+            place["films_gone"] += 1
             continue
-        title = after["films"][ident]["title"]
         now = after["ratings"].get(key)
         if now is None:
             if key not in after["holds"]:
                 continue                                     # not theirs to rate any more: nothing for them to redo
-            if rnd == "reviewers" and locked_after:
-                locked_lost += 1                             # can't be redone: reviewing is closed
+            if rnd == "reviewers" and after["pool"].get(pid):
+                place["locked_lost"] += 1                    # can't be redone: reviewing is closed
                 continue
-            item = {"identifier": ident, "title": title, "round": rnd}
-            lost_people.setdefault(email, []).append(item)
+            entry = item(pid, ident, rnd)
+            lost_people.setdefault(email, []).append(entry)
+            place["lost"].append({"email": email, **entry})
             if email in notes:
-                notes[email]["lost"].append(item)
+                notes[email]["lost"].append(entry)
         elif not _same_rating(was, now):
-            item = {"identifier": ident, "title": title, "round": rnd, "before": was["total"], "after": now["total"],
-                    "comment_changed": was["comment"] != now["comment"]}
-            changed_people.setdefault(email, []).append(item)
+            entry = item(pid, ident, rnd, before=was["total"], after=now["total"], comment_changed=was["comment"] != now["comment"])
+            changed_people.setdefault(email, []).append(entry)
+            place["changed"].append({"email": email, **entry})
             if email in notes:
-                notes[email]["changed"].append(item)
-    ratings_back = sum(1 for k in after["ratings"] if k not in before["ratings"])
+                notes[email]["changed"].append(entry)
+    for key in after["ratings"]:
+        if key not in before["ratings"]:
+            per_place[key[0]]["ratings_back"] += 1
 
+    # Each person hears about the finalists of every place where they hold the role that cares.
     for email, n in notes.items():
-        roles = users_after[email]["roles"]
-        if "judge" in roles and pool in ("gone", "changed", "new"):
-            n["pool"].append(f"judges_{pool}")
-        if "reviewer" in roles and pool == "gone":
-            n["pool"].append("reviewing_reopened")
-        if "reviewer" in roles and pool == "new":
-            n["pool"].append("reviewing_closed")
-        if "admin" in roles and email in before["backups_on"]:
+        user = users_after[email]
+        for pid, place in per_place.items():
+            if place["gone"]:
+                continue
+            roles, change = _roles_in(user, pid), place["pool"]
+            if (after["parties"].get(pid) is None) or (pid != MAIN_PARTY_ID and not user["places"].get(pid)):
+                continue
+            tag = (lambda key: key) if pid == MAIN_PARTY_ID else (lambda key: {"party": names[pid], "key": key})
+            if "judge" in roles and change in ("gone", "changed", "new"):
+                n["pool"].append(tag(f"judges_{change}"))
+            if "reviewer" in roles and change == "gone":
+                n["pool"].append(tag("reviewing_reopened"))
+            if "reviewer" in roles and change == "new":
+                n["pool"].append(tag("reviewing_closed"))
+        if "admin" in user["roles"] and email in before["backups_on"]:
             n["backup_off"] = True
+        # Someone whose party isn't in the restored data any more is told it is gone.
+        for pid in sorted(gone):
+            if before["users"].get(email, {"places": {}})["places"].get(pid):
+                n["parties_gone"].append(names[pid])
     backup_off = sorted(e for e, n in notes.items() if n["backup_off"])
 
     def has_news(n: dict) -> bool:
-        return bool(n["lost"] or n["changed"] or n["pool"] or n["backup_off"])
+        return bool(n["lost"] or n["changed"] or n["pool"] or n["backup_off"] or n["parties_gone"])
 
     # the admin who ran it knows it happened and is still signed in: only write to them if there is news
     notify = {e: n for e, n in notes.items() if n["signed_out"] or has_news(n)}
+    main = per_place[MAIN_PARTY_ID]
     report = {
         "exported_at": exported_at,
         "counts": {"before": _counts(before), "after": _counts(after)},
         "need_new_link": sum(1 for n in notes.values() if n["signed_out"]),
-        "lost": [{"email": e, "films": f} for e, f in sorted(lost_people.items())],
-        "changed": [{"email": e, "films": f} for e, f in sorted(changed_people.items())],
-        "locked_lost": locked_lost,
-        "films_gone": films_gone,
-        "ratings_back": ratings_back,
+        "lost": [{"email": e, "films": [i for i in f if i.get("party_id", MAIN_PARTY_ID) == MAIN_PARTY_ID]} for e, f in sorted(lost_people.items())
+                 if any(i.get("party_id", MAIN_PARTY_ID) == MAIN_PARTY_ID for i in f)],
+        "changed": [{"email": e, "films": [i for i in f if i.get("party_id", MAIN_PARTY_ID) == MAIN_PARTY_ID]} for e, f in sorted(changed_people.items())
+                    if any(i.get("party_id", MAIN_PARTY_ID) == MAIN_PARTY_ID for i in f)],
+        "locked_lost": main["locked_lost"],
+        "films_gone": main["films_gone"],
+        "ratings_back": main["ratings_back"],
         "missing_people": [{"email": e, "ratings": n} for e, n in sorted(missing.items())],
-        "pool": pool,
+        "pool": main["pool"],
         "backup_off": backup_off,
+        # one entry per watch party (the numbers above are the main contest's)
+        "places": [{**p, "lost": _by_person(p["lost"]), "changed": _by_person(p["changed"])}
+                   for pid, p in per_place.items() if pid != MAIN_PARTY_ID],
     }
     report["message"] = admin_message(report)
     return report, notify
+
+
+def _by_person(rows: list) -> list:
+    """[{email, ...item}] -> [{email, films: [item, ...]}] (people in order, as the main contest's lists are)."""
+    out: dict[str, list] = {}
+    for r in rows:
+        out.setdefault(r["email"], []).append({k: v for k, v in r.items() if k != "email"})
+    return [{"email": e, "films": f} for e, f in sorted(out.items())]
 
 
 _POOL_LINE = {
@@ -174,15 +241,15 @@ def admin_message(report: dict) -> str:
 
 # -- keeping the record of automatic emails ------------------------------------------------------------------
 
-def sent_to_keep(before: dict, after: dict, still_true) -> list[tuple[str, str, Optional[str]]]:
+def sent_to_keep(before: dict, after: dict, still_true) -> list[tuple[int, str, str, Optional[str]]]:
     """The automatic emails that were sent before the restore and still describe the restored data, as
-    (kind, email, sent_at). `still_true(kind, user_id)` says whether the restored data still has what the email
-    announced for that person (films held, pool held, everything reviewed, ...). Anything else is left out so it can
-    be sent again."""
+    (party id, kind, email, sent_at). `still_true(party_id, kind, user_id)` says whether the restored data still has
+    what the email announced for that person in that place (films held, pool held, everything reviewed, ...). Anything
+    else is left out so it can be sent again."""
     keep = []
-    for kind, email, sent_at in before["sent"]:
+    for party_id, kind, email, sent_at in before["sent"]:
         u = after["users"].get(email)
-        if u and still_true(kind, u["id"]):
-            keep.append((kind, email, sent_at))
+        if u and party_id in after["parties"] and still_true(party_id, kind, u["id"]):
+            keep.append((party_id, kind, email, sent_at))
     return keep
 

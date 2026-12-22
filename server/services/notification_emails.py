@@ -1,13 +1,14 @@
 """The words of the automatic emails: the subject, a plain-text version and an HTML version of each.
 
-A builder is `builder(user_row, link, expires_at_iso) -> (subject, text, html)`; `link` is that person's own
-one-time sign-in link, built from PUBLIC_URL. Every message is written for exactly one person."""
+A builder is `builder(party_id, user_row, link, expires_at_iso) -> (subject, text, html)`; `link` is that person's own
+one-time sign-in link, built from PUBLIC_URL. Every message is written for exactly one person, and says which place it
+is about: a watch party's emails name the party and its host (the main contest's read as they always did)."""
 from datetime import datetime
 from html import escape
 from urllib.parse import quote
 
 from ..categories import CATEGORY_KEYS
-from .distribution_service import REVIEWS_PER_FILM
+from ..repositories.party_repo import MAIN_PARTY_ID
 
 TABLE_STYLE = "border-collapse:collapse;font-size:13px"
 CELL = ' style="padding:3px 10px 3px 0;text-align:left"'
@@ -38,9 +39,9 @@ def _link_notes(link: str, expires_at: str) -> tuple[str, str]:
     return text, html
 
 
-def _films_table(site: str, films: list[dict], judging: bool) -> str:
+def _films_table(site: str, films: list[dict], judging: bool, party_id: int = MAIN_PARTY_ID) -> str:
     rows = "".join(
-        f'<tr><td{CELL}><a href="{escape(site + "/#/film/" + quote(f["identifier"], safe="") + ("/judges" if judging else ""), quote=True)}">'
+        f'<tr><td{CELL}><a href="{escape(site + "/#" + _where(party_id) + "/film/" + quote(f["identifier"], safe="") + ("/judges" if judging else ""), quote=True)}">'
         f'{escape(f["title"])}</a></td><td{CELL}>{escape(f["creator"] or "")}</td></tr>' for f in films)
     return (f'<table cellpadding="0" cellspacing="0" style="{TABLE_STYLE}"><tr><th{CELL}>Film</th><th{CELL}>By</th></tr>'
             f"{rows}</table>")
@@ -91,53 +92,69 @@ _BACKUP_TEXT = ("Your emailed backups were switched off by the restore. To get t
                 "set the backup password and turn them on.")
 
 
-def _film_url(site: str, item: dict) -> str:
-    return site + "/#/film/" + quote(item["identifier"], safe="") + ("/judges" if item["round"] == "judges" else "")
+def _where(party_id: int) -> str:
+    """The part of a page address that names the place: nothing for the main contest, `/p/<id>` for a watch party."""
+    return "" if int(party_id) == MAIN_PARTY_ID else f"/p/{int(party_id)}"
+
+
+def _film_url(site: str, item: dict, party_id: int = MAIN_PARTY_ID) -> str:
+    return site + "/#" + _where(party_id) + "/film/" + quote(item["identifier"], safe="") + ("/judges" if item["round"] == "judges" else "")
 
 
 class NotificationEmails:
-    """Builds the emails. Needs the rating service to know which films each person holds."""
+    """Builds the emails. Needs each place's own services (through the registry) to know which films each person holds."""
 
-    def __init__(self, rating_service, ranking_service=None):
-        self.rating = rating_service
-        self.ranking = ranking_service
+    def __init__(self, registry):
+        self.registry = registry
         self.table_budget = HTML_TABLE_BUDGET
 
-    def _films(self, user, round: str) -> list[dict]:
-        return [f for f in (self.rating.my_films(int(user["id"])) or []) if f["round"] == round]
+    def _films(self, party_id: int, user, round: str) -> list[dict]:
+        return [f for f in (self.registry.get(party_id).rating.my_films(int(user["id"])) or []) if f["round"] == round]
 
-    def reviewers_ready(self, user, link: str, expires_at: str) -> tuple[str, str, str]:
-        films = self._films(user, "reviewers")
+    def _place(self, party_id: int) -> tuple[str, str, str]:
+        """(subject prefix, plain-text first line, HTML first line) naming the place: empty for the main contest."""
+        if int(party_id) == MAIN_PARTY_ID:
+            return "", "", ""
+        ctx = self.registry.get(party_id)
+        hosts = ctx.host_emails()
+        by = (" Hosted by " + ", ".join(hosts) + ".") if hosts else ""
+        line = f"This is about the watch party \"{ctx.name}\".{by}"
+        return f"{ctx.name}: ", line + "\n\n", f"<p>{escape(line)}</p>"
+
+    def reviewers_ready(self, party_id: int, user, link: str, expires_at: str) -> tuple[str, str, str]:
+        films = self._films(party_id, user, "reviewers")
+        prefix, place_text, place_html = self._place(party_id)
         n = _plural(len(films), "film")
         notes_text, notes_html = _link_notes(link, expires_at)
         intro = f"The films are ready to review. {n} {'has' if len(films) == 1 else 'have'} been assigned to you."
         advice = ("Rate them in any order, over as many sittings as you like. You can reopen any film from My films and "
                   "change your scores until the finalists are chosen.")
-        text = (f"Hello,\n\n{intro}\n{advice}\n\nTo start, open this link, then press the Sign in button:\n{link}\n\n"
+        text = (f"Hello,\n\n{place_text}{intro}\n{advice}\n\nTo start, open this link, then press the Sign in button:\n{link}\n\n"
                 f"{notes_text}\n\nYour films:\n{_films_text(films)}\n\nIf you were not expecting this message, you can ignore it.")
-        html = (f"<p>Hello,</p><p>The films are ready to review. <strong>{escape(n)}</strong> "
+        html = (f"<p>Hello,</p>{place_html}<p>The films are ready to review. <strong>{escape(n)}</strong> "
                 f"{'has' if len(films) == 1 else 'have'} been assigned to you. {escape(advice)}</p>"
                 f"{_button(link, 'Sign in and start')}{notes_html}"
-                f"<p><strong>Your films</strong></p>{_films_table(_site(link), films, False)}"
+                f"<p><strong>Your films</strong></p>{_films_table(_site(link), films, False, party_id)}"
                 f"<p>If you were not expecting this message, you can ignore it.</p>")
-        return "Your films are ready to review", text, html
+        return prefix + "Your films are ready to review", text, html
 
-    def judges_ready(self, user, link: str, expires_at: str) -> tuple[str, str, str]:
-        films = self._films(user, "judges")
+    def judges_ready(self, party_id: int, user, link: str, expires_at: str) -> tuple[str, str, str]:
+        prefix, place_text, place_html = self._place(party_id)
+        films = self._films(party_id, user, "judges")
         films.sort(key=lambda f: (f["title"].lower(), f["identifier"]))        # alphabetical: the order would reveal the ranking
         n = _plural(len(films), "film")
         notes_text, notes_html = _link_notes(link, expires_at)
         intro = f"The judges' round is ready: {n} for you to judge. The reviewers' scores are not shown."
-        text = (f"Hello,\n\n{intro}\n\nTo start, open this link, then press the Sign in button:\n{link}\n\n"
+        text = (f"Hello,\n\n{place_text}{intro}\n\nTo start, open this link, then press the Sign in button:\n{link}\n\n"
                 f"{notes_text}\n\nThe films to judge (in alphabetical order):\n{_films_text(films)}\n\n"
                 f"If you were not expecting this message, you can ignore it.")
-        html = (f"<p>Hello,</p><p>The judges' round is ready: <strong>{escape(n)}</strong> for you to judge. "
+        html = (f"<p>Hello,</p>{place_html}<p>The judges' round is ready: <strong>{escape(n)}</strong> for you to judge. "
                 f"The reviewers' scores are not shown.</p>{_button(link, 'Sign in and start')}{notes_html}"
-                f"<p><strong>The films to judge</strong> (alphabetical)</p>{_films_table(_site(link), films, True)}"
+                f"<p><strong>The films to judge</strong> (alphabetical)</p>{_films_table(_site(link), films, True, party_id)}"
                 f"<p>If you were not expecting this message, you can ignore it.</p>")
-        return "Films to judge", text, html
+        return prefix + "Films to judge", text, html
 
-    def restored(self, user, link: str, expires_at: str, payload=None) -> tuple[str, str, str]:
+    def restored(self, party_id: int, user, link: str, expires_at: str, payload=None) -> tuple[str, str, str]:
         """After a restore: what happened, how to sign in again, and only what applies to this person."""
         p = payload or {}
         site = _site(link)
@@ -150,28 +167,40 @@ class NotificationEmails:
         sign_in = ("To sign in again, open this link, then press the Sign in button:" if signed_out
                    else "You are still signed in. If that changes, this link signs you back in:")
         lost, changed = p.get("lost") or [], p.get("changed") or []
-        pool = [_POOL_TEXT[k] for k in (p.get("pool") or []) if k in _POOL_TEXT]
+        # (an entry is a plain key for the main contest, or {"party": name, "key": key} for a watch party)
+        pool = []
+        for entry in p.get("pool") or []:
+            key, where = (entry, "") if isinstance(entry, str) else (entry.get("key"), entry.get("party"))
+            if key in _POOL_TEXT:
+                pool.append(f"{where}: {_POOL_TEXT[key]}" if where else _POOL_TEXT[key])
+        for name in p.get("parties_gone") or []:
+            pool.append(f'The watch party "{name}" is not in the restored data, so it is gone.')
         backup = _BACKUP_TEXT if p.get("backup_off") else ""
+
+        def place(i):
+            """What a film's line says about where it was rated: the round, and the party if it isn't the main contest."""
+            label = _ROUND_NAME.get(i["round"], i["round"])
+            return f"{i['party']}, {label}" if i.get("party") else label
 
         text = [f"Hello,\n\n{intro}\n\n{sign_in}\n{link}\n\n{notes_text}"]
         html = [f"<p>Hello,</p><p>{escape(intro)}</p><p>{escape(sign_in.replace(':', '.'))}</p>"
                 f"{_button(link, 'Sign in')}{notes_html}"]
         if lost:
             text.append("These ratings were not in the backup. Please rate them again:\n"
-                        + "\n".join(f"- {i['title']} ({_ROUND_NAME.get(i['round'], i['round'])}): {_film_url(site, i)}" for i in lost))
+                        + "\n".join(f"- {i['title']} ({place(i)}): {_film_url(site, i, i.get('party_id', MAIN_PARTY_ID))}" for i in lost))
             html.append("<p><strong>These ratings were not in the backup. Please rate them again:</strong></p><ul>"
-                        + "".join(f'<li><a href="{escape(_film_url(site, i), quote=True)}">{escape(i["title"])}</a> '
-                                  f'({escape(_ROUND_NAME.get(i["round"], i["round"]))})</li>' for i in lost) + "</ul>")
+                        + "".join(f'<li><a href="{escape(_film_url(site, i, i.get("party_id", MAIN_PARTY_ID)), quote=True)}">{escape(i["title"])}</a> '
+                                  f'({escape(place(i))})</li>' for i in lost) + "</ul>")
         if changed:
             def line(i):
                 return (f"total {i['before']} before, {i['after']} now" if i["before"] != i["after"]
                         else ("the comment or a score in a category is different"))
             text.append("These saved scores went back to the version in the backup. Check them and change any that are not what you chose:\n"
-                        + "\n".join(f"- {i['title']} ({_ROUND_NAME.get(i['round'], i['round'])}): {line(i)}: {_film_url(site, i)}" for i in changed))
+                        + "\n".join(f"- {i['title']} ({place(i)}): {line(i)}: {_film_url(site, i, i.get('party_id', MAIN_PARTY_ID))}" for i in changed))
             html.append("<p><strong>These saved scores went back to the version in the backup.</strong> Check them and change any "
                         "that are not what you chose:</p><ul>"
-                        + "".join(f'<li><a href="{escape(_film_url(site, i), quote=True)}">{escape(i["title"])}</a> '
-                                  f'({escape(_ROUND_NAME.get(i["round"], i["round"]))}): {escape(line(i))}</li>' for i in changed) + "</ul>")
+                        + "".join(f'<li><a href="{escape(_film_url(site, i, i.get("party_id", MAIN_PARTY_ID)), quote=True)}">{escape(i["title"])}</a> '
+                                  f'({escape(place(i))}): {escape(line(i))}</li>' for i in changed) + "</ul>")
         for t in pool:
             text.append(t)
             html.append(f"<p>{escape(t)}</p>")
@@ -187,8 +216,11 @@ class NotificationEmails:
 
     # -- the emails to admins: the tables are in the message itself, nothing is attached ---------------------
 
-    def all_reviewed(self, user, link: str, expires_at: str) -> tuple[str, str, str]:
-        rows = [r for r in self.ranking.rankings() if r["reviews"] > 0]       # highest average total first
+    def all_reviewed(self, party_id: int, user, link: str, expires_at: str) -> tuple[str, str, str]:
+        ctx = self.registry.get(party_id)
+        prefix, place_text, place_html = self._place(party_id)
+        results = f"/#{_where(party_id)}/admin/results"
+        rows = [r for r in ctx.ranking.rankings() if r["reviews"] > 0]       # highest average total first
         n = len(rows)
         cats = [r_ for r_ in CATEGORY_KEYS]
 
@@ -204,23 +236,25 @@ class NotificationEmails:
             cells, self.table_budget)
         site = _site(link)
         notes_text, notes_html = _link_notes(link, expires_at)
-        intro = f"Every film has now been rated by {REVIEWS_PER_FILM} reviewers. Highest average total first."
+        needed = ctx.distribution.reviews_needed()
+        intro = f"Every film has now been rated by {_plural(needed, 'reviewer')}. Highest average total first."
         more_text = more_html = ""
         if shown < n:
-            more_text = f"\nShowing the top {shown} of {n} films. The full table, with downloads, is on the Results and Rankings page: {site}/#/admin/results\n"
+            more_text = f"\nShowing the top {shown} of {n} films. The full table, with downloads, is on the Results and Rankings page: {site}{results}\n"
             more_html = (f'<p>Showing the top {shown} of {n} films. The full table, with downloads, is on the '
-                         f'<a href="{escape(site, quote=True)}/#/admin/results">Results and Rankings page</a>.</p>')
+                         f'<a href="{escape(site + results, quote=True)}">Results and Rankings page</a>.</p>')
         text_rows = "\n".join(
             f"{r['rank']:>3}. {r['title']} - " + ", ".join(f"{k} {_num(r['category_averages'][k])}" for k in cats)
             + f", total {_num(r['average'])} ({r['reviews']} reviews)" for r in rows[:shown])
-        text = (f"Hello,\n\n{intro}\n\nTo open the Results page, use this link, then press the Sign in button:\n{link}\n\n"
+        text = (f"Hello,\n\n{place_text}{intro}\n\nTo open the Results page, use this link, then press the Sign in button:\n{link}\n\n"
                 f"{notes_text}\n\nAverages per category and in total:\n{text_rows}\n{more_text}")
-        html = (f"<p>Hello,</p><p>{escape(intro)}</p>{_button(link, 'Sign in')}"
+        html = (f"<p>Hello,</p>{place_html}<p>{escape(intro)}</p>{_button(link, 'Sign in')}"
                 f"<p>Then open <strong>Results</strong> for the full tables and downloads.</p>{notes_html}{table}{more_html}")
-        return f"All {n} films have their reviews", text, html
+        return prefix + f"All {n} films have their reviews", text, html
 
-    def judges_done(self, user, link: str, expires_at: str) -> tuple[str, str, str]:
-        data = self.ranking.judge_rankings()
+    def judges_done(self, party_id: int, user, link: str, expires_at: str) -> tuple[str, str, str]:
+        prefix, place_text, place_html = self._place(party_id)
+        data = self.registry.get(party_id).ranking.judge_rankings()
         rows = data["films"]                                                    # ranked by the judges' average
         cats = list(CATEGORY_KEYS)
 
@@ -240,7 +274,7 @@ class NotificationEmails:
         text_rows = "\n".join(
             f"{r['rank'] if r['rank'] is not None else '-':>3}. {r['title']} - " + ", ".join(f"{k} {_num(r['category_averages'][k])}" for k in cats)
             + f", judges' total {_num(r['average'])}, reviewers' total {_num(r['reviewers_average'])}" for r in rows[:shown])
-        text = (f"Hello,\n\n{intro}\n\nTo open the Results page, use this link, then press the Sign in button:\n{link}\n\n"
+        text = (f"Hello,\n\n{place_text}{intro}\n\nTo open the Results page, use this link, then press the Sign in button:\n{link}\n\n"
                 f"{notes_text}\n\nThe judges' results:\n{text_rows}\n")
-        html = (f"<p>Hello,</p><p>{escape(intro)}</p>{_button(link, 'Sign in')}{notes_html}{table}")
-        return "The judges have finished", text, html
+        html = (f"<p>Hello,</p>{place_html}<p>{escape(intro)}</p>{_button(link, 'Sign in')}{notes_html}{table}")
+        return prefix + "The judges have finished", text, html

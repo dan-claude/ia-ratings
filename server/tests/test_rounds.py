@@ -49,7 +49,7 @@ def test_a_populated_version_2_database_is_upgraded_in_place_and_nothing_is_lost
     path = str(tmp_path / "v2.db")
     make_v2_database(path)
     db = Database(path)
-    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
     # assignments: every row, every date and status
     rows = db.fetchall("SELECT user_id, film_id, round, status, assigned_at, seen_at, rated_at FROM assignments ORDER BY user_id, film_id")
@@ -71,19 +71,19 @@ def test_a_populated_version_2_database_is_upgraded_in_place_and_nothing_is_lost
 
     # the new keys: one per person per film per round
     conn = db.connect()
-    conn.execute("INSERT INTO assignments (user_id, film_id, round) VALUES (2, 2, 'judges')")      # a second copy: allowed
-    conn.execute("INSERT INTO ratings (user_id, film_id, round) VALUES (2, 2, 'judges')")           # and its own rating
+    conn.execute("INSERT INTO assignments (party_id, user_id, film_id, round) VALUES (1, 2, 2, 'judges')")      # a second copy: allowed
+    conn.execute("INSERT INTO ratings (party_id, user_id, film_id, round) VALUES (1, 2, 2, 'judges')")           # and its own rating
     with pytest.raises(sqlite3.IntegrityError):
-        conn.execute("INSERT INTO assignments (user_id, film_id, round) VALUES (2, 2, 'judges')")  # but not twice
+        conn.execute("INSERT INTO assignments (party_id, user_id, film_id, round) VALUES (1, 2, 2, 'judges')")  # but not twice
     with pytest.raises(sqlite3.IntegrityError):
-        conn.execute("INSERT INTO ratings (user_id, film_id, round) VALUES (2, 2, 'reviewers')")   # (rating 5 is that one)
+        conn.execute("INSERT INTO ratings (party_id, user_id, film_id, round) VALUES (1, 2, 2, 'reviewers')")   # (rating 5 is that one)
     new_id = conn.execute("SELECT MAX(id) AS m FROM ratings").fetchone()["m"]
     conn.commit()
     conn.close()
     assert new_id > 9                                                            # ids keep counting up
 
     Database(path)                                                               # a second start changes nothing
-    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 9
+    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 10
     assert db.fetchone("SELECT COUNT(*) AS n FROM assignments")["n"] == 6
 
 
@@ -95,7 +95,7 @@ def test_a_row_that_was_already_dangling_does_not_stop_the_upgrade(tmp_path):
     conn.execute("INSERT INTO rating_scores (rating_id, category, score) VALUES (999, 'appeal', 5)")   # points nowhere
     conn.commit(); conn.close()
     db = Database(path)                                                          # still boots and upgrades
-    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 9
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 10
     assert db.fetchone("SELECT COUNT(*) AS n FROM rating_scores WHERE rating_id = 999")["n"] == 1   # left as found
 
 
@@ -192,13 +192,13 @@ def test_reviewers_and_judges_totals_are_kept_apart(app):
     ratings = app.repos["ratings"]
     assert ratings.review_totals() == {fid: (1, 24)}                             # 3 x 8: the judging 9 is not in it
     assert ratings.judge_totals() == {}                                          # (the film isn't in the pool yet)
-    app.db.connect().execute("UPDATE films SET in_judges_pool = 1").connection.commit()
+    app.db.connect().execute("INSERT INTO finalists (party_id, film_id) SELECT 1, id FROM films").connection.commit()
     assert ratings.judge_totals() == {fid: (1, 9)}                               # 3 x 3: the reviewing 24 is not in it
 
 
 def test_the_pool_status_counts_only_judging_copies(app):
     admin, c, uid, fid = dual(app)
-    app.db.connect().execute("UPDATE films SET in_judges_pool = 1").connection.commit()
+    app.db.connect().execute("INSERT INTO finalists (party_id, film_id) SELECT 1, id FROM films").connection.commit()
     c.post("/api/films/f1/ratings", json={"scores": all_scores(8), "round": "reviewers"})
     status = admin.get("/api/admin/judges-pool").get_json()
     j = next(x for x in status["judges"] if x["email"] == "both@example.com")
@@ -243,7 +243,7 @@ def test_a_backup_with_two_rounds_round_trips(app):
     c.post("/api/films/f1/ratings", json={"scores": all_scores(8), "comment": "r", "round": "reviewers"})
     c.post("/api/films/f1/ratings", json={"scores": all_scores(3), "comment": "j", "round": "judges"})
     backup = json.loads(admin.get("/api/admin/db/backup").data)
-    assert backup["schema_version"] == 9
+    assert backup["schema_version"] == 10
     assert sorted(r["round"] for r in backup["tables"]["ratings"]) == ["judges", "reviewers"]
     assert "updated_at" in backup["tables"]["ratings"][0]
     admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"})

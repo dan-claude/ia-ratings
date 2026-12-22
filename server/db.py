@@ -8,7 +8,7 @@ from typing import Any, Iterable, Optional
 # v1-v9 were deleted): `_SCHEMA` below is version 1 and must never change, because production
 # databases were created from it. Every later change is a step in `_MIGRATIONS`, applied in
 # order to a database at the previous version (a new database gets the baseline and then all steps).
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Tables the old (pre-rewrite) app created and the new schema does not have.
 # Finding one means the file is from the old app.
@@ -261,7 +261,166 @@ _MIGRATION_9 = """
 ALTER TABLE films ADD COLUMN duration_seconds INTEGER CHECK (duration_seconds IS NULL OR duration_seconds > 0);
 """
 
-_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6, 7: _MIGRATION_7, 8: _MIGRATION_8, 9: _MIGRATION_9}
+
+# Version 10: watch parties. The main contest becomes party 1 and everything that was global is now per party.
+#   parties      the main contest (id 1, never closed or deleted) and every watch party
+#   memberships  (party, person, role host|reviewer|judge); replaces users.is_reviewer / users.is_judge
+#   finalists    (party, film, added_by_hand); replaces films.in_judges_pool / films.added_by_hand
+#   assignments, ratings, settings, notifications gain party_id (part of their key)
+#   users        gains last_party_id (where the person was last), loses is_reviewer / is_judge; is_admin stays and
+#                means "site admin" (acts as host in every party)
+# Every existing row moves into party 1, ids are kept (ratings and notifications keep theirs, and so do the
+# AUTOINCREMENT counters), so nothing visible changes. SQLite can't change a key or drop a constrained column in
+# place, so the tables are rebuilt (create the new table, copy, drop the old one, rename), as version 3 did.
+_MIGRATION_10_NEW_TABLES = """
+CREATE TABLE parties (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  event_date TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+  member_cap INTEGER CHECK (member_cap IS NULL OR member_cap >= 1),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  closed_at TEXT
+);
+INSERT INTO parties (id, name, status, member_cap) VALUES (1, 'Main contest', 'open', NULL);
+CREATE TABLE memberships (
+  party_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('host', 'reviewer', 'judge')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (party_id, user_id, role),
+  FOREIGN KEY(party_id) REFERENCES parties(id),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE INDEX idx_memberships_user ON memberships(user_id);
+INSERT INTO memberships (party_id, user_id, role) SELECT 1, id, 'reviewer' FROM users WHERE is_reviewer = 1;
+INSERT INTO memberships (party_id, user_id, role) SELECT 1, id, 'judge' FROM users WHERE is_judge = 1;
+CREATE TABLE finalists (
+  party_id INTEGER NOT NULL,
+  film_id INTEGER NOT NULL,
+  added_by_hand INTEGER NOT NULL DEFAULT 0 CHECK (added_by_hand IN (0, 1)),
+  PRIMARY KEY (party_id, film_id),
+  FOREIGN KEY(party_id) REFERENCES parties(id),
+  FOREIGN KEY(film_id) REFERENCES films(id)
+);
+INSERT INTO finalists (party_id, film_id, added_by_hand) SELECT 1, id, added_by_hand FROM films WHERE in_judges_pool = 1;
+"""
+
+# (table, the CREATE for its replacement, the copy)
+_MIGRATION_10_REBUILDS = [
+    ("assignments", """
+CREATE TABLE assignments_new (
+  party_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  film_id INTEGER NOT NULL,
+  round TEXT NOT NULL DEFAULT 'reviewers' CHECK (round IN ('reviewers', 'judges')),
+  status TEXT NOT NULL DEFAULT 'assigned' CHECK (status IN ('assigned', 'seen', 'rated')),
+  assigned_at TEXT NOT NULL DEFAULT (datetime('now')),
+  seen_at TEXT,
+  rated_at TEXT,
+  PRIMARY KEY (party_id, user_id, film_id, round),
+  FOREIGN KEY(party_id) REFERENCES parties(id),
+  FOREIGN KEY(user_id) REFERENCES users(id),
+  FOREIGN KEY(film_id) REFERENCES films(id)
+)""", """
+INSERT INTO assignments_new (party_id, user_id, film_id, round, status, assigned_at, seen_at, rated_at)
+  SELECT 1, user_id, film_id, round, status, assigned_at, seen_at, rated_at FROM assignments""",
+     ["CREATE INDEX idx_assignments_film ON assignments(film_id)",
+      "CREATE INDEX idx_assignments_user ON assignments(party_id, user_id)"]),
+    ("ratings", """
+CREATE TABLE ratings_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  party_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  film_id INTEGER NOT NULL,
+  round TEXT NOT NULL DEFAULT 'reviewers' CHECK (round IN ('reviewers', 'judges')),
+  comment TEXT NOT NULL DEFAULT '' CHECK (length(comment) <= 1000),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE (party_id, user_id, film_id, round),
+  FOREIGN KEY(party_id) REFERENCES parties(id),
+  FOREIGN KEY(user_id) REFERENCES users(id),
+  FOREIGN KEY(film_id) REFERENCES films(id)
+)""", """
+INSERT INTO ratings_new (id, party_id, user_id, film_id, round, comment, created_at, updated_at)
+  SELECT id, 1, user_id, film_id, round, comment, created_at, updated_at FROM ratings""",
+     ["CREATE INDEX idx_ratings_film ON ratings(film_id)"]),
+    ("settings", """
+CREATE TABLE settings_new (
+  party_id INTEGER NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY (party_id, key),
+  FOREIGN KEY(party_id) REFERENCES parties(id)
+)""", "INSERT INTO settings_new (party_id, key, value) SELECT 1, key, value FROM settings", []),
+    ("notifications", """
+CREATE TABLE notifications_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  party_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  user_id INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'sent', 'failed')),
+  error TEXT,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  sent_at TEXT,
+  payload TEXT,
+  UNIQUE (party_id, kind, user_id),
+  FOREIGN KEY(party_id) REFERENCES parties(id),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+)""", """
+INSERT INTO notifications_new (id, party_id, kind, user_id, status, error, created_at, sent_at, payload)
+  SELECT id, 1, kind, user_id, status, error, created_at, sent_at, payload FROM notifications""",
+     ["CREATE INDEX idx_notifications_status ON notifications(status, id)"]),
+    ("users", """
+CREATE TABLE users_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT,
+  is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+  last_party_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY(last_party_id) REFERENCES parties(id)
+)""", """
+INSERT INTO users_new (id, email, password_hash, is_admin, created_at)
+  SELECT id, email, password_hash, is_admin, created_at FROM users""", []),
+    ("films", """
+CREATE TABLE films_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ia_identifier TEXT NOT NULL UNIQUE,
+  title TEXT,
+  creator TEXT,
+  description TEXT,
+  public_domain_works TEXT,
+  ai_disclosure TEXT,
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  duration_seconds INTEGER CHECK (duration_seconds IS NULL OR duration_seconds > 0)
+)""", """
+INSERT INTO films_new (id, ia_identifier, title, creator, description, public_domain_works, ai_disclosure, updated_at, duration_seconds)
+  SELECT id, ia_identifier, title, creator, description, public_domain_works, ai_disclosure, updated_at, duration_seconds FROM films""", []),
+]
+
+
+def _migration_10(conn: sqlite3.Connection) -> None:
+    """Schema 10 (see above). Runs inside the migration's transaction, with foreign keys off."""
+    for stmt in _split_statements(_MIGRATION_10_NEW_TABLES):
+        conn.execute(stmt)
+    for table, create, copy, indexes in _MIGRATION_10_REBUILDS:
+        seq = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()
+        conn.execute(create)
+        conn.execute(copy)
+        conn.execute(f"DROP TABLE {table}")
+        conn.execute(f"ALTER TABLE {table}_new RENAME TO {table}")
+        for stmt in indexes:
+            conn.execute(stmt)
+        if seq is not None:
+            # Keep the AUTOINCREMENT counter where it was, so an id that was used before is never handed out again.
+            if conn.execute("SELECT 1 FROM sqlite_sequence WHERE name = ?", (table,)).fetchone():
+                conn.execute("UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?", (seq["seq"], table))
+            else:
+                conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, seq["seq"]))
+
+
+_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6, 7: _MIGRATION_7, 8: _MIGRATION_8, 9: _MIGRATION_9, 10: _migration_10}
 
 
 class Database:
@@ -335,8 +494,12 @@ class Database:
     def _migrate(conn: sqlite3.Connection, from_version: int) -> None:
         """Apply every migration after `from_version`, recording each (call inside a transaction)."""
         for version in range(from_version + 1, SCHEMA_VERSION + 1):
-            for stmt in _split_statements(_MIGRATIONS[version]):
-                conn.execute(stmt)
+            step = _MIGRATIONS[version]
+            if callable(step):
+                step(conn)
+            else:
+                for stmt in _split_statements(step):
+                    conn.execute(stmt)
             conn.execute("INSERT INTO schema_migrations (version) VALUES (?)", (version,))
             logger.info("db.migrated version=%s", version)
 
@@ -353,7 +516,7 @@ class Database:
             if version is None or not 1 <= version <= SCHEMA_VERSION:
                 # Older databases are upgraded; a version above ours was written by newer code.
                 problem = f"its schema version is {version}, this app handles 1 to {SCHEMA_VERSION}"
-            elif "is_reviewer" not in {r["name"] for r in conn.execute("PRAGMA table_info(users)")}:
+            elif ("last_party_id" if version >= 10 else "is_reviewer") not in {r["name"] for r in conn.execute("PRAGMA table_info(users)")}:
                 problem = "its users table has the old layout"
         if problem:
             raise LegacyDatabaseError(

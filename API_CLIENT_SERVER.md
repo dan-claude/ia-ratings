@@ -4,8 +4,8 @@ This document defines the **binding API contract** between the client (React/Vit
 and the server (Flask). A change is invalid if the implementation diverges from
 this contract without updating this file.
 
-Last verified against the code: 2026-12-10 (every route in `server/routes/`, up to and including the post-restore
-report and emails; database schema version 9).
+Last verified against the code: 2026-12-21 (every route in `server/routes/`, up to and including watch parties;
+database schema version 10).
 
 ## Conventions (Binding)
 
@@ -27,20 +27,128 @@ report and emails; database schema version 9).
   turn bare URLs into links.
 
 Auth requirement legend: **public**, **user** (any logged-in user; otherwise
-401 `{ "error": "Not logged in" }`), **admin** (`users.is_admin = 1`; 401 if not
-logged in, 403 `{ "error": "Forbidden" }` if not an admin).
+401 `{ "error": "Not logged in" }`), **admin** (`users.is_admin = 1`, the *site admin*; 401 if not
+logged in, 403 `{ "error": "Forbidden" }` if not an admin). Routes that belong to one place (the main contest or a
+watch party, see *Places* below) are **member** or **host** instead of user / admin.
 
 **Names.** What people read calls the films that go on to the judges **finalists** and the judges' round **Judging**. The API keeps its older names: the judges' pool is `/api/admin/judges-pool`, a film's flag is `in_judges_pool`, the round is `judges`. Status words people read are *not opened* / *opened* / *rated* for the stored (and API) values `assigned` / `seen` / `rated`.
 
-**Roles.** A user holds any combination of `admin`, `reviewer` and `judge`
-(independent flags). Only reviewers and judges rate films; an admin alone does
-not. A user with no role sees no films.
+**Roles.** In the main contest a user holds any combination of `admin` (the *site admin*), `reviewer` and `judge`
+(independent). Only reviewers and judges rate films; an admin alone does
+not. A user with no role sees no films. In a watch party a person holds any combination of `host`, `reviewer` and
+`judge` (independent, in that party only). `/api/me`'s `roles`, `is_reviewer` and `is_judge` describe the **main
+contest** only (as they always did); `places` lists the rest.
 
 **Sessions.** A login lasts 8 hours and is recorded on the server: a request is
 logged in only while that record exists, so `POST /api/auth/logout` invalidates
 the session even if the cookie was copied, and a successful
 `POST /api/admin/db/restore` ends every session except the restoring admin's own
 (kept only if their account, same id and email, is still present afterwards).
+
+---
+
+## Places: the main contest and watch parties
+
+The app has one **main contest** (party 1) and any number of **watch parties**. Each place has its own people, films
+handed out, ratings, finalists, settings and automatic emails; the films are one shared set. A person may belong to
+several places and holds separate roles in each; the same film is rated once per place and the ratings are never
+combined.
+
+**Addresses.** Everything that belongs to one place is served twice, by the same handlers: `/api/<path>` is the **main
+contest** (every address in this document that doesn't say otherwise), and `/api/parties/<id>/<path>` is watch party
+`<id>`. So `GET /api/films/next` is the main contest's and `GET /api/parties/3/films/next` is party 3's;
+`GET /api/admin/progress` and `GET /api/parties/3/admin/progress`. `/api/parties/1/...` is the main contest too. The
+routes that belong to one place are: `films/next`, `films/<identifier>`, `films/<identifier>/ratings`, `me/films`,
+`me/results`, `me/results.csv`, and under `admin/`: `progress`, `distribute`, `distribute/reset`, `assignments`,
+`rankings(.csv)`, `judges-pool` (all), `results/*`, `ratings.csv`, `notifications` (+ `/<kind>/send`) and `settings`.
+Everything else (`/api/me`, `/api/categories`, the film import, accounts and sign-in links, the database, backups, email
+setup) is site-wide and has no party version.
+
+**Who may call what** (every `/api/` route has exactly one class; a test fails if one doesn't):
+
+| class | who |
+|-------|-----|
+| public | anyone |
+| user | any signed-in person |
+| member | someone who belongs to the place (any role) or a site admin; in the main contest any signed-in person (the rating service answers "no role" as it always did) |
+| host | the place's host, or a site admin (who acts as host in every place); in the main contest only a site admin, because it has no hosts |
+| admin | a site admin only |
+
+A person who doesn't belong to a watch party gets **404 `{ "error": "Not found" }`** for everything under its address
+(so they can't tell which parties exist); a member who isn't its host gets 403 on host routes. A **closed** party refuses
+every change with **409 `{ "code": "party_closed" }`** (it can still be read and downloaded, and opening a film marks
+nothing seen), including from a site admin, until it is reopened. A host never gets a reusable sign-in link or ends
+anyone's sessions (those routes are admin only) and never sees the main contest or another party.
+
+**Judging on or off.** A watch party can have the judging round switched off (`judging_enabled`, a setting). Then every
+`judges-pool` route answers **409 `judging_off`**, `results/films` has `judging_enabled: false` and `finalist_count: null`, the
+judges' emails are never queued (`POST .../notifications/judges_ready|judges_done/send` is a 400) and
+`GET .../admin/notifications` leaves those kinds out. The main contest always has judging on.
+
+### PUT /api/me/place — user
+`{ "party_id": 3 }`: remember the place the person is using now; they land there after signing in. 404 for a place they
+can't be in, 400 if `party_id` isn't a number.
+
+### GET /api/parties — admin
+```json
+{ "parties": [ { "id": 1, "name": "Main contest", "is_main": true, "status": "open", "event_date": null, "member_cap": null,
+                 "hosts": [], "people": 12, "assignments": 40, "ratings": 40 },
+               { "id": 2, "name": "Friday watch party", "is_main": false, "status": "open", "event_date": "2027-01-15",
+                 "member_cap": 100, "hosts": ["host@example.org"], "people": 6, "assignments": 12, "ratings": 5 } ] }
+```
+
+### POST /api/parties — admin
+`{ "name", "event_date"?, "host_email"?, "member_cap"?, "judging_enabled"? }` → 201
+`{ "ok": true, "party": {…as above}, "host_user_id": 7 | null }`. The name is 1 to 80 characters, unique ignoring case, and
+can't be "Main contest"; `event_date` is a label of up to 40 characters; `member_cap` is 1 to 1000 (default 100);
+`judging_enabled` defaults to true. The host's account is created if there is none; **nothing is emailed.** 400 bad input,
+409 `name_taken`.
+
+### GET /api/parties/<id> — member
+`{ "party": {…}, "roles": ["reviewer"] }`: the caller's roles there. A host or site admin also gets `hosts`, `people` and the
+counts; a member gets only `id`, `name`, `event_date`, `status`, `is_main`.
+
+### PATCH /api/parties/<id> — admin
+`{ "name"?, "event_date"?, "member_cap"? }` (an empty `event_date` clears it). 400 bad input, 409 `name_taken`,
+`cap_below_members`, `main_contest` (party 1 can't be changed).
+
+### POST /api/parties/<id>/close, POST /api/parties/<id>/reopen — admin
+Make the party read-only, and back. 404 unknown, 409 `main_contest`.
+
+### DELETE /api/parties/<id> — admin, destructive
+Body `{ "confirm": "<the party's exact name>" }`. Deletes the party with its roles, handed-out films, ratings and scores,
+finalists, settings and email records (accounts stay). 200 `{ "ok": true, "deleted": { "ratings": 5, … } }`; 400 without
+the name; 409 `main_contest`.
+
+### GET /api/parties/<id>/members — host
+```json
+{ "party": { "id": 2, "name": "Friday watch party", "status": "open" }, "member_cap": 100, "count": 2,
+  "members": [ { "id": 7, "email": "host@example.org", "roles": ["host", "reviewer"],
+                 "email_link": { "state": "pending", "sent_at": "2026-12-21T10:00:00Z" } | null,
+                 "emails": [ { "kind": "reviewers_ready", "status": "sent", "error": null, "sent_at": "…" } ] } ] }
+```
+Only this party's people, and nothing about any other place (no admin flag, no other roles). 409 `main_contest` for party 1
+(its people are on the admin People page).
+
+### POST /api/parties/<id>/members — host
+`{ "email", "roles": ["host" | "reviewer" | "judge", …], "send_email"? }` → 201 (200 if they were already in the party)
+`{ "ok": true, "member": { "id", "email", "roles" } }`, with `email: { "sent", … }` when `send_email` is true (a
+one-time link, 7 days, naming the party and the host). An account is created if there is none; **the answer is the same
+whether or not the person already had one.** Nothing is emailed unless `send_email` is true. 400 bad input (no role,
+an unknown role, `admin`), 409 `party_full` (the cap counts everyone, hosts included), `email_not_configured`,
+`main_contest`.
+
+### PUT /api/parties/<id>/members/<user_id> — host
+`{ "roles": [...] }` (at least one) sets the person's roles here exactly. 404 if they aren't in the party, 409 `last_host`
+(a party always keeps a host; only a site admin can remove the last one).
+
+### DELETE /api/parties/<id>/members/<user_id> — host
+Takes the person out of the party; their ratings stay. 404 if they aren't in it, 409 `last_host`.
+
+### POST /api/parties/<id>/members/<user_id>/email-link — host
+Emails a member a fresh one-time link (7 days, works once; the person's earlier unused ones stop working). It goes to the
+person's own inbox. 404 if they aren't in the party, 409 `email_not_configured`, 429 too soon (1 a minute, 5 an hour per
+person), 502 not sent.
 
 ---
 
@@ -117,11 +225,16 @@ Clears the session (and its server-side record).
   "is_admin": false,
   "is_reviewer": true,
   "is_judge": false,
-  "roles": ["reviewer"]
+  "roles": ["reviewer"],
+  "places": [ { "party_id": 1, "name": "Main contest", "status": "open", "is_main": true, "roles": ["reviewer"], "acting_as_admin": false },
+              { "party_id": 2, "name": "Friday watch party", "status": "open", "is_main": false, "roles": ["host"], "acting_as_admin": false } ],
+  "last_party_id": 2
 }
 ```
-`roles` lists the roles the user holds, in the order `admin`, `reviewer`,
-`judge`; the `is_*` fields are the same information as booleans.
+`roles` lists the **main contest** roles the user holds, in the order `admin`, `reviewer`,
+`judge`; the `is_*` fields are the same information as booleans. `places` lists every place where they hold a role
+(for a site admin, every place; `acting_as_admin` is true where they hold no host role but may act as host), main contest first;
+`last_party_id` is the place they used last (`null` if none, or if they no longer belong to it).
 `created_at` is SQLite `datetime('now')` format (UTC, space-separated).
 
 (There is no password, GitHub or archive.org login, and no `/api/config`.)
@@ -181,7 +294,7 @@ it can still be looked at but not rated or changed (see the ratings route).
 `"rating": { "scores": { "aesthetic": 10, "sound": 5, "appeal": 1 }, "comment": "…" }`
 (the caller's own submitted rating).
 
-### GET /api/films/next — user
+### GET /api/films/next — member
 The film to rate next, from the caller's own assignments with status `assigned` or
 `seen`. The **reviewing round comes before the judging round**; within a round, a film they opened but did not
 submit comes back first (oldest first), otherwise a **random** unopened one. Returning a film marks that copy
@@ -200,7 +313,7 @@ the client shows them as notices):
 { "error": "No films have been assigned to you yet.", "code": "no_assignments" }
 ```
 
-### GET /api/me/films — user (reviewers and judges)
+### GET /api/me/films — member (reviewers and judges)
 Every assignment of the caller with its status, alphabetical by title (case-insensitive; one row per assignment, so a pool
 film held in both rounds is listed twice, reviewing first; each row has `locked`, true for a reviewing-round
 copy once the judges' pool exists). 403
@@ -220,14 +333,14 @@ five minutes ("about 2 h 40 min left").
 `round` is `reviewers` or `judges` (the assignment's round) and `in_judges_pool` says whether the film is in the
 judges' pool; the client uses `round` for the per-round progress bars, round labels and the link to each copy.
 
-### GET /api/films/<identifier> — user
+### GET /api/films/<identifier> — member
 One of the caller's own films (marks an unopened one `seen`). Optional `?round=reviewers|judges` picks the copy
 (default: the reviewing copy if they have one, else the judging copy).
 
 Errors: 400 for a bad `round`; 404 `{ "error": "Film not found" }` — no such film, not assigned to the
 caller (in that round), or the caller has no reviewer/judge role.
 
-### POST /api/films/<identifier>/ratings — user
+### POST /api/films/<identifier>/ratings — member
 Saves the caller's rating of one of their films. The first save **creates** the rating and moves the assignment to
 `rated`; every later save of the same copy **replaces** it (all three scores and the comment) and sets its
 `updated_at`. It is one transaction, and two saves at once leave one whole rating (the last one wins). Saving exactly
@@ -270,7 +383,7 @@ mixed or added together (a pool film a person both reviewed and judged appears i
 sets of scores). Only the caller's own scores and comments are returned: nothing about other people's ratings or
 any averages.
 
-#### GET /api/me/results — user
+#### GET /api/me/results — member
 ```json
 { "rounds": [
   { "round": "reviewers", "label": "Reviewing", "assigned": 25, "rated": 11, "complete": false, "locked": true,
@@ -287,7 +400,7 @@ a judge has no `judges` block until the pool is confirmed). `assigned` is how ma
 true for the reviewing round once the judges' pool exists (those scores can be viewed, not changed). The judging
 round lists pool films only.
 
-#### GET /api/me/results.csv — user
+#### GET /api/me/results.csv — member
 The same lists as a download (`my_ratings.csv`): `round, rank, title, creator, aesthetic, sound, appeal, total,
 comment`, reviewing rows first (cells starting with `=`, `+`, `-` or `@` are prefixed with `'`). `?round=reviewers`
 or `?round=judges` limits it to one round (400 for another value). 403 as above.
@@ -400,23 +513,24 @@ again. Each assignment has a status (`assigned` → `seen` → `rated`, set by t
 actions) that these views read. A film is **fully reviewed** when at least 2 people have
 `rated` it in the reviewers' round.
 
-#### POST /api/admin/distribute — admin
-Gives every film in the database to 2 different reviewers at random. **Sends nothing**: the reviewers' emails are
+#### POST /api/admin/distribute — host
+Gives every film in the database to the place's number of different reviewers at random (`reviews_per_film`: always 2 in the
+main contest; a watch party's host chooses a number or *everyone*). Only that place's reviewers get films. **Sends nothing**: the reviewers' emails are
 a separate step (see *Automatic emails*). A request body is ignored (an older client's `email` flag changes nothing). Each film goes to the reviewers who currently have the fewest films (ties broken at random),
 so everyone's share is within one film of everyone else's. 200:
 ```json
 { "ok": true, "films": 300, "reviewers": 25, "assignments": 600, "per_reviewer": { "min": 24, "max": 24 } }
 ```
 409 with a `code` (nothing is changed): `already_distributed` (any assignment exists; reset first),
-`no_films`, `too_few_reviewers` (fewer than 2 users hold the reviewer role).
+`no_films`, `too_few_reviewers` (fewer reviewers than the number needed, or none).
 
-#### POST /api/admin/distribute/reset — admin
+#### POST /api/admin/distribute/reset — host
 **Destructive.** Deletes **every assignment and every rating and score** (a rating without its
 assignment would block handing the film out again) and empties the judges' pool, in one
 transaction. Users and films are kept. The record of the automatic emails is cleared too, so they can go out again. Body must be `{ "confirm": "RESET" }` (else 400).
 200: `{ "ok": true, "deleted": { "rating_scores": 3, "ratings": 1, "assignments": 8, "judges_pool_cleared": 0 } }`
 
-#### GET /api/admin/progress — admin
+#### GET /api/admin/progress — host
 ```json
 {
   "overall": { "films": 300, "fully_reviewed": 212, "needing_reviews": 88, "reviews_per_film": 2,
@@ -432,14 +546,14 @@ transaction. Users and films are kept. The record of the automatic emails is cle
 `people` lists everyone with the reviewer or judge role, plus anyone who still has films;
 `films` is in database order. A person's films are the `films` entries that list them as an assignee.
 
-#### POST /api/admin/assignments — admin
+#### POST /api/admin/assignments — host
 Hands one film to one person by hand: `{ "user_id": 3, "identifier": "film-a" }`. The person must
 hold the reviewer or judge role. 201 `{ "ok": true, "added": true }`; 200 with `"added": false` if
 they already had it (in that round). Errors: 400 (bad body, or the user holds neither role), 404 (unknown user or film).
 The copy goes in the **judges' round** when the film is in the judges' pool and the person is a judge, otherwise in the
 reviewers' round. Hand-assigned films count as extra reviews; they don't change the "2 per film" rule.
 
-#### DELETE /api/admin/assignments/<user_id>/<identifier> — admin
+#### DELETE /api/admin/assignments/<user_id>/<identifier> — host
 Takes a film off a person's list. 200 `{ "ok": true }`. A person who holds the film in **both rounds** needs
 `?round=reviewers` or `?round=judges`. Errors: 400 (bad `round`, or `round` missing when they hold both), 404
 (unknown film, or not assigned to them), 409 (they have already rated it: rated films stay on the person's list).
@@ -450,7 +564,7 @@ The admin's tables. Every table has a CSV that applies **the same filters and or
 only (these routes are 401 without a login and 403 for anyone who isn't an admin). A bad parameter is a 400 with
 `{ "error": "..." }`.
 
-#### GET /api/admin/results/films — admin
+#### GET /api/admin/results/films — host
 Every film with the reviewers' averages. `?q=` (title, creator or identifier, ignoring case), `?sort=` one of `rank`
 (default), `title`, `creator`, `reviews`, `aesthetic`, `sound`, `appeal`, `total`, `?dir=asc|desc` (default: ascending for
 `rank`, `title`, `creator`, descending for the numbers). Equal values are alphabetical by title whichever way; films
@@ -460,11 +574,11 @@ with no value for the sort come last.
   "rows": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B", "reviews": 2, "average": 27.0,
               "category_averages": { "aesthetic": 9.5, "sound": 9.0, "appeal": 8.5 }, "in_judges_pool": true, "added_by_hand": false } ] }
 ```
-#### GET /api/admin/results/films.csv — admin
+#### GET /api/admin/results/films.csv — host
 Download `results_films.csv`: `rank, title, creator, reviews, aesthetic_average, sound_average, appeal_average,
 total_average, identifier` (formula-like cells are prefixed with `'`), same `q`, `sort`, `dir`.
 
-#### GET /api/admin/results/ratings — admin
+#### GET /api/admin/results/ratings — host
 Every rating, one page at a time. Filters: `?person=<user id>`, `?round=reviewers|judges`, `?q=` (the film's title or
 identifier, the person's email, or the comment; ignoring case; `%` and `_` match themselves), `?has_comment=1`.
 `?sort=` one of `updated` (default), `created`, `person`, `round`, `film`, `total`, `aesthetic`, `sound`, `appeal`;
@@ -482,7 +596,7 @@ identifier, the person's email, or the comment; ignoring case; `%` and `_` match
 `edited` is true when the rating was changed after it was first saved. A person who is both reviewer and judge has a
 separate row per round.
 
-#### GET /api/admin/results/ratings.csv — admin
+#### GET /api/admin/results/ratings.csv — host
 Download `results_ratings.csv` with **every** rating that matches the filters (paging parameters are ignored), in the
 order shown: `last_saved, first_saved, edited (yes/no), person, round, identifier, title, aesthetic, sound, appeal, total, comment`.
 
@@ -499,7 +613,7 @@ Assignments carry a `round`: `reviewers` (distribution, hand-assigned) or `judge
 A person has one assignment per film **per round**, so a **judge who also reviewed a pool film gets a separate
 judging copy and rates it again**; their reviewing rating is untouched and never counted as a judging rating.
 
-#### GET /api/admin/rankings — admin
+#### GET /api/admin/rankings — host
 ```json
 { "overall": { "films": 300, "fully_reviewed": 212, "needing_reviews": 88, "...": "as in /progress" },
   "films": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B",
@@ -511,11 +625,11 @@ Every film, highest average first (`added_by_hand` marks a finalist the admin ad
 only; `category_averages` are the average in each category the same way (all `null` when nobody has rated).
 Films nobody has rated come last with `rank`, `average` `null`.
 
-#### GET /api/admin/rankings.csv — admin
+#### GET /api/admin/rankings.csv — host
 Download `rankings.csv`: `rank, title, creator, average, aesthetic_average, sound_average, appeal_average, reviews,
 total, identifier, description, public_domain_works, ai_disclosure, finalist` (formula-like cells are prefixed with `'`).
 
-#### GET /api/admin/judges-pool/results — admin
+#### GET /api/admin/judges-pool/results — host
 The pool films ranked by the **judges'** average score, with the reviewers' average beside it. Admin
 only (judges never see averages). 409 `no_pool` before a pool is set.
 ```json
@@ -532,12 +646,12 @@ exact fraction; films no judge has rated come last with `rank` and `average` nul
 film is separate) and only people who currently hold the judge role count.
 `ratings` is the number of judge ratings in, `complete` is true when every judge has rated every pool film.
 
-#### GET /api/admin/judges-pool/results.csv — admin
+#### GET /api/admin/judges-pool/results.csv — host
 Download `judges_results.csv`: `rank, title, creator, judges_average, judges_aesthetic_average,
 judges_sound_average, judges_appeal_average, judges_rated, reviewers_average, identifier, description,
 public_domain_works, ai_disclosure`. 409 `no_pool` as above.
 
-#### GET /api/admin/judges-pool/preview?count=N — admin
+#### GET /api/admin/judges-pool/preview?count=N — host
 The ranked list a pool of `N` films would be (default `min(finalist count, number of films)`; the finalist count is a setting, default 20). Changes nothing.
 200:
 ```json
@@ -556,7 +670,7 @@ every film has both of its reviews (D17):
 ```
 (also 409 `no_films`).
 
-#### POST /api/admin/judges-pool — admin
+#### POST /api/admin/judges-pool — host
 Confirms the finalists: `{ "count": 20, "add": ["film-x"], "remove": ["film-y"] }` (`add` and `remove` optional lists of
 film identifiers). Same checks as the preview (so it waits until every film has both its reviews), plus **409
 `tie_at_cutoff`** and **409 `pool_already_set`**. The finalists are the top `count` films, **less** those in `remove`
@@ -569,7 +683,7 @@ get `in_judges_pool = true` and are marked **added by hand** (`added_by_hand: tr
 in all; `automatic` the top films kept). 400: `add` / `remove` not a list of identifiers, an unknown film, a `remove`
 that is not one of the top `count` films, a film in both, or no finalists left.
 
-#### PATCH /api/admin/judges-pool — admin
+#### PATCH /api/admin/judges-pool — host
 Changes the confirmed finalists: `{ "add": ["film-x"], "remove": ["film-y"] }` (each an optional list of film identifiers).
 Added films get `in_judges_pool = true` and are marked **added by hand**; a film that is a finalist already is ignored by
 `add`; removing a film also forgets that mark. It is allowed **only until the finalists are given to the judges**
@@ -578,16 +692,16 @@ rule again and does not touch reviewing (which stays closed while any finalist e
 `{ "ok": true, "count": 21, "added": ["film-x"], "removed": ["film-y"] }`. 400: not a list of identifiers, an unknown film,
 `remove` of a film that isn't a finalist, a film both added and removed, or no finalists left.
 
-#### GET /api/admin/judges-pool — admin
+#### GET /api/admin/judges-pool — host
 `{ "exists": true, "films": [ranked pool films as above], "judges": [ { "id", "email", "films",
 "assigned", "seen", "rated" } ] }`.
 
-#### POST /api/admin/judges-pool/assign — admin
+#### POST /api/admin/judges-pool/assign — host
 Gives every finalist to every judge (users with the judge role) in the judging round, **including films they
 reviewed** (their judging copy is separate). Idempotent: run it again for judges added later. Sends nothing.
 200 `{ "ok": true, "judges": 18, "films": 20, "assigned": 360 }` (`assigned` counts new assignments); 409 `no_pool` when there are no finalists.
 
-#### DELETE /api/admin/judges-pool — admin
+#### DELETE /api/admin/judges-pool — host
 Clears the pool and the judges' pool assignments, so it can be chosen again, and **reopens the reviewing round**
 (reviewing scores can be changed again). 200
 `{ "ok": true, "removed_assignments": 20 }`; 409 `judges_have_rated` once any judge has rated a pool
@@ -599,14 +713,16 @@ and migrations are kept). The body must contain the confirmation word:
 ```json
 { "confirm": "EMPTY" }
 ```
-200: `{ "ok": true, "deleted": { "rating_scores": 12, "ratings": 4, "assignments": 8, "films": 268 } }`
+200: `{ "ok": true, "deleted": { "rating_scores": 12, "ratings": 4, "assignments": 8, "finalists": 2, "films": 268 } }`
 
-The record of the automatic emails is cleared too, so they can go out again.
+The films are one shared set, so this empties **every** place (the main contest and every watch party lose their handed-out
+films, ratings and finalists; people and their roles stay). The record of the automatic emails is cleared too, in every place,
+so they can go out again.
 Errors: 400 if `confirm` is missing or not exactly `"EMPTY"`; 409 while the background
 job is running. After this, `GET /api/films/next` returns `no_films` until the next import.
 Download a backup first if the data may be needed.
 
-### GET /api/admin/ratings.csv — admin
+### GET /api/admin/ratings.csv — host
 CSV download (`Content-Disposition: attachment; filename="ratings.csv"`), one row per
 submitted rating, newest first. Text cells (`user_email`, `identifier`, `title`, `comment`)
 that start with `=`, `+`, `-` or `@` are prefixed with `'` so spreadsheet apps don't
@@ -677,6 +793,14 @@ admin's *Email link* button and the public "Email me a link" box, they are **not
 and don't cancel the person's earlier links (one person can get several: an admin who is also a judge).
 Kinds: `reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`.
 
+**Per place.** The record, the audiences and the buttons are per place: `POST /api/parties/<id>/admin/notifications/<kind>/send`
+emails that party's people (its reviewers, its judges) and `all_reviewed` / `judges_done` go to **that party's hosts** (the
+main contest's still go to every site admin). Each email says which party it is about (subject prefixed with the party's
+name, first line naming it and its host) and its links go straight into it (`#/p/<id>/...`); sending one sets the person's
+"last place" to that party, so signing in with its link lands there. Without judging, the judges' two kinds don't exist for
+that party (see *Places*). Resetting a place's distribution or finalists forgets only that place's emails; emptying the film
+database forgets them everywhere.
+
 - `reviewers_ready`: **only when the admin asks** (`POST .../reviewers_ready/send`), to each reviewer who holds films. Handing
   the films out (`POST /api/admin/distribute`) sends nothing.
 - `judges_ready`: **only when the admin asks** (`POST .../judges_ready/send`), to each judge who holds finalists (alphabetical, no
@@ -689,7 +813,7 @@ Kinds: `reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done`.
 - `judges_done`: when a judging rating is saved for the first time and every judge has then rated every pool film,
   to every admin: the pool ranked by the judges' average with the reviewers' average beside it (in the message).
 
-#### GET /api/admin/notifications — admin
+#### GET /api/admin/notifications — host
 ```json
 { "configured": true,
   "kinds": { "reviewers_ready": { "waiting": 0, "sent": 22, "failed": 2, "audience": 24,
@@ -701,14 +825,15 @@ Every kind (`reviewers_ready`, `all_reviewed`, `judges_ready`, `judges_done` and
 same shape. `audience` is how many people should get that kind (the people who hold films, or every admin; for `restored`,
 the people the last restore wrote a note for), so a client can offer "send the ones that are missing".
 
-#### POST /api/admin/notifications/<kind>/send — admin
+#### POST /api/admin/notifications/<kind>/send — host
 Send, or send again: `{ "only": "unsent" | "failed" | "all", "user_ids": [5] }` (both optional; the default
 `only` is `unsent`: people who have none of this kind yet). 200 `{ "ok": true, "kind": "...", "queued": 2 }`.
 `failed` retries failed ones; `all` redoes everyone, even those already sent (each gets a fresh link; their earlier link still works until it is used or expires). Errors:
 400 (unknown kind, `only` or `user_ids`), 409 `email_not_configured`.
 
 #### POST /api/admin/users/<id>/email-link — admin
-Emails the person a fresh one-time link (no body). Their existing reusable link and logins are left alone;
+Emails the person a fresh one-time link (no body; the person need not be in any place). A host uses
+`POST /api/parties/<id>/members/<user_id>/email-link` instead, for members of their party only. Their existing reusable link and logins are left alone;
 any earlier *unused* emailed link stops working. 200 `{ "ok": true, "user_id": 3, "sent": true, "to": "...",
 "expires_at": "..." }`. Errors: 404 (unknown user), 409 (email not set up), 429 (more than one email a minute
 or five an hour to this person), 502 (Resend refused or couldn't be reached; `error` says why and no link
@@ -753,16 +878,22 @@ their *own* admin role), 404 (unknown user).
 
 ### Settings
 
-#### GET /api/admin/settings — admin
-`{ "finalist_count": 20, "watch_time_enabled": true }`. `finalist_count` is how many films go on to the judges: the default
+#### GET /api/admin/settings — host
+`{ "finalist_count": 20, "watch_time_enabled": true, "reviews_per_film": 2, "judging_enabled": true }` (**per place**: this is the
+main contest's, `GET /api/parties/<id>/admin/settings` a party's). `reviews_per_film` is how many different reviewers each film
+is given when the films are handed out: a whole number from 1 to 100, or `"everyone"` (every reviewer rates every film; the
+number is worked out and fixed at the moment of handing out). `judging_enabled` says whether the place has the judging round.
+In the main contest the last two are fixed at 2 and true. `finalist_count` is how many films go on to the judges: the default
 count of `GET /api/admin/judges-pool/preview`, and where the finalist cut-off line is drawn on the Results films table (the
 films response carries it as `finalist_count`). `watch_time_enabled` switches the "time left" figure
 (`watch_time` on `GET /api/me/films`) on or off for everyone.
 
-#### PUT /api/admin/settings — admin
-`{ "finalist_count": 20, "watch_time_enabled": true }`, each setting optional. 200 returns all settings. 400 for an unknown
-setting, a `finalist_count` that is not a whole number from 1 to 1000, or a `watch_time_enabled` that is not true or false.
-Settings are part of the backup.
+#### PUT /api/admin/settings — host
+`{ "finalist_count": 20, "watch_time_enabled": true, "reviews_per_film": 3, "judging_enabled": false }`, each setting optional. 200
+returns all settings. 400 for an unknown setting, a `finalist_count` that is not a whole number from 1 to 1000, a
+`watch_time_enabled` or `judging_enabled` that is not true or false, a bad `reviews_per_film`, or an attempt to change the
+main contest's `reviews_per_film` or `judging_enabled`. A party's judging round can't be switched off once it has
+finalists (409 `finalists_exist`: clear them first); switching it on is always allowed. Settings are part of the backup.
 
 ### Database inspection
 
@@ -834,22 +965,26 @@ Downloads the whole database as JSON
 {
   "app": "ia_ratings",
   "format_version": 2,
-  "schema_version": 9,
+  "schema_version": 10,
   "exported_at": "2026-11-03T19:00:00Z",
   "tables": { "users": [ { "id": 1, "...": "..." } ], "films": [] }
 }
 ```
-Restore also accepts backups from earlier schema versions (1 to 9). A backup older than version 3 has no `round` on
+It holds every place: the tables include `parties`, `memberships` (who holds which role in which place), `finalists`, and a
+`party_id` on `assignments`, `ratings` and `settings`. Restore also accepts backups from earlier schema versions (1 to 9): a
+backup from before watch parties holds roles and finalists in columns (`users.is_reviewer` / `is_judge`,
+`films.in_judges_pool` / `added_by_hand`) and no `party_id`, and is read in today's layout with everything in the main
+contest (party 1). A backup older than version 3 has no `round` on
 its ratings: each rating takes the round of its assignment. Backups of the old app (`format_version` 1) cannot be restored (400 with an explanatory message). Login sessions and
 magic links are never included.
 
 #### POST /api/admin/db/restore — admin, destructive
 The request body is a backup file as produced above. In a single transaction,
-for each of `users, films, assignments, ratings, rating_scores, settings`
+for each of `parties, users, films, memberships, finalists, assignments, ratings, rating_scores, settings`
 that is present in the backup, all existing rows are deleted and replaced with the
 backup's rows (`schema_migrations` is never restored: the schema version belongs to the running code). Tables missing
 from the backup are left alone, **except** that if the
-backup replaces `users` or `films`, any of `assignments, ratings, rating_scores`
+backup replaces `users` or `films`, any of `memberships, finalists, assignments, ratings, rating_scores`
 that it lacks is emptied (those rows would point at the wrong people or films).
 All login sessions, magic links and emailed one-time links are deleted, and so are the record of automatic emails and the emailed-backup
 settings (the record is rebuilt where it still holds, see below; the admins who had emailed backups on get a row that
@@ -859,8 +994,11 @@ Query `email` (default `true`; `false`, `0`, `no` or `off` turn it off): email e
 sign-in link and the part of the report that concerns them (kind `restored`). Not set up → no emails and `emails.skipped`
 says so; the restore still happens.
 
-Before the restore the server snapshots who has rated what; afterwards it compares, matching people by **email** and
-films by **identifier**.
+After a restore the main contest always exists, rows of a party that isn't in the restored data are dropped, and a person's
+"last place" that no longer exists is cleared.
+
+Before the restore the server snapshots who has rated what; afterwards it compares, matching people by **email**, films by
+**identifier** and places by **id**.
 
 Response 200:
 ```json
@@ -871,7 +1009,7 @@ Response 200:
   "report": {
     "exported_at": "2026-12-09T01:24:09Z",
     "counts": { "before": { "people": 12, "films": 12, "assignments": 40, "ratings": 40, "pool": 4 },
-                "after":  { "people": 12, "films": 12, "assignments": 24, "ratings": 10, "pool": 0 } },
+                "after":  { "people": 12, "films": 12, "assignments": 24, "ratings": 10, "pool": 0, "parties": 1 } },
     "need_new_link": 11,
     "lost":    [ { "email": "a@example.org", "films": [ { "identifier": "f1", "title": "Film One", "round": "reviewers" } ] } ],
     "changed": [ { "email": "b@example.org", "films": [ { "identifier": "f0", "title": "Film Zero", "round": "reviewers",
@@ -880,10 +1018,16 @@ Response 200:
     "locked_lost": 0, "films_gone": 0, "ratings_back": 9,
     "pool": "gone",
     "backup_off": [ "admin@example.org" ],
+    "places": [ { "party_id": 2, "name": "Friday watch party", "gone": false, "pool": "none", "locked_lost": 0, "films_gone": 0,
+                  "ratings_back": 0, "lost": [ { "email": "p@example.org", "films": [ { "identifier": "f1", "title": "Film One",
+                  "round": "reviewers", "party_id": 2, "party": "Friday watch party" } ] } ], "changed": [] } ],
     "notifications_kept": 2,
     "emails": { "queued": 11 },
     "message": "The Film Rater was restored from a backup made on 9 December 2026, 01:24 UTC. ..." } }
 ```
+- The numbers at the top (`lost`, `changed`, `locked_lost`, `films_gone`, `ratings_back`, `pool`) are the **main contest's**;
+  `places` has one entry per watch party with the same fields (`gone: true` for a party the restored data doesn't have; its
+  people are told it is gone). Each item names its party, and the emailed note groups by place and links into it.
 - `lost`: ratings in the old data but not in the backup, for people who still hold that film and can still rate it
   (a reviewing rating can't be redone once the judges' pool exists: counted in `locked_lost` instead).
 - `changed`: the rating exists in both but the scores or comment differ; `before`/`after` are the totals.
@@ -904,7 +1048,10 @@ error nothing is changed.
 
 ## Client usage (informative)
 
-The client (`client/src/App.jsx`, with `AdminResults.jsx` and `AdminExtras.jsx`) calls:
+The client (`client/src/App.jsx`, with `AdminResults.jsx`, `AdminExtras.jsx`, `AdminFinalists.jsx`, `PartyAdmin.jsx` and
+`place.js`) calls the place-scoped routes under `/api/parties/<id>/...` when the address says `#/p/<id>/...`, and the
+plain `/api/...` addresses (the main contest) otherwise (`apiFor` in `place.js`), plus `/api/parties` (admin),
+`/api/parties/<id>/members...` (hosts) and `PUT /api/me/place`:
 - `/api/me`, `/api/auth/signin`, `/api/auth/options`, `/api/auth/request-link`, `/api/auth/logout`
 - `/api/me/films`, `/api/films/<identifier>` (the list's links, with `?round=`), `/api/me/results` and `/api/me/results.csv` (reviewers and judges), `/api/categories`, `/api/films/next`, `/api/films/<identifier>/ratings`
 - Admin panel: `/api/admin/jobs/status`, `/api/admin/import/preview`, `/api/admin/import`,

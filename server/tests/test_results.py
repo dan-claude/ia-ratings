@@ -158,8 +158,8 @@ def test_both_rounds_of_one_person_are_separate_rows_and_filterable(data):
     cy.post("/api/films/film-0/ratings", json={"scores": sc(7, 7, 7), "comment": "as reviewer"})
     conn = admin.application.db.connect()
     with conn:
-        conn.execute("UPDATE films SET in_judges_pool = 1 WHERE ia_identifier = 'film-0'")
-        conn.execute("INSERT INTO assignments (user_id, film_id, round) VALUES (?, 1, 'judges')", (cid,))
+        conn.execute("INSERT INTO finalists (party_id, film_id) SELECT 1, id FROM films WHERE ia_identifier = 'film-0'")
+        conn.execute("INSERT INTO assignments (party_id, user_id, film_id, round) VALUES (1, ?, 1, 'judges')", (cid,))
     conn.close()
     cy.post("/api/films/film-0/ratings", json={"scores": sc(2, 2, 2), "comment": "as judge", "round": "judges"})
     both = [(r["round"], r["total"]) for r in rows(admin, f"/api/admin/results/ratings?person={cid}&sort=round&dir=asc")]
@@ -215,7 +215,7 @@ def test_sorting_by_round_puts_the_highest_total_first_inside_each_round(app, da
     # a judge's own ratings of two pool films, in the judging round
     conn = app.db.connect()
     with conn:
-        conn.execute("UPDATE films SET in_judges_pool = 1 WHERE ia_identifier IN ('film-0', 'film-1', 'film-2')")
+        conn.execute("INSERT INTO finalists (party_id, film_id) SELECT 1, id FROM films WHERE ia_identifier IN ('film-0', 'film-1', 'film-2')")
     conn.close()
     for i in (0, 1, 2):
         app.repos["assignments"].add(cid, i + 1, "judges")
@@ -232,12 +232,16 @@ def test_sorting_by_round_puts_the_highest_total_first_inside_each_round(app, da
     assert by_total == sorted(by_total)
 
 
+# The main contest's settings: what a fresh database holds (two reviewers per film and the judging round are fixed there).
+MAIN_SETTINGS = {"finalist_count": 20, "watch_time_enabled": True, "reviews_per_film": 2, "judging_enabled": True}
+
+
 def test_the_finalist_count_is_a_setting_that_defaults_to_20(app, data):
     admin, _ = data
-    assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20, "watch_time_enabled": True}
+    assert admin.get("/api/admin/settings").get_json() == MAIN_SETTINGS
     assert admin.get("/api/admin/results/films").get_json()["finalist_count"] == 20
     r = admin.put("/api/admin/settings", json={"finalist_count": 3})
-    assert r.status_code == 200 and r.get_json() == {"finalist_count": 3, "watch_time_enabled": True}
+    assert r.status_code == 200 and r.get_json() == {**MAIN_SETTINGS, "finalist_count": 3}
     assert admin.get("/api/admin/settings").get_json()["finalist_count"] == 3
     assert admin.get("/api/admin/results/films").get_json()["finalist_count"] == 3
 
@@ -247,7 +251,7 @@ def test_the_finalist_count_is_a_setting_that_defaults_to_20(app, data):
 def test_bad_settings_are_refused_and_change_nothing(app, data, body):
     admin, _ = data
     assert admin.put("/api/admin/settings", json=body).status_code == 400
-    assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20, "watch_time_enabled": True}
+    assert admin.get("/api/admin/settings").get_json() == MAIN_SETTINGS
 
 
 def test_settings_are_admin_only(app, data):
@@ -273,7 +277,7 @@ def test_settings_travel_in_a_backup(app, data):
     admin, _ = data
     admin.put("/api/admin/settings", json={"finalist_count": 7})
     backup = admin.get("/api/admin/db/backup").get_json()
-    assert backup["tables"]["settings"] == [{"key": "finalist_count", "value": "7"}]
+    assert backup["tables"]["settings"] == [{"party_id": 1, "key": "finalist_count", "value": "7"}]
     admin.put("/api/admin/settings", json={"finalist_count": 12})
     assert admin.post("/api/admin/db/restore?email=false", json=backup).status_code == 200
     assert admin.get("/api/admin/settings").get_json()["finalist_count"] == 7

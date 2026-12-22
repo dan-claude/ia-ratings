@@ -66,7 +66,7 @@ def test_users_dump_has_the_role_columns_and_no_secrets(app):
     admin, _ = make_user(app, "a@example.com", ["admin"])
     make_user(app, "u@example.com", ["reviewer"])
     rows = admin.get("/api/admin/db/users?order_by=id").get_json()
-    assert set(rows[0]) == {"id", "email", "is_admin", "is_reviewer", "is_judge", "created_at"}
+    assert set(rows[0]) == {"id", "email", "is_admin", "is_reviewer", "is_judge", "last_party_id", "created_at"}
     assert [(r["email"], r["is_reviewer"]) for r in rows] == [("a@example.com", 0), ("u@example.com", 1)]
 
 

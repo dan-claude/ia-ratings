@@ -5,11 +5,12 @@ from typing import Optional
 
 from ..repositories.assignment_repo import AssignmentRepository
 from ..repositories.film_repo import FilmRepository
+from ..repositories.membership_repo import PartyMembers
 from ..repositories.rating_repo import RatingRepository
 from ..repositories.user_repo import UserRepository
 from .csv_utils import csv_safe
 from ..categories import CATEGORY_KEYS
-from .distribution_service import REVIEWS_PER_FILM, DistributionService
+from .distribution_service import DistributionService
 
 DEFAULT_POOL_SIZE = 20
 
@@ -48,19 +49,28 @@ def _ranked(rows: list[dict]) -> list[dict]:
 
 
 class RankingService:
-    """Films ranked by their reviewers' average score, and the judges' pool chosen from the top."""
+    """Films ranked by their reviewers' average score, and the judges' pool chosen from the top. **Bound to one place**."""
 
     def __init__(self, users: UserRepository, films: FilmRepository, assignments: AssignmentRepository,
-                 ratings: RatingRepository, distribution: DistributionService, settings=None):
+                 ratings: RatingRepository, distribution: DistributionService, members: PartyMembers, settings=None):
         self.users = users
         self.films = films
         self.assignments = assignments
         self.ratings = ratings
         self.distribution = distribution
-        self.settings = settings        # SettingsService: the number of finalists (default 20)
+        self.members = members
+        self.settings = settings        # SettingsService: the number of finalists (default 20), judging on or off
 
     def finalist_count(self) -> int:
         return self.settings.finalist_count() if self.settings else DEFAULT_POOL_SIZE
+
+    def judging_enabled(self) -> bool:
+        return self.settings.judging_enabled() if self.settings else True
+
+    def _need_judging(self) -> None:
+        """The finalists and the judging round only exist where the host has them switched on."""
+        if not self.judging_enabled():
+            raise PoolError("judging_off", "This place has no judging round (the host switched it off).")
 
     # -- rankings ------------------------------------------------------------
 
@@ -133,7 +143,8 @@ class RankingService:
         present.sort(key=lambda r: (r["title"].lower(), r["identifier"]))        # equal values stay alphabetical, whichever way
         present.sort(key=value, reverse=direction == "desc")                     # (a stable sort keeps that order for ties)
         rows = present + missing
-        return {"total_films": len(everything), "shown": len(rows), "finalist_count": self.finalist_count(), "rows": [
+        return {"total_films": len(everything), "shown": len(rows), "judging_enabled": self.judging_enabled(),
+                "finalist_count": self.finalist_count() if self.judging_enabled() else None, "rows": [
             {"rank": r["rank"], "identifier": r["identifier"], "title": r["title"], "creator": r["creator"],
              "reviews": r["reviews"], "average": r["average"], "category_averages": r["category_averages"],
              "in_judges_pool": r["in_judges_pool"], "added_by_hand": r["added_by_hand"]} for r in rows]}
@@ -153,13 +164,14 @@ class RankingService:
     def judge_rankings(self) -> dict:
         """The pool films ranked by the judges' average score (so far: only submitted ratings count),
         each with the reviewers' average for comparison. PoolError if there is no pool."""
+        self._need_judging()
         reviewers = {r["id"]: r for r in self.rankings()}
         pool = [r for r in reviewers.values() if r["in_judges_pool"]]
         if not pool:
             raise PoolError("no_pool", "There are no finalists yet.")
         totals = self.ratings.judge_totals()
         by_category = self.ratings.judge_category_sums()
-        judges = len(self.users.list_with_role("judge"))
+        judges = len(self.members.user_ids_with_role("judge"))
         rows = []
         for r in pool:
             n, total = totals.get(r["id"], (0, 0))
@@ -205,7 +217,8 @@ class RankingService:
         progress = self.distribution.progress()
         if not ranked:
             return PoolError("no_films", "There are no films yet.")
-        missing = [{"identifier": f["identifier"], "title": f["title"], "rated": f["rated"], "needed": REVIEWS_PER_FILM}
+        needed = progress["overall"]["reviews_per_film"]
+        missing = [{"identifier": f["identifier"], "title": f["title"], "rated": f["rated"], "needed": needed}
                    for f in progress["films"] if not f["fully_reviewed"]]
         if not missing:
             return None
@@ -214,7 +227,7 @@ class RankingService:
             "reviews_missing",
             f"{o['fully_reviewed']} of {o['films']} films fully reviewed; {o['needing_reviews']} still "
             f"{'needs' if o['needing_reviews'] == 1 else 'need'} at least one review. "
-            "The finalists can be previewed once every film has both its reviews.",
+            f"The finalists can be previewed once every film has {'both its reviews' if needed == 2 else f'all {needed} of its reviews'}.",
             {"overall": o, "missing": missing},
         )
 
@@ -228,6 +241,7 @@ class RankingService:
 
     def preview(self, count) -> dict:
         """The films a pool of `count` would hold. Nothing is changed. PoolError if blocked."""
+        self._need_judging()
         ranked = self.rankings()
         blocked = self._blocked_by_missing_reviews(ranked)
         if blocked:
@@ -294,6 +308,7 @@ class RankingService:
         been given the finalists yet (after that the judges' lists would change under them). A film that is a
         finalist already is ignored by `add`; `remove` must name current finalists and can't take them all.
         PoolError `no_pool` / `finalists_given`; ValueError for a bad list or an unknown film."""
+        self._need_judging()
         add = self._identifiers(add, "add")
         remove = self._identifiers(remove, "remove")
         everything = {f["identifier"]: f for f in self.rankings()}
@@ -330,14 +345,16 @@ class RankingService:
         """Give every pool film to every judge in the judges' round (idempotent). A judge who also
         reviewed a pool film still gets it here and rates it again, separately: their reviewing rating
         stays as it is and is never added to their judging rating."""
+        self._need_judging()
         pool = [f for f in self.films.list_all() if f["in_judges_pool"]]
         if not pool:
             raise PoolError("no_pool", "There are no finalists yet.")
-        judges = [int(u["id"]) for u in self.users.list_with_role("judge")]
+        judges = self.members.user_ids_with_role("judge")
         pairs = [(j, int(f["id"])) for j in judges for f in pool]
         return {"judges": len(judges), "films": len(pool), "assigned": self.assignments.add_many(pairs, "judges")}
 
     def clear_pool(self) -> dict:
+        self._need_judging()
         removed = self.assignments.clear_judges_round()
         if removed is None:
             raise PoolError("judges_have_rated", "Judges have already rated finalist films, so the finalists can't be cleared. "
@@ -346,6 +363,7 @@ class RankingService:
         return {"removed_assignments": removed}
 
     def pool_status(self) -> dict:
+        self._need_judging()
         ranked = self.rankings()
         pool = [r for r in ranked if r["in_judges_pool"]]
         progress = self.distribution.progress()
@@ -357,7 +375,7 @@ class RankingService:
                     if a["round"] == "judges":      # a judge's reviewing-round copy is a different assignment
                         per_judge.setdefault(a["user_id"], {})[f["identifier"]] = a["status"]
         judges = []
-        for u in self.users.list_with_role("judge"):
+        for u in self.members.users_with_role("judge"):
             statuses = per_judge.get(int(u["id"]), {})
             counts = {s: sum(1 for v in statuses.values() if v == s) for s in ("assigned", "seen", "rated")}
             judges.append({"id": int(u["id"]), "email": u["email"], "films": len(statuses), **counts})

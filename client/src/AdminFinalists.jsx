@@ -1,6 +1,7 @@
 // Admin -> Reviewing -> Progress and Pooling (choosing the finalists) and Judging -> Progress and Pooling
 // (the finalists' delivery to the judges, and how far the judges have got).
 import { Fragment, useEffect, useState } from 'react'
+import { usePlace } from './place.js'
 import { NotificationPanel } from './AdminExtras.jsx'
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
@@ -83,6 +84,7 @@ function FilmSearch({ apiJson, note, onAdd }) {
 
 // Reviewing -> Progress and Pooling: choose the finalists from the reviewers' ranking.
 export function FinalistsChooser({ apiJson, onDataChanged }) {
+  const { link, api } = usePlace()
   const [rank, setRank] = useState(null)       // { films, overall }
   const [pool, setPool] = useState(null)       // { exists, films, judges }
   const [error, setError] = useState('')
@@ -168,8 +170,8 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
           <>
             <div style={{ fontSize: 13, marginBottom: 8 }}>
               {pool.films.length} films are finalists. Every judge rates all of them and never sees any scores.
-              {' '}Give them to the judges, send the judges their email and see their progress on <a href="#/admin/judging">Judging</a>.
-              {' '}To choose again, use <a href="#/admin/data">Clear the finalists</a> under Exports and safety.
+              {' '}Give them to the judges, send the judges their email and see their progress on <a href={link('#/admin/judging')}>Judging</a>.
+              {' '}To choose again, use <a href={link('#/admin/data')}>Clear the finalists</a> under Exports and safety.
             </div>
             {pool.judges.every((j) => j.films === 0) ? (
               <>
@@ -195,7 +197,7 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
           <>
             <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
               The top films by the reviewers' average score become the finalists. Preview the list first; nothing is applied until you confirm.
-              The number starts at the setting on <a href="#/admin/settings">Settings</a>.
+              The number starts at the setting on <a href={link('#/admin/settings')}>Settings</a>.
               Below the list you can take films out and <strong>search all films to add one by hand</strong>, including films below the cut-off.
             </div>
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -269,7 +271,7 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
         blurb="Sent automatically when the last film got its last review: every admin gets the ranked table with the average in each category, and their own sign-in link." unsentLabel="Send it now" refreshKey={panelKey} />}
 
       <div style={{ fontSize: 14 }}>
-        The ranked tables, with the average in each category, every rating and comment, and downloads, are on <a href="#/admin/results">Results and Rankings</a>.
+        The ranked tables, with the average in each category, every rating and comment, and downloads, are on <a href={link('#/admin/results')}>Results and Rankings</a>.
         {' '}{o.fully_reviewed} of {o.films} films are fully reviewed.
       </div>
     </div>
@@ -278,6 +280,7 @@ export function FinalistsChooser({ apiJson, onDataChanged }) {
 
 // Judging -> Progress and Pooling: how far the judges have got, and getting the finalists to them.
 export function JudgingProgress({ apiJson }) {
+  const { link, api } = usePlace()
   const [pool, setPool] = useState(null)       // { exists, films, judges }
   const [jres, setJres] = useState(null)       // the judges' own ranking (for "complete")
   const [error, setError] = useState('')
@@ -302,7 +305,7 @@ export function JudgingProgress({ apiJson }) {
 
   if (!pool) return error ? <div style={{ color: 'var(--danger)' }}>{error}</div> : <p style={{ color: 'var(--muted)' }}>Loading…</p>
   if (!pool.exists) {
-    return <p style={{ color: 'var(--muted)' }}>There are no finalists yet. Choose them on <a href="#/admin/progress">Progress and Pooling</a> under Reviewing.</p>
+    return <p style={{ color: 'var(--muted)' }}>There are no finalists yet. Choose them on <a href={link('#/admin/progress')}>Progress and Pooling</a> under Reviewing.</p>
   }
   const missing = pool.judges.some((j) => j.films < pool.films.length)    // some judge doesn't hold every finalist yet
   const holders = pool.judges.some((j) => j.films > 0)
@@ -337,7 +340,7 @@ export function JudgingProgress({ apiJson }) {
         blurb="Sent automatically when the last judge rated the last film: every admin gets the judges' table and their own sign-in link." unsentLabel="Send it now" />}
 
       <div style={{ fontSize: 14 }}>
-        The judges' ranking and every judge rating are on <a href="#/admin/judging-results">Results and Rankings</a> under Judging.
+        The judges' ranking and every judge rating are on <a href={link('#/admin/judging-results')}>Results and Rankings</a> under Judging.
       </div>
     </div>
   )

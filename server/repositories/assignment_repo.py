@@ -12,10 +12,17 @@ ROUNDS = ("reviewers", "judges")
 
 
 class AssignmentRepository:
-    """Which films each person has to rate, per round, and how far they are (assigned / seen / rated)."""
+    """Which films each person has to rate, per round, and how far they are (assigned / seen / rated).
 
-    def __init__(self, db: Database):
+    **Bound to one place** (the main contest or one watch party): every query below only sees and changes that
+    place's rows, and there is no way to build one without naming the party. `for_party(id)` gives another."""
+
+    def __init__(self, db: Database, party_id: int):
         self.db = db
+        self.party_id = int(party_id)
+
+    def for_party(self, party_id: int) -> "AssignmentRepository":
+        return AssignmentRepository(self.db, party_id)
 
     def add(self, user_id: int, film_id: int, round: str = "reviewers") -> bool:
         """Give `film_id` to `user_id` in `round`. False if they already had it in that round (their
@@ -24,8 +31,8 @@ class AssignmentRepository:
         try:
             with conn:
                 cur = conn.execute(
-                    "INSERT OR IGNORE INTO assignments (user_id, film_id, round) VALUES (?, ?, ?)",
-                    (int(user_id), int(film_id), round),
+                    "INSERT OR IGNORE INTO assignments (party_id, user_id, film_id, round) VALUES (?, ?, ?, ?)",
+                    (self.party_id, int(user_id), int(film_id), round),
                 )
             return cur.rowcount == 1
         finally:
@@ -35,20 +42,20 @@ class AssignmentRepository:
         """The person's assignment of a film in one round, or None."""
         return self.db.fetchone(
             "SELECT user_id, film_id, round, status, assigned_at, seen_at, rated_at "
-            "FROM assignments WHERE user_id = ? AND film_id = ? AND round = ?",
-            (int(user_id), int(film_id), round),
+            "FROM assignments WHERE party_id = ? AND user_id = ? AND film_id = ? AND round = ?",
+            (self.party_id, int(user_id), int(film_id), round),
         )
 
     def rounds_for(self, user_id: int, film_id: int) -> list[sqlite3.Row]:
         """All the person's assignments of a film (one per round), reviewers' round first."""
         return self.db.fetchall(
             "SELECT user_id, film_id, round, status, assigned_at, seen_at, rated_at "
-            "FROM assignments WHERE user_id = ? AND film_id = ? ORDER BY (round = 'judges')",
-            (int(user_id), int(film_id)),
+            "FROM assignments WHERE party_id = ? AND user_id = ? AND film_id = ? ORDER BY (round = 'judges')",
+            (self.party_id, int(user_id), int(film_id)),
         )
 
     def count_for_user(self, user_id: int) -> int:
-        row = self.db.fetchone("SELECT COUNT(1) AS n FROM assignments WHERE user_id = ?", (int(user_id),))
+        row = self.db.fetchone("SELECT COUNT(1) AS n FROM assignments WHERE party_id = ? AND user_id = ?", (self.party_id, int(user_id)))
         return int(row["n"]) if row else 0
 
     def list_for_user(self, user_id: int) -> list[sqlite3.Row]:
@@ -56,13 +63,15 @@ class AssignmentRepository:
         so a pool film a reviewer-and-judge holds in both rounds appears twice, reviewers' round first)."""
         return self.db.fetchall(
             """
-            SELECT f.ia_identifier, f.title, f.creator, f.in_judges_pool, a.status, a.round
+            SELECT f.ia_identifier, f.title, f.creator,
+                   EXISTS(SELECT 1 FROM finalists fin WHERE fin.party_id = a.party_id AND fin.film_id = f.id) AS in_judges_pool,
+                   a.status, a.round
             FROM assignments a
             JOIN films f ON f.id = a.film_id
-            WHERE a.user_id = ?
+            WHERE a.party_id = ? AND a.user_id = ?
             ORDER BY LOWER(COALESCE(f.title, f.ia_identifier)), f.ia_identifier, (a.round = 'judges')
             """,
-            (int(user_id),),
+            (self.party_id, int(user_id)),
         )
 
     def count_films_needing_reviews(self, reviews_per_film: int) -> int:
@@ -72,20 +81,20 @@ class AssignmentRepository:
             """
             SELECT COUNT(*) AS n FROM films f
             WHERE (SELECT COUNT(*) FROM assignments a
-                   WHERE a.film_id = f.id AND a.round = 'reviewers' AND a.status = 'rated') < ?
+                   WHERE a.party_id = ? AND a.film_id = f.id AND a.round = 'reviewers' AND a.status = 'rated') < ?
             """,
-            (int(reviews_per_film),),
+            (self.party_id, int(reviews_per_film)),
         )
         return int(row["n"])
 
     def count_in_round(self, round: str) -> int:
-        row = self.db.fetchone("SELECT COUNT(1) AS n FROM assignments WHERE round = ?", (round,))
+        row = self.db.fetchone("SELECT COUNT(1) AS n FROM assignments WHERE party_id = ? AND round = ?", (self.party_id, round))
         return int(row["n"]) if row else 0
 
     def user_ids_in_round(self, round: str) -> list[int]:
         """Everyone who holds at least one film in this round."""
         return [int(r["user_id"]) for r in self.db.fetchall(
-            "SELECT DISTINCT user_id FROM assignments WHERE round = ?", (round,))]
+            "SELECT DISTINCT user_id FROM assignments WHERE party_id = ? AND round = ?", (self.party_id, round))]
 
     def unrated_lengths(self, user_id: int, reviewing_open: bool = True) -> list:
         """The running time (seconds, or None if unknown) of every film the person hasn't rated yet, one per
@@ -94,20 +103,20 @@ class AssignmentRepository:
         return [r["duration_seconds"] for r in self.db.fetchall(
             """
             SELECT f.duration_seconds AS duration_seconds FROM assignments a JOIN films f ON f.id = a.film_id
-            WHERE a.user_id = ? AND a.status != 'rated' AND (? OR a.round = 'judges')
-            """, (int(user_id), 1 if reviewing_open else 0))]
+            WHERE a.party_id = ? AND a.user_id = ? AND a.status != 'rated' AND (? OR a.round = 'judges')
+            """, (self.party_id, int(user_id), 1 if reviewing_open else 0))]
 
     def count_by_round(self, user_id: int) -> dict[str, int]:
         """How many assignments the person holds in each round, e.g. {"reviewers": 25, "judges": 20}
         (a round they have nothing in is missing)."""
-        rows = self.db.fetchall("SELECT round, COUNT(1) AS n FROM assignments WHERE user_id = ? GROUP BY round", (int(user_id),))
+        rows = self.db.fetchall("SELECT round, COUNT(1) AS n FROM assignments WHERE party_id = ? AND user_id = ? GROUP BY round", (self.party_id, int(user_id)))
         return {r["round"]: int(r["n"]) for r in rows}
 
     def count_unrated_reviewing(self, user_id: int) -> int:
         """How many reviewing-round films the person has not rated (used once reviewing is closed)."""
         row = self.db.fetchone(
-            "SELECT COUNT(1) AS n FROM assignments WHERE user_id = ? AND round = 'reviewers' AND status != 'rated'",
-            (int(user_id),),
+            "SELECT COUNT(1) AS n FROM assignments WHERE party_id = ? AND user_id = ? AND round = 'reviewers' AND status != 'rated'",
+            (self.party_id, int(user_id)),
         )
         return int(row["n"]) if row else 0
 
@@ -121,12 +130,12 @@ class AssignmentRepository:
             SELECT f.id AS film_id, a.status, a.round
             FROM assignments a
             JOIN films f ON f.id = a.film_id
-            WHERE a.user_id = ? AND a.status IN ('assigned', 'seen')
+            WHERE a.party_id = ? AND a.user_id = ? AND a.status IN ('assigned', 'seen')
               AND (? OR a.round = 'judges')
             ORDER BY (a.round = 'judges') ASC, (a.status = 'seen') DESC, a.seen_at ASC, RANDOM()
             LIMIT 1
             """,
-            (int(user_id), 1 if reviewing_open else 0),
+            (self.party_id, int(user_id), 1 if reviewing_open else 0),
         )
 
     def mark_seen(self, user_id: int, film_id: int, round: str) -> None:
@@ -136,14 +145,14 @@ class AssignmentRepository:
             with conn:
                 conn.execute(
                     "UPDATE assignments SET status = 'seen', seen_at = datetime('now') "
-                    "WHERE user_id = ? AND film_id = ? AND round = ? AND status = 'assigned'",
-                    (int(user_id), int(film_id), round),
+                    "WHERE party_id = ? AND user_id = ? AND film_id = ? AND round = ? AND status = 'assigned'",
+                    (self.party_id, int(user_id), int(film_id), round),
                 )
         finally:
             conn.close()
 
     def count(self) -> int:
-        row = self.db.fetchone("SELECT COUNT(1) AS n FROM assignments")
+        row = self.db.fetchone("SELECT COUNT(1) AS n FROM assignments WHERE party_id = ?", (self.party_id,))
         return int(row["n"]) if row else 0
 
     def add_many(self, pairs: list[tuple[int, int]], round: str = "reviewers") -> int:
@@ -153,8 +162,8 @@ class AssignmentRepository:
             with conn:
                 before = conn.total_changes
                 conn.executemany(
-                    "INSERT OR IGNORE INTO assignments (user_id, film_id, round) VALUES (?, ?, ?)",
-                    [(int(u), int(f), round) for u, f in pairs],
+                    "INSERT OR IGNORE INTO assignments (party_id, user_id, film_id, round) VALUES (?, ?, ?, ?)",
+                    [(self.party_id, int(u), int(f), round) for u, f in pairs],
                 )
                 return conn.total_changes - before
         finally:
@@ -168,7 +177,8 @@ class AssignmentRepository:
         try:
             with conn:
                 rows = conn.execute(
-                    "SELECT round, status FROM assignments WHERE user_id = ? AND film_id = ?", (int(user_id), int(film_id))
+                    "SELECT round, status FROM assignments WHERE party_id = ? AND user_id = ? AND film_id = ?",
+                    (self.party_id, int(user_id), int(film_id))
                 ).fetchall()
                 if round is not None:
                     rows = [r for r in rows if r["round"] == round]
@@ -178,8 +188,8 @@ class AssignmentRepository:
                     return "ambiguous"
                 if rows[0]["status"] == "rated":
                     return "rated"
-                conn.execute("DELETE FROM assignments WHERE user_id = ? AND film_id = ? AND round = ?",
-                             (int(user_id), int(film_id), rows[0]["round"]))
+                conn.execute("DELETE FROM assignments WHERE party_id = ? AND user_id = ? AND film_id = ? AND round = ?",
+                             (self.party_id, int(user_id), int(film_id), rows[0]["round"]))
                 return "removed"
         finally:
             conn.close()
@@ -191,23 +201,28 @@ class AssignmentRepository:
         conn = self.db.connect()
         try:
             with conn:
-                rated = conn.execute("SELECT COUNT(*) AS n FROM assignments WHERE round = 'judges' AND status = 'rated'").fetchone()["n"]
+                rated = conn.execute("SELECT COUNT(*) AS n FROM assignments WHERE party_id = ? AND round = 'judges' AND status = 'rated'",
+                                     (self.party_id,)).fetchone()["n"]
                 if rated:
                     return None
-                return conn.execute("DELETE FROM assignments WHERE round = 'judges'").rowcount
+                return conn.execute("DELETE FROM assignments WHERE party_id = ? AND round = 'judges'", (self.party_id,)).rowcount
         finally:
             conn.close()
 
     def reset_all(self) -> dict:
-        """Start the reviewing round over: delete every assignment AND every rating and score
-        (a rating without its assignment would block handing the film out again), and take all
-        films out of the judges' pool. One transaction. Returns the rows deleted per table."""
+        """Start this place's reviewing round over: delete every assignment AND every rating and score of this
+        place (a rating without its assignment would block handing the film out again), and clear its finalists.
+        Other places are untouched. One transaction. Returns the rows deleted per table."""
         conn = self.db.connect()
         try:
             with conn:
-                deleted = {t: conn.execute(f"DELETE FROM {t}").rowcount for t in ("rating_scores", "ratings", "assignments")}
-                deleted["judges_pool_cleared"] = conn.execute("UPDATE films SET in_judges_pool = 0 WHERE in_judges_pool = 1").rowcount
-                conn.execute("DELETE FROM sqlite_sequence WHERE name = 'ratings'")
+                deleted = {"rating_scores": conn.execute(
+                    "DELETE FROM rating_scores WHERE rating_id IN (SELECT id FROM ratings WHERE party_id = ?)", (self.party_id,)).rowcount}
+                for t in ("ratings", "assignments"):
+                    deleted[t] = conn.execute(f"DELETE FROM {t} WHERE party_id = ?", (self.party_id,)).rowcount
+                deleted["judges_pool_cleared"] = conn.execute("DELETE FROM finalists WHERE party_id = ?", (self.party_id,)).rowcount
+                if conn.execute("SELECT 1 FROM ratings LIMIT 1").fetchone() is None:
+                    conn.execute("DELETE FROM sqlite_sequence WHERE name = 'ratings'")    # ids start again only when no rating is left anywhere
             return deleted
         finally:
             conn.close()
@@ -220,6 +235,8 @@ class AssignmentRepository:
             FROM assignments a
             JOIN users u ON u.id = a.user_id
             JOIN films f ON f.id = a.film_id
+            WHERE a.party_id = ?
             ORDER BY f.id, u.email, (a.round = 'judges')
-            """
+            """,
+            (self.party_id,),
         )

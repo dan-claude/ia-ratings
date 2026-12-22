@@ -4,9 +4,7 @@ from ..db import Database
 
 # Film fields the spreadsheet import can fill in.
 _IMPORT_FIELDS = ["title", "creator", "description", "public_domain_works", "ai_disclosure"]
-_FILM_COLUMNS = (
-    "id, ia_identifier, title, creator, description, public_domain_works, ai_disclosure, in_judges_pool, added_by_hand"
-)
+_BASE_COLUMNS = "f.id, f.ia_identifier, f.title, f.creator, f.description, f.public_domain_works, f.ai_disclosure"
 
 
 class FilmRepository:
@@ -70,71 +68,95 @@ class FilmRepository:
             return self._html_to_text(s)
         return self._clean_plain_text(s)
 
-    def __init__(self, db: Database):
+    def __init__(self, db: Database, party_id: Optional[int] = None):
+        """Films are one shared set. A repository built with a `party_id` also knows that place's finalists (the
+        `in_judges_pool` / `added_by_hand` fields of its rows and the finalist methods); one without can't, and its
+        rows carry no such fields."""
         self.db = db
+        self.party_id = None if party_id is None else int(party_id)
+
+    def for_party(self, party_id: int) -> "FilmRepository":
+        return FilmRepository(self.db, party_id)
+
+    def _select(self) -> tuple[str, list]:
+        """The SELECT ... FROM part (and its parameters): with the finalist fields when bound to a party."""
+        if self.party_id is None:
+            return f"SELECT {_BASE_COLUMNS} FROM films f", []
+        return (f"SELECT {_BASE_COLUMNS}, (fin.film_id IS NOT NULL) AS in_judges_pool, COALESCE(fin.added_by_hand, 0) AS added_by_hand "
+                "FROM films f LEFT JOIN finalists fin ON fin.film_id = f.id AND fin.party_id = ?", [self.party_id])
+
+    def _party(self) -> int:
+        if self.party_id is None:
+            raise RuntimeError("This film repository isn't bound to a party: use .for_party(id) for finalists")
+        return self.party_id
 
     def get_by_identifier(self, identifier: str) -> Optional[sqlite3.Row]:
-        return self.db.fetchone(
-            f"SELECT {_FILM_COLUMNS} FROM films WHERE ia_identifier = ?",
-            (identifier,),
-        )
+        sql, params = self._select()
+        return self.db.fetchone(f"{sql} WHERE f.ia_identifier = ?", [*params, identifier])
 
     def get_by_id(self, film_id: int) -> Optional[sqlite3.Row]:
-        return self.db.fetchone(f"SELECT {_FILM_COLUMNS} FROM films WHERE id = ?", (film_id,))
+        sql, params = self._select()
+        return self.db.fetchone(f"{sql} WHERE f.id = ?", [*params, film_id])
 
     def count(self) -> int:
         row = self.db.fetchone("SELECT COUNT(1) AS n FROM films")
         return int(row["n"]) if row else 0
 
     def count_in_judges_pool(self) -> int:
-        row = self.db.fetchone("SELECT COUNT(1) AS n FROM films WHERE in_judges_pool = 1")
+        party = self._party()
+        row = self.db.fetchone("SELECT COUNT(1) AS n FROM finalists WHERE party_id = ?", (party,))
         return int(row["n"]) if row else 0
 
     def list_all(self) -> list[sqlite3.Row]:
-        return self.db.fetchall(f"SELECT {_FILM_COLUMNS} FROM films ORDER BY id")
+        sql, params = self._select()
+        return self.db.fetchall(f"{sql} ORDER BY f.id", params)
 
     def set_judges_pool(self, film_ids: list[int], by_hand_ids=()) -> None:
-        """Make exactly these films the finalists (the judges' pool); `by_hand_ids` are the ones the admin added
-        by hand rather than taking from the top of the ranking. An empty list clears the pool."""
+        """Make exactly these films this place's finalists; `by_hand_ids` are the ones added by hand rather than
+        taken from the top of the ranking. An empty list clears the finalists."""
+        party, by_hand = self._party(), {int(i) for i in by_hand_ids}
         conn = self.db.connect()
         try:
             with conn:
-                conn.execute("UPDATE films SET in_judges_pool = 0, added_by_hand = 0 WHERE in_judges_pool = 1 OR added_by_hand = 1")
-                conn.executemany("UPDATE films SET in_judges_pool = 1 WHERE id = ?", [(int(i),) for i in film_ids])
-                conn.executemany("UPDATE films SET added_by_hand = 1 WHERE id = ?", [(int(i),) for i in by_hand_ids])
+                conn.execute("DELETE FROM finalists WHERE party_id = ?", (party,))
+                conn.executemany("INSERT OR IGNORE INTO finalists (party_id, film_id, added_by_hand) VALUES (?, ?, ?)",
+                                 [(party, int(i), 1 if int(i) in by_hand else 0) for i in film_ids])
         finally:
             conn.close()
 
     def add_to_judges_pool(self, film_ids: list[int]) -> None:
         """Add films to the finalists, marked as added by hand (films that are finalists already are left as they are)."""
+        party = self._party()
         conn = self.db.connect()
         try:
             with conn:
-                conn.executemany("UPDATE films SET in_judges_pool = 1, added_by_hand = 1 WHERE id = ? AND in_judges_pool = 0",
-                                 [(int(i),) for i in film_ids])
+                conn.executemany("INSERT OR IGNORE INTO finalists (party_id, film_id, added_by_hand) VALUES (?, ?, 1)",
+                                 [(party, int(i)) for i in film_ids])
         finally:
             conn.close()
 
     def remove_from_judges_pool(self, film_ids: list[int]) -> None:
         """Take films out of the finalists (and forget that they were added by hand)."""
+        party = self._party()
         conn = self.db.connect()
         try:
             with conn:
-                conn.executemany("UPDATE films SET in_judges_pool = 0, added_by_hand = 0 WHERE id = ?", [(int(i),) for i in film_ids])
+                conn.executemany("DELETE FROM finalists WHERE party_id = ? AND film_id = ?", [(party, int(i)) for i in film_ids])
         finally:
             conn.close()
 
     def delete_all_with_ratings(self) -> dict:
-        """Delete every film plus all assignments, ratings and scores (which reference films).
+        """Delete every film plus all assignments, ratings, scores and finalists (which reference films) in **every**
+        place: the films are one shared set.
 
-        One transaction, so a failure leaves the data untouched. Users are kept.
+        One transaction, so a failure leaves the data untouched. Users and memberships are kept.
         Returns the number of rows deleted per table.
         """
         conn = self.db.connect()
         try:
             deleted = {}
             with conn:
-                for table in ("rating_scores", "ratings", "assignments", "films"):  # children first
+                for table in ("rating_scores", "ratings", "assignments", "finalists", "films"):  # children first
                     deleted[table] = conn.execute(f"DELETE FROM {table}").rowcount
                 # Restart the AUTOINCREMENT counters so a fresh import starts at id 1.
                 conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('ratings', 'films')")

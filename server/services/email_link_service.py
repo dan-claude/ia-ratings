@@ -112,15 +112,16 @@ class EmailLinkService:
         """Throw away a prepared link that was not sent."""
         self.tokens.discard(token)
 
-    def send_link(self, user_id: int, kind: str, fallback_url: Optional[str] = None) -> dict:
-        """Email the person a fresh one-time link. kind: "invite" (first time) or "link" (another one).
+    def send_link(self, user_id: int, kind: str, fallback_url: Optional[str] = None, party: Optional[dict] = None) -> dict:
+        """Email the person a fresh one-time link. kind: "invite" (first time) or "link" (another one). `party`
+        ({"name", "roles", "by"}) is for a watch party's host: the message then says which party, and who invited them.
         Raises LookupError (no such user), EmailNotConfigured, EmailThrottled or MailError (not sent:
         the token is then thrown away, so no undelivered link exists)."""
         prepared = self.prepare_link(user_id, fallback_url)
         user = prepared["user"]
         expires = prepared["expires_at"]
         roles = UserRepository.roles_of(user)
-        subject, text, html = self._compose(kind, prepared["link"], datetime.strptime(expires, "%Y-%m-%dT%H:%M:%SZ").strftime(_DB_FORMAT), roles)
+        subject, text, html = self._compose(kind, prepared["link"], datetime.strptime(expires, "%Y-%m-%dT%H:%M:%SZ").strftime(_DB_FORMAT), roles, party)
         try:
             self.mailer.send(user["email"], subject, text, html)
         except MailError:
@@ -169,9 +170,15 @@ class EmailLinkService:
         return self.tokens.redeem(token)
 
     @staticmethod
-    def _compose(kind: str, link: str, expires: str, roles: list[str]) -> tuple[str, str, str]:
+    def _compose(kind: str, link: str, expires: str, roles: list[str], party: Optional[dict] = None) -> tuple[str, str, str]:
         day = datetime.strptime(expires, _DB_FORMAT).strftime("%d %B %Y")
-        if kind == "invite":
+        if party and kind == "invite":
+            by = party.get("by") or "An administrator"
+            intro = f"{by} has invited you to the watch party \"{party['name']}\" on IA Film Rater"
+            intro += f" (as {' and '.join(party['roles'])})." if party.get("roles") else "."
+        elif party:
+            intro = f"{party.get('by') or 'An administrator'} has sent you a new sign-in link for the watch party \"{party['name']}\" on IA Film Rater."
+        elif kind == "invite":
             intro = "An administrator has invited you to rate films on IA Film Rater"
             intro += f" (as {' and '.join(roles)})." if roles else "."
         elif kind == "self":
@@ -194,4 +201,4 @@ class EmailLinkService:
             "Don't forward it: whoever opens it first is signed in as you.</p>"
             "<p>If you were not expecting this message, you can ignore it.</p>"
         )
-        return SUBJECT, text, html
+        return (f"{party['name']}: {SUBJECT[0].lower()}{SUBJECT[1:]}" if party else SUBJECT), text, html

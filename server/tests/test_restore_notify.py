@@ -115,7 +115,7 @@ def test_without_the_email_box_nothing_is_sent_but_the_report_is_still_made(mail
     app.services["notifications"].wait_idle(); fake.calls.clear()
     d = restore(admin, backup, "?email=false")
     assert d["emails"] == {"skipped": "not_requested"} and d["report"]["lost"][0]["email"] == "b@example.org"
-    assert settle(app, fake) == {} and app.repos["notifications"].user_ids("restored") == []
+    assert settle(app, fake) == {} and app.repos["notifications"].user_ids(1, "restored") == []
 
 
 def test_when_email_is_not_set_up_the_restore_and_report_still_work(app):
@@ -197,16 +197,16 @@ def test_a_reviewing_rating_that_cannot_be_redone_is_not_asked_for(mail):
 
 def test_the_record_of_sent_emails_is_put_back_where_it_still_holds(mail):
     app, fake, admin, a, b, j = world(mail, complete=False)
-    svc = app.services["notifications"]
+    svc = app.services["notifications"].for_party(1)
     svc.queue("reviewers_ready"); svc.wait_idle()
     backup = backup_of(admin)                                                      # b has not rated f1
     rate(b, "f1", 9)                                                               # fires "all reviewed" to the admin
     svc.wait_idle()
-    before = {(r["kind"], r["email"]) for r in app.repos["notifications"].list_all()}
+    before = {(r["kind"], r["email"]) for r in app.repos["notifications"].list_all(1)}
     assert before == {("reviewers_ready", "a@example.org"), ("reviewers_ready", "b@example.org"), ("all_reviewed", "admin@example.org")}
     d = restore(admin, backup, "?email=false")
     assert d["report"]["notifications_kept"] == 2
-    kept = {(r["kind"], r["email"], r["status"]) for r in app.repos["notifications"].list_all()}
+    kept = {(r["kind"], r["email"], r["status"]) for r in app.repos["notifications"].list_all(1)}
     assert kept == {("reviewers_ready", "a@example.org", "sent"), ("reviewers_ready", "b@example.org", "sent")}   # all_reviewed is no longer true
     k = admin.get("/api/admin/notifications").get_json()["kinds"]
     assert (k["reviewers_ready"]["sent"], k["all_reviewed"]["sent"]) == (2, 0)     # so the pages don't offer to send the films email again
@@ -216,10 +216,10 @@ def test_a_judges_email_is_forgotten_when_the_pool_is_gone(mail):
     app, fake, admin, a, b, j = world(mail)
     backup = backup_of(admin)
     pool(admin)
-    svc = app.services["notifications"]
+    svc = app.services["notifications"].for_party(1)
     svc.queue("judges_ready"); svc.wait_idle()
     restore(admin, backup, "?email=false")
-    assert [r for r in app.repos["notifications"].list_all() if r["kind"] == "judges_ready"] == []
+    assert [r for r in app.repos["notifications"].list_all(1) if r["kind"] == "judges_ready"] == []
 
 
 # ---- the emailed backups the restore switches off ------------------------------------------------------------
@@ -286,11 +286,13 @@ def test_a_second_restore_starts_the_restored_emails_over(mail):
 # ---- the comparison itself -----------------------------------------------------------------------------------------
 
 def state(users=None, films=None, holds=(), ratings=None, pool=(), sent=(), backups_on=()):
-    users = {e: {"id": i + 1, "roles": set(r)} for i, (e, r) in enumerate((users or {}).items())}
-    films = {i: {"title": t, "in_pool": i in pool} for i, t in (films or {}).items()}
-    ratings = {k: {"scores": {"aesthetic": v, "sound": v, "appeal": v}, "comment": c, "total": 3 * v} for k, (v, c) in (ratings or {}).items()}
-    return {"users": users, "films": films, "holds": set(holds), "ratings": ratings, "sent": list(sent),
-            "backups_on": set(backups_on), "pool": set(pool)}
+    """A state as `read_state` makes it, for the main contest (party 1). Keys are given as (email, film, round)."""
+    users = {e: {"id": i + 1, "roles": set(r), "places": {1: {x for x in r if x in ("reviewer", "judge")}}}
+             for i, (e, r) in enumerate((users or {}).items())}
+    films = {i: {"title": t} for i, t in (films or {}).items()}
+    ratings = {(1, *k): {"scores": {"aesthetic": v, "sound": v, "appeal": v}, "comment": c, "total": 3 * v} for k, (v, c) in (ratings or {}).items()}
+    return {"users": users, "parties": {1: "Main contest"}, "films": films, "holds": {(1, *h) for h in holds}, "ratings": ratings,
+            "sent": [(1, *x) for x in sent], "backups_on": set(backups_on), "pool": {1: set(pool)} if pool else {}}
 
 
 def test_the_backup_time_is_written_for_people():
@@ -359,6 +361,6 @@ def test_a_snapshot_of_a_real_database_is_keyed_by_email_and_identifier(mail):
     finally:
         conn.close()
     assert set(s["users"]) == {"admin@example.org", "a@example.org", "b@example.org", "j@example.org"}
-    assert ("a@example.org", "f0", "reviewers") in s["holds"]
-    r = s["ratings"][("a@example.org", "f1", "reviewers")]
+    assert (1, "a@example.org", "f0", "reviewers") in s["holds"]
+    r = s["ratings"][(1, "a@example.org", "f1", "reviewers")]
     assert r["total"] == 27 and r["comment"] == "c9" and set(r["scores"]) == {"aesthetic", "sound", "appeal"}

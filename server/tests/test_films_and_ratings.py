@@ -243,7 +243,7 @@ def test_a_listed_film_opens_and_a_rated_one_shows_the_callers_rating(app):
 def test_my_films_says_which_round_and_whether_the_film_is_in_the_judges_pool(app):
     rev, rid = setup_reviewer(app, roles=("judge",), email="j@example.com")
     fid = seed_film(app, "p1", "Pool film")
-    app.repos["films"].set_judges_pool([fid])
+    app.repos["films"].for_party(1).set_judges_pool([fid])
     app.repos["assignments"].add(rid, fid, "judges")
     assert rev.get("/api/me/films").get_json()["films"] == [
         {"identifier": "p1", "title": "Pool film", "creator": None, "status": "assigned", "round": "judges", "in_judges_pool": True, "locked": False}]

@@ -5,7 +5,7 @@ import pytest
 
 from server.services import import_service
 from server.services.import_service import parse_archive_url, parse_csv, suggest_mapping, validate_mapping
-from server.tests.helpers import make_user, assign, seed_film
+from server.tests.helpers import make_user, assign, seed_film, pool_idents
 
 HEADER = (
     "Timestamp,Your name,Your email,URL/Link to your film at archive.org,Where are you located?,"
@@ -155,7 +155,7 @@ def test_import_adds_films(app):
     }
 
     row = app.db.fetchone("SELECT * FROM films WHERE ia_identifier='rascayu-videoclip'")
-    assert row["in_judges_pool"] == 0
+    assert "in_judges_pool" not in row.keys() and pool_idents(app) == []
     assert row["title"] == "rascayu-videoclip"                      # no title column -> identifier
     assert row["description"] == 'A dark synth remix of "You Rascal You".\n\nSecond paragraph.'
     assert app.db.fetchone("SELECT 1 FROM films WHERE ia_identifier LIKE '%youtube%' OR ia_identifier='UfqUGSa_Nf0'") is None
@@ -337,7 +337,7 @@ def test_import_stores_all_the_film_fields_and_ineligible_films_are_not_loaded(a
     assert a["description"] == "A dark synth remix.\nSecond line."
     assert a["public_domain_works"] == "Nosferatu (1922)\nHis Girl Friday"
     assert a["ai_disclosure"] == "Suno for the music"
-    assert a["in_judges_pool"] == 0
+    assert app.repos["films"].for_party(1).get_by_identifier("film-a")["in_judges_pool"] == 0
     b = app.repos["films"].get_by_identifier("film-b")
     assert (b["creator"], b["ai_disclosure"], b["public_domain_works"]) == ("Kim C", None, "Metropolis (1927)")  # blank cell -> none
     for ident in ("film-c", "film-d", "film-e"):

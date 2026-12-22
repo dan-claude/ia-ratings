@@ -3,7 +3,7 @@
 A React + Flask + SQLite web app for judging the public-domain films submitted to the
 Public Domain Day film contest (the films are played from archive.org).
 
-> **Status.** The app was rebuilt in three rounds. Round 1: a clean database schema, the three roles
+> **Status.** The app was rebuilt in three rounds (and a fourth, watch parties, is on the `watch-parties` branch and not yet live). Round 1: a clean database schema, the three roles
 > (admin / reviewer / judge), hard-coded rating categories, per-person film assignments, sign-in by invite
 > (magic link), the spreadsheet import, distribution and progress views, the new rating screen, rankings
 > and the judges' pool, judge results and dark mode. Round 2: separate ratings per round, editable scores,
@@ -21,6 +21,8 @@ up / restore the database from an admin panel inside the app.
 Production runs on Railway at <https://ia-ratings.org>.
 
 ## Features
+
+- **Watch parties.** Besides the main contest, the site admin can create any number of *watch parties* (Admin → Set up → Watch parties): small contests that use the same films, each run by its own **host**, who adds their own reviewers and judges by email, chooses how many reviewers each film gets (or *everyone*), hands the films out, picks finalists (or switches the judging round off) and sees the party's own results and CSVs. A party's people, ratings, finalists and emails are separate from the main contest and from every other party; the same person can be in several places and switches between them from the top bar, and the same film is rated once in each, never combined. A host sees only their own party, can only email one-time sign-in links (never a reusable one), and a closed party is read-only. See `CLAUDE.md` (Watch parties) for how it is built and `API_CLIENT_SERVER.md` for the routes.
 
 - **Assigned films.** `GET /api/films/next` returns the person's next film: one they
   opened but didn't finish, else a random unopened one from the films assigned to

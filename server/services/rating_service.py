@@ -5,8 +5,8 @@ from typing import Optional
 from ..categories import CATEGORIES, CATEGORY_KEYS, MAX_COMMENT_LENGTH, MAX_SCORE, MIN_SCORE
 from ..repositories.assignment_repo import ROUNDS, AssignmentRepository
 from ..repositories.film_repo import FilmRepository
+from ..repositories.membership_repo import PartyMembers
 from ..repositories.rating_repo import RatingRepository
-from ..repositories.user_repo import UserRepository
 from .csv_utils import csv_safe
 
 
@@ -31,25 +31,25 @@ class RatingLocked(Exception):
 class RatingService:
     """What a reviewer or judge sees and does: open their next film, submit scores and a comment.
 
-    Only people holding the reviewer or judge role take part (admin alone does not rate),
-    and only on films assigned to them.
+    Only people holding the reviewer or judge role **in this place** take part (admin or host alone does not
+    rate), and only on films assigned to them. **Bound to one place** (the main contest or a watch party).
     """
 
-    def __init__(self, users: UserRepository, films: FilmRepository, assignments: AssignmentRepository,
-                 ratings: RatingRepository, settings=None):
-        self.users = users
+    def __init__(self, films: FilmRepository, assignments: AssignmentRepository, ratings: RatingRepository,
+                 members: PartyMembers, settings=None, read_only=None):
         self.films = films
         self.assignments = assignments
         self.ratings = ratings
+        self.members = members
         self.settings = settings        # SettingsService (the watch-time switch); optional
+        self.read_only = read_only or (lambda: False)     # True while the place is closed: looking at a film marks nothing
 
     @staticmethod
     def list_categories() -> list[dict]:
         return [{**c, "min": MIN_SCORE, "max": MAX_SCORE} for c in CATEGORIES]
 
     def _can_rate(self, user_id: int) -> bool:
-        row = self.users.get_by_id(user_id)
-        return bool(row) and bool(set(UserRepository.roles_of(row)) & {"reviewer", "judge"})
+        return self.members.can_rate(user_id)
 
     def _reviewing_closed(self) -> bool:
         """The judges' pool exists, so the reviewing round is closed (clearing the pool reopens it)."""
@@ -129,7 +129,8 @@ class RatingService:
                                                         "films you hadn't rated can't be rated any more.")
             raise NothingToRate("all_rated", "You've rated every film assigned to you — thank you!")
         film = self.films.get_by_id(int(nxt["film_id"]))
-        self.assignments.mark_seen(user_id, int(film["id"]), nxt["round"])
+        if not self.read_only():
+            self.assignments.mark_seen(user_id, int(film["id"]), nxt["round"])
         return self._film_payload(film, user_id, "seen", nxt["round"])
 
     def get_film(self, user_id: int, identifier: str, round: Optional[str] = None) -> Optional[dict]:
@@ -142,7 +143,7 @@ class RatingService:
         a = self._resolve(user_id, int(film["id"]), round) if film else None
         if not a:
             return None
-        locked = self._locked(a["round"])
+        locked = self._locked(a["round"]) or self.read_only()
         if a["status"] == "assigned" and not locked:        # (a closed film is only looked at, not "opened")
             self.assignments.mark_seen(user_id, int(film["id"]), a["round"])
         status = "seen" if a["status"] == "assigned" and not locked else a["status"]

@@ -113,6 +113,7 @@ class LoginLinkService:
 
     def list_users(self) -> list[dict]:
         links = self.links.active_links()
+        in_parties = self.users.watch_party_counts()
         out = []
         for row in self.users.list_all():
             link = links.get(int(row["id"]))
@@ -124,6 +125,7 @@ class LoginLinkService:
                 "is_reviewer": bool(row["is_reviewer"]),
                 "is_judge": bool(row["is_judge"]),
                 "roles": UserRepository.roles_of(row),
+                "watch_parties": in_parties.get(int(row["id"]), 0),     # in how many watch parties they hold a role
                 "link": None if not link else {
                     "state": "expired" if link["expired"] else "active",
                     "expires_at": to_iso(link["expires_at"]),

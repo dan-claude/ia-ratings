@@ -4,6 +4,7 @@ from flask import Blueprint, current_app, jsonify, request
 from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 
+from ..access import public
 from ..auth_session import end_session, start_session
 
 logger = logging.getLogger(__name__)
@@ -28,18 +29,21 @@ def dev_url():
 
 
 @auth_bp.post("/api/auth/logout")
+@public
 def logout():
     end_session()  # also deletes the server-side session, so a copied cookie stops working
     return jsonify({"ok": True})
 
 
 @auth_bp.get("/api/auth/options")
+@public
 def options():
     """What the signed-out page may offer: the email form only if emailing a link can work."""
     return jsonify({"email_link": current_app.services["email_links"].status(dev_url())["configured"]})
 
 
 @auth_bp.post("/api/auth/request-link")
+@public
 @limiter.limit("5 per minute; 20 per hour")
 def request_link():
     """Self-service: email a one-time link to this address if it belongs to an invited person.
@@ -57,6 +61,7 @@ def request_link():
 
 
 @auth_bp.post("/api/auth/signin")
+@public
 @limiter.limit("10 per minute; 50 per hour")
 def signin():
     """Sign in with a magic link's secret (the client sends the token from the link's fragment

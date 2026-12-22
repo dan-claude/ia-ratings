@@ -11,6 +11,7 @@ EXPECTED_TABLES = {
     "schema_migrations", "users", "login_links", "user_sessions",
     "films", "assignments", "ratings", "rating_scores",
     "email_login_tokens", "notifications", "admin_backup_settings", "settings",
+    "parties", "memberships", "finalists",
 }
 
 
@@ -21,14 +22,16 @@ def tables(db):
 def test_fresh_database_has_exactly_the_baseline_tables(tmp_path):
     db = Database(str(tmp_path / "n.db"))
     assert tables(db) == EXPECTED_TABLES
-    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == SCHEMA_VERSION == 9
-    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == SCHEMA_VERSION == 10
+    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
 
 def test_no_seed_data(tmp_path):
     db = Database(str(tmp_path / "n.db"))
-    for t in EXPECTED_TABLES - {"schema_migrations"}:
+    for t in EXPECTED_TABLES - {"schema_migrations", "parties"}:
         assert db.fetchone(f"SELECT COUNT(*) AS n FROM {t}")["n"] == 0
+    # (the one row there is: the main contest, party 1)
+    assert [tuple(r) for r in db.fetchall("SELECT id, name, status, member_cap FROM parties")] == [(1, "Main contest", "open", None)]
 
 
 def test_reopening_is_a_no_op(tmp_path):
@@ -36,22 +39,23 @@ def test_reopening_is_a_no_op(tmp_path):
     Database(path)
     db = Database(path)
     assert tables(db) == EXPECTED_TABLES
-    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 9
+    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 10
 
 
 def test_users_have_the_three_independent_role_flags(tmp_path):
     db = Database(str(tmp_path / "n.db"))
     cols = {r["name"] for r in db.fetchall("PRAGMA table_info(users)")}
-    assert {"email", "password_hash", "is_admin", "is_reviewer", "is_judge", "created_at"} <= cols
-    assert not cols & {"ia_username", "github_id", "github_username"}
+    assert {"email", "password_hash", "is_admin", "last_party_id", "created_at"} <= cols
+    assert not cols & {"ia_username", "github_id", "github_username", "is_reviewer", "is_judge"}   # (roles are memberships now)
+    m = {r["name"] for r in db.fetchall("PRAGMA table_info(memberships)")}
+    assert m == {"party_id", "user_id", "role", "created_at"}
 
 
 def test_films_have_the_spreadsheet_fields_and_no_collection(tmp_path):
     db = Database(str(tmp_path / "n.db"))
     cols = {r["name"] for r in db.fetchall("PRAGMA table_info(films)")}
-    assert {"ia_identifier", "title", "creator", "description", "public_domain_works", "ai_disclosure",
-            "in_judges_pool"} <= cols
-    assert not cols & {"collection", "mediatype", "metadata_json"}
+    assert {"ia_identifier", "title", "creator", "description", "public_domain_works", "ai_disclosure"} <= cols
+    assert not cols & {"collection", "mediatype", "metadata_json", "in_judges_pool", "added_by_hand"}   # (finalists are a table now)
 
 
 # ---- the old app's databases are refused ---------------------------------------------------
@@ -105,7 +109,7 @@ def test_a_newer_schema_version_is_refused(tmp_path):
     path = str(tmp_path / "n.db")
     db = Database(path)
     conn = db.connect()
-    conn.execute("INSERT INTO schema_migrations (version) VALUES (10)")      # written by newer code
+    conn.execute("INSERT INTO schema_migrations (version) VALUES (11)")      # written by newer code
     conn.commit(); conn.close()
     with pytest.raises(LegacyDatabaseError):
         Database(path)
@@ -124,9 +128,9 @@ def test_a_version_1_database_is_upgraded_in_place_keeping_its_data(tmp_path):
     db = Database(path)
     assert tables(db) == EXPECTED_TABLES
     assert db.fetchone("SELECT email FROM users")["email"] == "keep@example.com"
-    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 9
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 10
     Database(path)                                         # and a second start changes nothing
-    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 9
+    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 10
 
 
 def test_the_app_refuses_to_start_on_an_old_database(monkeypatch, tmp_path):
@@ -151,17 +155,19 @@ def test_constraints_reject_bad_rows(app):
     _, uid = make_user(app, "a@example.com")
     fid = seed_film(app, "f1")
     conn = app.db.connect()
-    conn.execute("INSERT INTO ratings (user_id, film_id) VALUES (?, ?)", (uid, fid))
+    conn.execute("INSERT INTO ratings (party_id, user_id, film_id) VALUES (1, ?, ?)", (uid, fid))
     bad = [
         "INSERT INTO rating_scores (rating_id, category, score) VALUES (1, 'appeal', 0)",
         "INSERT INTO rating_scores (rating_id, category, score) VALUES (1, 'appeal', 11)",
-        f"INSERT INTO ratings (user_id, film_id) VALUES ({uid}, {fid})",                                 # one per person per film
-        f"INSERT INTO ratings (user_id, film_id, comment) VALUES ({uid}, {fid + 1}, '{'x' * 1001}')",   # too long (and no such film)
-        f"INSERT INTO assignments (user_id, film_id, status) VALUES ({uid}, {fid}, 'done')",
+        f"INSERT INTO ratings (party_id, user_id, film_id) VALUES (1, {uid}, {fid})",                    # one per person per film per place
+        f"INSERT INTO ratings (party_id, user_id, film_id, comment) VALUES (1, {uid}, {fid + 1}, '{'x' * 1001}')",   # too long (and no such film)
+        f"INSERT INTO assignments (party_id, user_id, film_id, status) VALUES (1, {uid}, {fid}, 'done')",
         "INSERT INTO films (ia_identifier) VALUES ('f1')",                                                 # unique identifier
-        f"INSERT INTO assignments (user_id, film_id, round) VALUES ({uid}, {fid}, 'finals')",
-        "INSERT INTO users (email, is_judge) VALUES ('z@example.com', 2)",
-        "INSERT INTO assignments (user_id, film_id) VALUES (999, 1)",                                      # foreign key
+        f"INSERT INTO assignments (party_id, user_id, film_id, round) VALUES (1, {uid}, {fid}, 'finals')",
+        "INSERT INTO users (email, is_admin) VALUES ('z@example.com', 2)",
+        "INSERT INTO assignments (party_id, user_id, film_id) VALUES (1, 999, 1)",                          # foreign key
+        f"INSERT INTO assignments (party_id, user_id, film_id) VALUES (99, {uid}, {fid})",                  # no such place
+        f"INSERT INTO memberships (party_id, user_id, role) VALUES (1, {uid}, 'owner')",                    # not a role
     ]
     for sql in bad:
         with pytest.raises(sqlite3.IntegrityError):

@@ -17,7 +17,7 @@ class Resp:
         return self._body
 
 
-def plain_builder(user, link, expires_at):
+def plain_builder(party_id, user, link, expires_at):
     """A stand-in email: the person's address and their own link."""
     return (f"Hello {user['email']}", f"Your link: {link}\nValid until {expires_at}", f"<p>{link}</p>")
 
@@ -26,7 +26,7 @@ def plain_builder(user, link, expires_at):
 def n(mail):
     """(app, fake Resend, admin client, notification service) with a builder for every kind."""
     app, fake, admin = mail
-    svc = app.services["notifications"]
+    svc = app.services["notifications"].for_party(1)
     for kind in ("reviewers_ready", "all_reviewed", "judges_ready", "judges_done"):
         svc.register(kind, plain_builder)
     return app, fake, admin, svc
@@ -280,7 +280,7 @@ def test_every_failure_is_written_to_the_log_with_its_reason(n, caplog):
 def test_failures_that_are_not_resends_are_logged_too(mail, caplog):
     app, fake, admin = mail
     reviewers(app, count=1)
-    svc = app.services["notifications"]
+    svc = app.services["notifications"].for_party(1)
     svc.builders.pop("reviewers_ready")
     with caplog.at_level("INFO"):
         svc.queue("reviewers_ready"); svc.wait_idle()
@@ -298,7 +298,7 @@ def test_a_success_is_logged_without_the_address(n, caplog):
 def test_a_kind_without_an_email_defined_fails_with_that_reason(mail):
     app, fake, admin = mail
     reviewers(app, count=1)
-    svc = app.services["notifications"]
+    svc = app.services["notifications"].for_party(1)
     svc.builders.pop("reviewers_ready")                                                     # (the real one is registered at startup)
     svc.queue("reviewers_ready")
     svc.wait_idle()
@@ -310,10 +310,10 @@ def test_a_bug_in_one_email_does_not_stop_the_rest(n):
     app, fake, admin, svc = n
     reviewers(app, count=3)
 
-    def flaky(user, link, expires_at):
+    def flaky(party_id, user, link, expires_at):
         if user["email"] == "rev1@example.org":
             raise RuntimeError("boom")
-        return plain_builder(user, link, expires_at)
+        return plain_builder(party_id, user, link, expires_at)
 
     svc.register("reviewers_ready", flaky)
     svc.queue("reviewers_ready")
@@ -328,7 +328,7 @@ def test_a_bug_in_one_email_does_not_stop_the_rest(n):
 def test_waiting_emails_are_picked_up_again_at_startup(n):
     app, fake, admin, svc = n
     people = reviewers(app, count=2)
-    app.repos["notifications"].queue("reviewers_ready", [u for _, u in people])           # queued, but the app "stopped" before sending
+    app.repos["notifications"].queue(1, "reviewers_ready", [u for _, u in people])           # queued, but the app "stopped" before sending
     assert fake.calls == []
     svc.resume()
     svc.wait_idle()
@@ -339,8 +339,8 @@ def test_nothing_is_queued_when_email_is_not_set_up(app):
     reviewers(app, count=1)
     from server.services.email_link_service import EmailNotConfigured
     with pytest.raises(EmailNotConfigured):
-        app.services["notifications"].queue("reviewers_ready")
-    assert app.repos["notifications"].list_all() == []
+        app.services["notifications"].for_party(1).queue("reviewers_ready")
+    assert app.repos["notifications"].list_all(1) == []
 
 
 # ---- the routes --------------------------------------------------------------------------------------
@@ -403,4 +403,4 @@ def test_the_record_is_hidden_from_the_browser_and_backups_and_wiped_by_a_restor
     assert "notifications" not in backup["tables"]
     assert admin.post("/api/admin/db/restore?email=false", json=backup).status_code == 200
     # the record is wiped, then rebuilt only for what the restored data still holds (the films are still handed out)
-    assert [(r["kind"], r["status"]) for r in app.repos["notifications"].list_all()] == [("reviewers_ready", "sent")]
+    assert [(r["kind"], r["status"]) for r in app.repos["notifications"].list_all(1)] == [("reviewers_ready", "sent")]

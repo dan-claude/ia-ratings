@@ -4,12 +4,12 @@ import sqlite3
 from datetime import datetime, timezone
 from flask import Blueprint, jsonify, current_app, Response, session, request
 
+from ..access import site
 from ..auth_session import current_user_id
 from ..db import SCHEMA_VERSION
-from ..repositories.user_repo import ROLE_COLUMNS
-from ..services.distribution_service import DistributionError
-from ..services.ranking_service import PoolError
-from ..services import import_service, restore_report
+from ..repositories.party_repo import MAIN_PARTY_ID
+from ..repositories.user_repo import ROLE_NAMES
+from ..services import backup_upgrade, import_service, restore_report
 from ..services.email_link_service import EmailNotConfigured, EmailThrottled
 from ..services.login_link_service import to_iso
 from ..services.backup_email_service import BackupError
@@ -19,21 +19,9 @@ from .auth import dev_url
 
 admin_bp = Blueprint("admin", __name__)
 
-# ---------------------------------------------------------------------------
-# Auth helper
-# ---------------------------------------------------------------------------
-
-def _require_admin_user():
-    uid = current_user_id()
-    if not uid:
-        return False, (jsonify({"error": "Not logged in"}), 401)
-    users = current_app.repos["users"]
-    row = users.get_by_id(uid)
-    if not row:
-        return False, (jsonify({"error": "Not logged in"}), 401)
-    if not ("is_admin" in row.keys() and bool(row["is_admin"])):
-        return False, (jsonify({"error": "Forbidden"}), 403)
-    return True, None
+# Every route here is for the **site admin** only (`@site`): they act on the whole site (the film set, accounts and
+# sign-in links, the database and its backups). What belongs to one place (the main contest or a watch party) is in
+# routes/party.py.
 
 # ---------------------------------------------------------------------------
 # DB inspection routes  (mirrors tools/print_db.py)
@@ -52,11 +40,9 @@ _HIDDEN_TABLES = HIDDEN_TABLES
 _list_tables = list_tables
 
 @admin_bp.get("/api/admin/db/tables")
+@site
 def db_tables():
     """List all tables with row counts."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     conn = _db_conn()
     try:
         tables = _list_tables(conn)
@@ -69,11 +55,9 @@ def db_tables():
         conn.close()
 
 @admin_bp.get("/api/admin/db/schema")
+@site
 def db_schema():
     """Return CREATE TABLE statements for all user tables."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     conn = _db_conn()
     try:
         tables = _list_tables(conn)
@@ -91,6 +75,7 @@ _ORDER_BY_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*(\s+(ASC|DESC))?$", re.IGNORE
 
 
 @admin_bp.get("/api/admin/db/<table>")
+@site
 def db_table(table: str):
     """
     Dump rows from any table.  Query params:
@@ -101,9 +86,6 @@ def db_table(table: str):
     Note: freeform WHERE is intentionally not supported to prevent SQL injection.
     Use the purpose-built endpoints (e.g. /api/admin/users) for filtered views.
     """
-    ok, err = _require_admin_user()
-    if err:
-        return err
     conn = _db_conn()
     try:
         allowed = set(_list_tables(conn))
@@ -127,7 +109,10 @@ def db_table(table: str):
                 "FROM films"
             )
         elif table == "users":
-            base = "SELECT id, email, is_admin, is_reviewer, is_judge, created_at FROM users"
+            base = ("SELECT u.id, u.email, u.is_admin, "
+                    "EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.party_id = 1 AND m.role = 'reviewer') AS is_reviewer, "
+                    "EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.party_id = 1 AND m.role = 'judge') AS is_judge, "
+                    "u.last_party_id, u.created_at FROM users u")
         else:
             base = f"SELECT * FROM {table}"
 
@@ -152,14 +137,12 @@ def db_table(table: str):
 # ---------------------------------------------------------------------------
 
 @admin_bp.get("/api/admin/users")
+@site
 def list_users():
     """Every user with their roles and the state of their sign-in link (none / active / expired)."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     users = current_app.services["links"].list_users()
     emailed = current_app.repos["email_tokens"].latest_states()
-    sent = current_app.services["notifications"].by_user()
+    sent = current_app.services["notifications"].for_party(MAIN_PARTY_ID).by_user()
     for u in users:
         e = emailed.get(u["id"])
         u["email_link"] = None if not e else {"state": e["state"], "sent_at": to_iso(e["sent_at"])}
@@ -168,6 +151,7 @@ def list_users():
 
 
 @admin_bp.post("/api/admin/users")
+@site
 def invite_user():
     """Add a person: create their account (with roles). **By default nothing else happens**: no link and no
     email (reviewers are emailed when the films are handed out, judges when the pool is confirmed).
@@ -175,14 +159,11 @@ def invite_user():
     for the admin to pass on (`expires_at` sets how long it works); `"send_email": true` emails the person a
     one-time link instead. The account exists either way: if the email can't be sent the response says
     so (`email.sent` false, with the reason) and "Email link" can be tried again."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     data = request.get_json(silent=True) or {}
     roles = data.get("roles", [])
     if not isinstance(roles, list) or not all(isinstance(r, str) for r in roles):
         return jsonify({"error": "roles must be a list of role names"}), 400
-    unknown = [r for r in roles if r not in ROLE_COLUMNS]
+    unknown = [r for r in roles if r not in ROLE_NAMES]
     if unknown:
         return jsonify({"error": f"Unknown role: {unknown[0]}"}), 400
     email = data.get("email")
@@ -228,12 +209,10 @@ def _send_link(user_id: int, kind: str) -> dict:
 
 
 @admin_bp.post("/api/admin/users/<int:user_id>/email-link")
+@site
 def email_link(user_id: int):
     """Email the person a fresh one-time link (valid 7 days, works once). Doesn't touch their
     existing link or logins. 404 no such user, 409 email not set up, 429 too soon, 502 not sent."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     if not current_app.repos["users"].get_by_id(user_id):
         return jsonify({"error": "User not found"}), 404
     res = _send_link(user_id, "link")
@@ -242,55 +221,21 @@ def email_link(user_id: int):
     return jsonify({"error": res["error"]}), res["status"]
 
 
-@admin_bp.get("/api/admin/notifications")
-def notifications_status():
-    """The automatic emails and how each went: per kind, how many are waiting / sent / failed and, per
-    person, the status with Resend's reason for a failure. `configured` says whether sending can work."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    return jsonify({"configured": current_app.services["email_links"].status(dev_url())["configured"],
-                    "kinds": current_app.services["notifications"].status()})
-
-
-@admin_bp.post("/api/admin/notifications/<kind>/send")
-def notifications_send(kind: str):
-    """Send, or send again, the automatic emails of one kind: `{"only": "unsent" | "failed" | "all",
-    "user_ids"?: [..]}` (default "unsent": everyone who has none yet). They are queued and sent in the
-    background; the status route shows progress. 409 if email isn't set up."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    data = request.get_json(silent=True) or {}
-    try:
-        queued = current_app.services["notifications"].queue(
-            kind, data.get("only", "unsent"), data.get("user_ids"), dev_url())
-    except EmailNotConfigured as exc:
-        return jsonify({"error": str(exc), "code": "email_not_configured"}), 409
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    current_app.logger.info("admin.notifications.send user_id=%s kind=%s only=%s queued=%s",
-                            session.get("user_id"), kind, data.get("only", "unsent"), queued)
-    return jsonify({"ok": True, "kind": kind, "queued": queued})
 
 
 @admin_bp.get("/api/admin/backup-email")
+@site
 def backup_email_get():
     """The calling admin's own emailed-backup settings (never the password or the key it makes)."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     return jsonify(current_app.services["backup_email"].get(current_user_id()))
 
 
 @admin_bp.put("/api/admin/backup-email")
+@site
 def backup_email_put():
     """Change the calling admin's emailed-backup settings: `{"enabled": bool, "frequency": "daily"|"weekly",
     "password": "..."}`, each optional. Turning it on needs a password (this request or an earlier one). The password
     is never stored, only a key derived from it. 400 bad value, 409 `no_password`."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return jsonify({"error": "Request body must be a JSON object"}), 400
@@ -307,12 +252,10 @@ def backup_email_put():
 
 
 @admin_bp.post("/api/admin/backup-email/send")
+@site
 def backup_email_send():
     """Email the calling admin a backup now (the encrypted file is attached). 409 `email_not_configured` /
     `no_password`, 502 if Resend refuses or can't be reached."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     try:
         result = current_app.services["backup_email"].send_now(current_user_id())
     except BackupError as exc:
@@ -323,44 +266,19 @@ def backup_email_send():
     return jsonify({"ok": True, **result, "settings": current_app.services["backup_email"].get(current_user_id())})
 
 
-@admin_bp.get("/api/admin/settings")
-def settings_get():
-    """The site-wide settings (`finalist_count`, ...) with their current values."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    return jsonify(current_app.services["settings"].get())
-
-
-@admin_bp.put("/api/admin/settings")
-def settings_put():
-    """Change settings: `{"finalist_count": 20}`, each optional. 400 for an unknown setting or a bad value."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        result = current_app.services["settings"].update(request.get_json(silent=True))
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    current_app.logger.info("admin.settings.saved user_id=%s settings=%s", session.get("user_id"), result)
-    return jsonify(result)
 
 
 @admin_bp.get("/api/admin/email")
+@site
 def email_status():
     """Whether emailing works here (no secrets): configured, the sender address, what is missing."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     return jsonify(current_app.services["email_links"].status(dev_url()))
 
 
 @admin_bp.post("/api/admin/email/test")
+@site
 def email_test():
     """Send a test message (no link) to the admin's own address, to check the Resend setup."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     me = current_app.repos["users"].get_by_id(current_user_id())
     try:
         res = current_app.services["email_links"].send_test(me["email"])
@@ -372,12 +290,10 @@ def email_test():
 
 
 @admin_bp.post("/api/admin/users/<int:user_id>/login-link")
+@site
 def new_login_link(user_id: int):
     """A new sign-in link for a user. The old link stops working and the person is logged out
     everywhere (except the admin's own current login, when it is their own link)."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     data = request.get_json(silent=True) or {}
     try:
         link = current_app.services["links"].reissue(user_id, data.get("expires_at"), _own_sid(user_id))
@@ -390,11 +306,9 @@ def new_login_link(user_id: int):
 
 
 @admin_bp.put("/api/admin/users/<int:user_id>/login-link")
+@site
 def change_login_link_expiry(user_id: int):
     """Change the expiry of the user's active link."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     data = request.get_json(silent=True) or {}
     try:
         expires_at = current_app.services["links"].change_expiry(user_id, data.get("expires_at"))
@@ -406,11 +320,9 @@ def change_login_link_expiry(user_id: int):
 
 
 @admin_bp.delete("/api/admin/users/<int:user_id>/login-link")
+@site
 def cancel_login_link(user_id: int):
     """Cancel the user's link and end their current logins."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     try:
         current_app.services["links"].cancel(user_id, _own_sid(user_id))
     except LookupError as exc:
@@ -425,17 +337,15 @@ def _own_sid(target_user_id: int):
 
 
 @admin_bp.put("/api/admin/users/<int:user_id>/roles")
+@site
 def set_roles(user_id: int):
     """Set a user's roles to exactly the given list (checkboxes in the admin UI)."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     data = request.get_json(silent=True) or {}
     roles = data.get("roles")
     if not isinstance(roles, list) or not all(isinstance(r, str) for r in roles):
         return jsonify({"error": "roles must be a list of role names"}), 400
     users = current_app.repos["users"]
-    unknown = [r for r in roles if r not in ROLE_COLUMNS]
+    unknown = [r for r in roles if r not in ROLE_NAMES]
     if unknown:
         return jsonify({"error": f"Unknown role: {unknown[0]}"}), 400
     row = users.get_by_id(user_id)
@@ -454,8 +364,11 @@ def set_roles(user_id: int):
 # Tables in dependency order for restore (parents before children).
 # (schema_migrations is not restored: the schema version belongs to the running code.)
 _RESTORE_ORDER = [
+    "parties",
     "users",
     "films",
+    "memberships",
+    "finalists",
     "assignments",
     "ratings",
     "rating_scores",
@@ -464,16 +377,17 @@ _RESTORE_ORDER = [
 
 # Tables that point at users and/or films: restoring either of those without also
 # restoring these would leave rows attached to the wrong people or films.
-_DEPENDENT_TABLES = ("assignments", "ratings", "rating_scores")
+_DEPENDENT_TABLES = ("memberships", "finalists", "assignments", "ratings", "rating_scores")
+
+# Tables with a `party_id`: after a restore, rows of a party the restored data doesn't have are removed.
+_PARTY_TABLES = ("memberships", "finalists", "assignments", "ratings", "settings")
 
 
 
 @admin_bp.get("/api/admin/db/backup")
+@site
 def db_backup():
     """Export the entire database as a versioned JSON file."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     backup = build_backup(current_app.db)
     filename = f"ia_ratings_backup_{backup['exported_at'].replace(':', '-')}.json"
     return Response(
@@ -484,6 +398,7 @@ def db_backup():
 
 
 @admin_bp.post("/api/admin/db/restore")
+@site
 def db_restore():
     """
     Restore the database from a backup JSON produced by /api/admin/db/backup.
@@ -493,9 +408,6 @@ def db_restore():
     whose scores went back, who no longer has an account, the judges' pool) and, unless `?email=false`, emails
     everyone with a role a fresh sign-in link and the part of that which concerns them.
     """
-    ok, err = _require_admin_user()
-    if err:
-        return err
     wants_email = request.args.get("email", "true").strip().lower() not in ("0", "false", "no", "off")
 
     backup = request.get_json(silent=True)
@@ -516,10 +428,12 @@ def db_restore():
     tables_data = backup.get("tables")
     if not isinstance(tables_data, dict):
         return jsonify({"error": "Invalid backup: 'tables' must be an object"}), 400
-    for table in _RESTORE_ORDER:
+    for table in (*_RESTORE_ORDER, "users", "films"):
         rows = tables_data.get(table)
         if rows is not None and (not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows)):
             return jsonify({"error": f"Invalid backup: table '{table}' must be a list of row objects"}), 400
+    # A backup from before watch parties holds the main contest's roles and finalists in columns: read it in today's layout.
+    tables_data = backup_upgrade.upgrade_tables(tables_data, backup["schema_version"])
 
     # A restore replaces the users table, so ids can end up belonging to different people.
     # Every login session is therefore revoked; the admin doing the restore keeps theirs
@@ -543,7 +457,7 @@ def db_restore():
                 conn.execute("DELETE FROM user_sessions")
                 conn.execute("DELETE FROM login_links")  # they point at user ids, which the restore replaces
                 conn.execute("DELETE FROM email_login_tokens")
-                conn.execute("DELETE FROM notifications")          # they point at user ids too
+                conn.execute("DELETE FROM notifications")          # they point at user ids too (and parties)
                 conn.execute("DELETE FROM admin_backup_settings")  # and so do the emailed-backup settings
                 # A backup that replaces users or films but lacks a dependent table would leave
                 # that table's rows attached to the wrong people or films.
@@ -586,6 +500,14 @@ def db_restore():
                             (table, max(ids)),
                         )
                     restored[table] = len(rows)
+                # The main contest is always there; rows of a party the restored data doesn't have are dropped, and so is
+                # a "last place" that no longer exists.
+                conn.execute("INSERT OR IGNORE INTO parties (id, name, status, member_cap) VALUES (1, 'Main contest', 'open', NULL)")
+                for table in _PARTY_TABLES:
+                    if table == "ratings":
+                        conn.execute("DELETE FROM rating_scores WHERE rating_id IN (SELECT id FROM ratings WHERE party_id NOT IN (SELECT id FROM parties))")
+                    conn.execute(f"DELETE FROM {table} WHERE party_id NOT IN (SELECT id FROM parties)")
+                conn.execute("UPDATE users SET last_party_id = NULL WHERE last_party_id IS NOT NULL AND last_party_id NOT IN (SELECT id FROM parties)")
                 if backup["schema_version"] < 3 and tables_data.get("ratings"):
                     # Backups made before schema version 3 have no `round` on ratings: each rating takes
                     # the round of the assignment it was made under (the same fill-in the migration does).
@@ -655,250 +577,6 @@ def _after_restore(conn, before: dict, exported_at, kept_email, wants_email: boo
     return report, emails
 
 
-# ---------------------------------------------------------------------------
-# Handing films out to reviewers, and progress
-# ---------------------------------------------------------------------------
-
-@admin_bp.get("/api/admin/progress")
-def progress():
-    """How far reviewing has got: overall counter, one row per person, one row per film."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    return jsonify(current_app.services["distribution"].progress())
-
-
-# Everything that announces something the distribution made: forgotten when the distribution is reset.
-_ALL_NOTIFICATIONS = ("reviewers_ready", "all_reviewed", "judges_ready", "judges_done")
-
-
-@admin_bp.post("/api/admin/distribute")
-def distribute():
-    """Give every film to two different reviewers, chosen at random. Runs once (409 if films
-    have already been handed out; reset first). It sends nothing: the reviewers' "films are ready" emails are
-    sent separately (`POST /api/admin/notifications/reviewers_ready/send`)."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        result = current_app.services["distribution"].distribute()
-    except DistributionError as exc:
-        return jsonify({"error": str(exc), "code": exc.code}), 409
-    current_app.logger.warning("admin.distribute user_id=%s result=%s", session.get("user_id"), result)
-    return jsonify({"ok": True, **result})
-
-
-@admin_bp.post("/api/admin/distribute/reset")
-def distribute_reset():
-    """**Destructive.** Delete every assignment and every rating, and clear the judges' pool, so
-    the films can be handed out again. Body `{"confirm": "RESET"}`."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    data = request.get_json(silent=True) or {}
-    if data.get("confirm") != "RESET":
-        return jsonify({"error": 'Send {"confirm": "RESET"} to reset the distribution'}), 400
-    deleted = current_app.services["distribution"].reset()
-    current_app.services["notifications"].reset(_ALL_NOTIFICATIONS)
-    current_app.logger.warning("admin.distribute.reset user_id=%s deleted=%s", session.get("user_id"), deleted)
-    return jsonify({"ok": True, "deleted": deleted})
-
-
-@admin_bp.post("/api/admin/assignments")
-def assign_film():
-    """Hand one film to one reviewer or judge by hand: `{"user_id": 3, "identifier": "film-a"}`."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    data = request.get_json(silent=True) or {}
-    user_id, identifier = data.get("user_id"), data.get("identifier")
-    if isinstance(user_id, bool) or not isinstance(user_id, int) or not isinstance(identifier, str):
-        return jsonify({"error": "user_id (number) and identifier (text) are required"}), 400
-    try:
-        added = current_app.services["distribution"].assign(user_id, identifier)
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    except LookupError as exc:
-        return jsonify({"error": str(exc)}), 404
-    return jsonify({"ok": True, "added": added}), 201 if added else 200
-
-
-@admin_bp.delete("/api/admin/assignments/<int:user_id>/<identifier>")
-def unassign_film(user_id: int, identifier: str):
-    """Take a film off a person's list (not once they have rated it: ratings are final). A person who
-    holds the film in both rounds needs `?round=reviewers|judges` to say which."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        outcome = current_app.services["distribution"].unassign(user_id, identifier, request.args.get("round"))
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    except LookupError as exc:
-        return jsonify({"error": str(exc)}), 404
-    if outcome == "ambiguous":
-        return jsonify({"error": "That person holds this film in both rounds: add ?round=reviewers or ?round=judges"}), 400
-    if outcome == "missing":
-        return jsonify({"error": "That film is not assigned to that person"}), 404
-    if outcome == "rated":
-        return jsonify({"error": "They have already rated this film, so it can't be taken away"}), 409
-    return jsonify({"ok": True})
-
-
-# ---------------------------------------------------------------------------
-# Rankings and the judges' pool
-# ---------------------------------------------------------------------------
-
-def _pool_error(exc: PoolError):
-    return jsonify({"error": str(exc), "code": exc.code, **exc.extra}), 409
-
-
-@admin_bp.get("/api/admin/rankings")
-def rankings():
-    """Every film with its reviewers' average score (highest first) and all its details."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    films = [{k: v for k, v in r.items() if k != "id"} for r in current_app.services["ranking"].rankings()]
-    return jsonify({"films": films, "overall": current_app.services["distribution"].progress()["overall"]})
-
-
-@admin_bp.get("/api/admin/rankings.csv")
-def rankings_csv():
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    return Response(
-        current_app.services["ranking"].rankings_csv(),
-        mimetype="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="rankings.csv"'},
-    )
-
-
-@admin_bp.get("/api/admin/judges-pool")
-def judges_pool():
-    """The current judges' pool (ranked, with averages) and each judge's progress on it."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    status = current_app.services["ranking"].pool_status()
-    status["films"] = [{k: v for k, v in r.items() if k != "id"} for r in status["films"]]
-    return jsonify(status)
-
-
-@admin_bp.get("/api/admin/judges-pool/results")
-def judges_pool_results():
-    """The pool films ranked by the judges' own average score (ratings submitted so far), with the
-    reviewers' average beside it. Admin only; judges never see this. 409 `no_pool` before the pool is set."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        data = current_app.services["ranking"].judge_rankings()
-    except PoolError as exc:
-        return _pool_error(exc)
-    data["films"] = [{k: v for k, v in r.items() if k != "id"} for r in data["films"]]
-    return jsonify(data)
-
-
-@admin_bp.get("/api/admin/judges-pool/results.csv")
-def judges_pool_results_csv():
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        text = current_app.services["ranking"].judge_rankings_csv()
-    except PoolError as exc:
-        return _pool_error(exc)
-    return Response(text, mimetype="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": 'attachment; filename="judges_results.csv"'})
-
-
-@admin_bp.get("/api/admin/judges-pool/preview")
-def judges_pool_preview():
-    """The ranked list a pool of `count` films (default 20) would be, with the tie check.
-    Changes nothing. 409 `reviews_missing` until every film has both of its reviews."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    raw = request.args.get("count")
-    try:
-        count = None if raw is None else int(raw)
-        preview = current_app.services["ranking"].preview(count)
-    except PoolError as exc:
-        return _pool_error(exc)
-    except ValueError:
-        return jsonify({"error": "count must be a whole number between 1 and the number of films"}), 400
-    preview["films"] = [{k: v for k, v in r.items() if k != "id"} for r in preview["films"]]
-    return jsonify(preview)
-
-
-@admin_bp.post("/api/admin/judges-pool")
-def confirm_judges_pool():
-    """Confirm the finalists: the top `count` films, less any in `remove` and plus any in `add` (identifiers).
-    Same checks as the preview, plus: no tie at the cut-off, and no finalists yet. It closes the reviewing round
-    but gives the films to no judge and sends no email (`.../assign` and the notifications routes do those)."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    data = request.get_json(silent=True) or {}
-    try:
-        result = current_app.services["ranking"].confirm(data.get("count"), data.get("add"), data.get("remove"))
-    except PoolError as exc:
-        return _pool_error(exc)
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    current_app.logger.warning("admin.judges_pool.confirmed user_id=%s result=%s", session.get("user_id"), result)
-    return jsonify({"ok": True, **result}), 201
-
-
-@admin_bp.patch("/api/admin/judges-pool")
-def edit_judges_pool():
-    """Add films to the confirmed finalists by hand and/or take films out: `{"add": [identifiers], "remove": [identifiers]}`,
-    each optional. Only until the finalists are given to the judges (409 `finalists_given`); 409 `no_pool` when there
-    are none. 400 for a bad list, an unknown film, removing a film that isn't a finalist or removing them all."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    data = request.get_json(silent=True) or {}
-    try:
-        result = current_app.services["ranking"].edit_finalists(data.get("add"), data.get("remove"))
-    except PoolError as exc:
-        return _pool_error(exc)
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    current_app.logger.warning("admin.judges_pool.edited user_id=%s result=%s", session.get("user_id"), result)
-    return jsonify({"ok": True, **result})
-
-
-@admin_bp.post("/api/admin/judges-pool/assign")
-def assign_judges_pool():
-    """Give every finalist to every judge (idempotent: run it again for judges added later). Sends nothing:
-    the judges' email is sent separately (`POST /api/admin/notifications/judges_ready/send`)."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        result = current_app.services["ranking"].assign_pool()
-    except PoolError as exc:
-        return _pool_error(exc)
-    return jsonify({"ok": True, **result})
-
-
-@admin_bp.delete("/api/admin/judges-pool")
-def clear_judges_pool():
-    """Clear the pool and the judges' unrated pool assignments so it can be chosen again.
-    409 `judges_have_rated` once a judge has rated a pool film."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        result = current_app.services["ranking"].clear_pool()
-    except PoolError as exc:
-        return _pool_error(exc)
-    current_app.services["notifications"].reset(("judges_ready", "judges_done"))
-    current_app.logger.warning("admin.judges_pool.cleared user_id=%s", session.get("user_id"))
-    return jsonify({"ok": True, **result})
 
 
 # ---------------------------------------------------------------------------
@@ -913,44 +591,42 @@ def _job_status_payload() -> dict:
 
 
 @admin_bp.get("/api/admin/jobs/status")
+@site
 def job_status():
     """Progress of the background job (currently only the title lookup after an import)."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     return jsonify(_job_status_payload())
 
 
 @admin_bp.post("/api/admin/films/lengths")
+@site
 def look_up_lengths():
     """Look up the running time of every film that has none, from archive.org, in the background (the status is
     on `GET /api/admin/jobs/status`, `kind: "lengths"`). 409 while another background job runs."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     result = current_app.services["import"].start_length_lookup()
     if result["films"] and not result["started"]:
         return jsonify({"error": "Wait for the running background job to finish first"}), 409
     return jsonify({"ok": True, **result})
 
 
+# Everything that announces something the distribution made: forgotten when the database is emptied.
+_ALL_NOTIFICATIONS = ("reviewers_ready", "all_reviewed", "judges_ready", "judges_done")
+
+
 @admin_bp.post("/api/admin/db/empty")
+@site
 def empty_db():
     """Delete all films, assignments and ratings (users are kept).
 
     DESTRUCTIVE. The body must be {"confirm": "EMPTY"} so a stray request can't
     wipe the data. Refused while a background job is running.
     """
-    ok, err = _require_admin_user()
-    if err:
-        return err
     data = request.get_json(silent=True) or {}
     if data.get("confirm") != "EMPTY":
         return jsonify({"error": 'Send {"confirm": "EMPTY"} to empty the database'}), 400
     if current_app.services["jobs"].is_running():
         return jsonify({"error": "Wait for the running background job to finish first"}), 409
     deleted = current_app.repos["films"].delete_all_with_ratings()
-    current_app.services["notifications"].reset(_ALL_NOTIFICATIONS)
+    current_app.services["notifications"].reset_everywhere(_ALL_NOTIFICATIONS)
     current_app.logger.warning("admin.db.emptied user_id=%s deleted=%s", session.get("user_id"), deleted)
     return jsonify({"ok": True, "deleted": deleted})
 
@@ -967,11 +643,9 @@ def _parse_import_request(data: dict):
 
 
 @admin_bp.post("/api/admin/import/preview")
+@site
 def import_preview():
     """Read a CSV and suggest a column mapping. Saves nothing."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     data = request.get_json(silent=True) or {}
     try:
         headers, rows = import_service.parse_csv(data.get("csv_text") or "")
@@ -986,11 +660,9 @@ def import_preview():
 
 
 @admin_bp.post("/api/admin/import")
+@site
 def import_films():
     """Import films from a CSV using a column mapping; `dry_run` only reports what would happen."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
     data = request.get_json(silent=True) or {}
     dry_run = bool(data.get("dry_run"))
     on_existing = data.get("on_existing")
@@ -1017,105 +689,3 @@ def import_films():
     return jsonify({"ok": True, "result": result, "summary": summary, "skipped": skipped})
 
 
-# ---------------------------------------------------------------------------
-# Results: the films and every rating as tables, each with a CSV of what is shown
-# ---------------------------------------------------------------------------
-
-def _csv_response(text: str, filename: str):
-    return Response(text, mimetype="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})
-
-
-def _int_arg(name: str, default=None):
-    raw = request.args.get(name)
-    if raw is None or raw == "":
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        raise ValueError(f"{name} must be a whole number")
-
-
-def _ratings_args(paged: bool) -> dict:
-    """The filters of the ratings table from the query string (ValueError if one is bad)."""
-    args = {
-        "person": _int_arg("person"),
-        "round": request.args.get("round") or None,
-        "q": request.args.get("q", ""),
-        "has_comment": request.args.get("has_comment", "").lower() in ("1", "true", "yes"),
-        "sort": request.args.get("sort", "updated"),
-        "direction": request.args.get("dir", "desc"),
-    }
-    if paged:
-        args["limit"] = _int_arg("limit", 50)
-        args["offset"] = _int_arg("offset", 0)
-    return args
-
-
-@admin_bp.get("/api/admin/results/films")
-def results_films():
-    """Every film with its reviewers' averages (per category and in total): `?q=` (title, creator or identifier),
-    `?sort=rank|title|creator|reviews|aesthetic|sound|appeal|total`, `?dir=asc|desc`."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        return jsonify(current_app.services["ranking"].results_films(
-            request.args.get("q", ""), request.args.get("sort", "rank"), request.args.get("dir")))
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-
-
-@admin_bp.get("/api/admin/results/films.csv")
-def results_films_csv():
-    """The films table as a CSV, with the same filter and order."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        text = current_app.services["ranking"].results_films_csv(
-            request.args.get("q", ""), request.args.get("sort", "rank"), request.args.get("dir"))
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    return _csv_response(text, "results_films.csv")
-
-
-@admin_bp.get("/api/admin/results/ratings")
-def results_ratings():
-    """Every rating, one page at a time: `?person=<user id>`, `?round=reviewers|judges`, `?q=` (film, person or
-    comment), `?has_comment=1`, `?sort=updated|created|person|round|film|total|aesthetic|sound|appeal`,
-    `?dir=asc|desc`, `?limit=` (1-200, default 50), `?offset=`."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        return jsonify(current_app.services["summary"].ratings_table(**_ratings_args(paged=True)))
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-
-
-@admin_bp.get("/api/admin/results/ratings.csv")
-def results_ratings_csv():
-    """The ratings table as a CSV: every rating that matches the filters (not just one page), in the order shown."""
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    try:
-        text = current_app.services["summary"].ratings_table_csv(**_ratings_args(paged=False))
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
-    return _csv_response(text, "results_ratings.csv")
-
-
-@admin_bp.get("/api/admin/ratings.csv")
-def ratings_csv():
-    ok, err = _require_admin_user()
-    if err:
-        return err
-    ss = current_app.services["summary"]
-    csv_text = ss.admin_ratings_csv()
-    return Response(
-        csv_text,
-        mimetype="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="ratings.csv"'},
-    )

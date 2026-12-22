@@ -1,19 +1,31 @@
-"""Site-wide settings the admin can change. Each has a default, so a fresh database needs no rows."""
+"""The settings of one place (the main contest or a watch party). Each has a default, so a new place needs no rows."""
 import json
 
 from ..repositories.settings_repo import SettingsRepository
 
 MAX_FINALISTS = 1000
+MAX_REVIEWS_PER_FILM = 100
+EVERYONE = "everyone"           # reviews_per_film: every reviewer rates every film
 
 DEFAULTS = {
     "finalist_count": 20,           # how many films go on to the judges (the cut-off line is drawn below this many)
     "watch_time_enabled": True,     # show reviewers and judges how much film time they have left
+    "reviews_per_film": 2,          # how many different reviewers get each film: a number, or "everyone"
+    "judging_enabled": True,        # does this place have the judging round (finalists) at all
 }
+
+# The main contest is fixed at two reviewers per film, with judging on (it is how the contest has always run).
+MAIN_FIXED = {"reviews_per_film": 2, "judging_enabled": True}
+
+# Not a setting anyone edits: the number of reviews every film needs, worked out when the films were handed out
+# ("everyone" becomes the number of reviewers then). Removed again when the distribution is reset.
+_NEEDED_KEY = "reviews_needed"
 
 
 class SettingsService:
-    def __init__(self, repo: SettingsRepository):
+    def __init__(self, repo: SettingsRepository, main: bool = False):
         self.repo = repo
+        self.main = main                # True for the main contest, whose reviews per film and judging are fixed
 
     def get(self) -> dict:
         """Every setting with its value (the default where none was saved)."""
@@ -25,6 +37,8 @@ class SettingsService:
                     out[key] = json.loads(stored[key])
                 except ValueError:
                     pass                  # a damaged value falls back to the default
+        if self.main:
+            out.update(MAIN_FIXED)
         return out
 
     def finalist_count(self) -> int:
@@ -35,7 +49,34 @@ class SettingsService:
         value = self.get()["watch_time_enabled"]
         return value if isinstance(value, bool) else DEFAULTS["watch_time_enabled"]
 
-    def update(self, data) -> dict:
+    def judging_enabled(self) -> bool:
+        value = self.get()["judging_enabled"]
+        return value if isinstance(value, bool) else DEFAULTS["judging_enabled"]
+
+    def reviews_per_film(self):
+        """The setting: a whole number, or "everyone" (resolved when the films are handed out)."""
+        value = self.get()["reviews_per_film"]
+        if value == EVERYONE:
+            return EVERYONE
+        return value if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_REVIEWS_PER_FILM else DEFAULTS["reviews_per_film"]
+
+    def reviews_needed(self):
+        """The number worked out when the films were handed out, or None if they haven't been."""
+        raw = self.repo.all().get(_NEEDED_KEY)
+        try:
+            value = json.loads(raw) if raw is not None else None
+        except ValueError:
+            return None
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else None
+
+    def set_reviews_needed(self, n) -> None:
+        """Remember the number of reviews every film needs (None forgets it)."""
+        if n is None:
+            self.repo.delete(_NEEDED_KEY)
+        else:
+            self.repo.set_many({_NEEDED_KEY: json.dumps(int(n))})
+
+    def update(self, data, allow_main_fixed: bool = False) -> dict:
         """Change the given settings (the rest stay). ValueError for an unknown setting or a bad value."""
         if not isinstance(data, dict):
             raise ValueError("Send a JSON object of settings")
@@ -52,5 +93,18 @@ class SettingsService:
             if not isinstance(data["watch_time_enabled"], bool):
                 raise ValueError("watch_time_enabled must be true or false")
             clean["watch_time_enabled"] = data["watch_time_enabled"]
+        if "reviews_per_film" in data:
+            n = data["reviews_per_film"]
+            if n != EVERYONE and (isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_REVIEWS_PER_FILM):
+                raise ValueError(f'reviews_per_film must be a whole number from 1 to {MAX_REVIEWS_PER_FILM}, or "{EVERYONE}"')
+            if self.main and n != MAIN_FIXED["reviews_per_film"]:
+                raise ValueError("The main contest gives every film to 2 reviewers; that can't be changed")
+            clean["reviews_per_film"] = n
+        if "judging_enabled" in data:
+            if not isinstance(data["judging_enabled"], bool):
+                raise ValueError("judging_enabled must be true or false")
+            if self.main and data["judging_enabled"] is not True:
+                raise ValueError("The main contest always has the judging round")
+            clean["judging_enabled"] = data["judging_enabled"]
         self.repo.set_many({k: json.dumps(v) for k, v in clean.items()})
         return self.get()

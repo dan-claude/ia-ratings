@@ -5,7 +5,7 @@ from collections import Counter
 
 import pytest
 
-from server.tests.helpers import all_scores, assign, make_user, seed_film
+from server.tests.helpers import all_scores, assign, make_user, seed_film, set_pool
 
 
 def setup(app, films=10, reviewers=4):
@@ -66,7 +66,8 @@ def test_it_is_random(app):
 def test_the_random_source_can_be_seeded_for_a_repeatable_result(app):
     from server.services.distribution_service import DistributionService
     admin, revs = setup(app, films=12, reviewers=4)
-    svc = lambda seed: DistributionService(app.repos["users"], app.repos["films"], app.repos["assignments"], random.Random(seed))
+    main = app.registry.main
+    svc = lambda seed: DistributionService(app.repos["users"], main.films, main.assignments, main.members, main.settings, random.Random(seed))
     svc(7).distribute()
     a = sorted(rows(app))
     app.repos["assignments"].reset_all()
@@ -119,7 +120,7 @@ def test_reset_needs_confirmation_and_clears_everything(app):
     admin.post("/api/admin/distribute")
     c, uid = revs[0]
     c.post(f"/api/films/{c.get('/api/films/next').get_json()['identifier']}/ratings", json={"scores": all_scores(), "comment": "x"})
-    app.db.connect().execute("UPDATE films SET in_judges_pool = 1 WHERE id = 1").connection.commit()
+    set_pool(app, [app.repos["films"].get_by_id(1)["ia_identifier"]])
     assert admin.post("/api/admin/distribute/reset", json={}).status_code == 400
     assert admin.post("/api/admin/distribute/reset", json={"confirm": "reset"}).status_code == 400
     assert len(rows(app)) == 8

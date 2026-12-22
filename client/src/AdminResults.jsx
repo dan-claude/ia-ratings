@@ -1,6 +1,7 @@
 // Admin -> Results: the films and every rating as tables you can search, sort, filter and download.
 // Each Download CSV link carries the same filters and order as the table on screen.
 import { Fragment, useEffect, useState } from 'react'
+import { usePlace } from './place.js'
 
 const CAT = [['aesthetic', 'Aesthetic'], ['sound', 'Sound'], ['appeal', 'Appeal']]
 const SHORT = { aesthetic: 'A', sound: 'S', appeal: 'Ap' }     // column headings in the ratings table
@@ -23,6 +24,7 @@ function SortTh({ id, label, sort, dir, onSort, num }) {
 }
 
 function FilmsTable({ apiJson }) {
+  const { link, api } = usePlace()
   const [q, setQ] = useState('')
   const [sort, setSort] = useState('rank')
   const [dir, setDir] = useState('asc')
@@ -47,7 +49,7 @@ function FilmsTable({ apiJson }) {
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
         <input type="search" placeholder="Search title, creator or identifier" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 260 }} aria-label="Search films" />
         <span style={{ fontSize: 13, color: 'var(--muted-2)' }}>Reviewing round · average of each film's reviewers' scores{data && ` · ${data.shown} of ${data.total_films} films`}</span>
-        <a href={`/api/admin/results/films.csv?${params}`} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>
+        <a href={api(`/api/admin/results/films.csv?${params}`)} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>
       </div>
       {error && <div style={{ color: 'var(--danger)' }}>{error}</div>}
       {data && (data.rows.length === 0 ? <p style={{ color: 'var(--muted)' }}>No film matches.</p> : (
@@ -90,6 +92,7 @@ function FilmsTable({ apiJson }) {
 
 // `fixedRound`: show only one round's ratings (the round filter is then hidden)
 function RatingsTable({ apiJson, fixedRound = '' }) {
+  const { link, api } = usePlace()
   const [q, setQ] = useState('')
   const [person, setPerson] = useState('')
   const [round, setRound] = useState(fixedRound)
@@ -133,7 +136,7 @@ function RatingsTable({ apiJson, fixedRound = '' }) {
           </select>
         )}
         <label style={{ fontSize: 13 }}><input type="checkbox" checked={hasComment} onChange={(e) => setHasComment(e.target.checked)} /> Has a comment</label>
-        <a href={`/api/admin/results/ratings.csv?${filters}`} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download all {total} matching (CSV)</a>
+        <a href={api(`/api/admin/results/ratings.csv?${filters}`)} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download all {total} matching (CSV)</a>
       </div>
       {error && <div style={{ color: 'var(--danger)' }}>{error}</div>}
       {data && (data.rows.length === 0 ? <p style={{ color: 'var(--muted)' }}>{filters.replace(/sort=\w+&dir=\w+/, '') ? 'No rating matches these filters.' : 'No ratings yet.'}</p> : (
@@ -180,17 +183,18 @@ function RatingsTable({ apiJson, fixedRound = '' }) {
 }
 
 function JudgesTable({ apiJson }) {
+  const { link, api } = usePlace()
   const [res, setRes] = useState(undefined)   // undefined = loading, null = no pool yet
   useEffect(() => { (async () => { const { ok, data } = await apiJson('/api/admin/judges-pool/results'); setRes(ok ? data : null) })() }, [])
   if (res === undefined) return <p style={{ color: 'var(--muted)' }}>Loading…</p>
-  if (res === null) return <p style={{ color: 'var(--muted)' }}>There are no finalists yet. Choose them on <a href="#/admin/progress">Progress and Pooling</a> under Reviewing.</p>
+  if (res === null) return <p style={{ color: 'var(--muted)' }}>There are no finalists yet. Choose them on <a href={link('#/admin/progress')}>Progress and Pooling</a> under Reviewing.</p>
   return (
     <div>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
         <span style={{ fontSize: 13, color: 'var(--muted-2)' }}>
           The {res.pool_size} finalist films · judging round only · {res.ratings} of {res.judges * res.pool_size} judge ratings in{res.complete ? ' (all done)' : '. Averages use the ratings in so far'}
         </span>
-        <a href="/api/admin/judges-pool/results.csv" style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>
+        <a href={api('/api/admin/judges-pool/results.csv')} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>
       </div>
       <div style={{ overflowX: 'auto' }}>
         <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13 }}>

@@ -6,7 +6,7 @@ from fractions import Fraction
 import pytest
 
 from server.services.ranking_service import _ranked
-from server.tests.helpers import all_scores, assign, login_as, make_user, seed_film
+from server.tests.helpers import all_scores, assign, by_hand_idents, login_as, make_user, old_backup, pool_idents, seed_film
 
 
 def build(app, totals, reviewers=2):
@@ -120,7 +120,7 @@ def test_preview_is_blocked_until_every_film_has_both_reviews(app):
     # confirming is blocked the same way, and nothing changes
     assert admin.post("/api/admin/judges-pool", json={"count": 1}).status_code == 409
     admin.post("/api/admin/judges-pool/assign")
-    assert app.db.fetchone("SELECT COUNT(*) AS n FROM films WHERE in_judges_pool = 1")["n"] == 0
+    assert app.db.fetchone("SELECT COUNT(*) AS n FROM finalists WHERE party_id = 1")["n"] == 0
 
 
 def test_preview_blocked_with_no_films_or_no_distribution(app):
@@ -135,7 +135,7 @@ def test_preview_lists_the_top_films_with_their_averages_and_changes_nothing(app
     d = admin.get("/api/admin/judges-pool/preview?count=2").get_json()
     assert d["count"] == 2 and d["valid"] is True and d["tie"] is None and d["total_films"] == 5
     assert [(f["identifier"], f["average"], f["rank"]) for f in d["films"]] == [("f1", 24.0, 1), ("f3", 24.0, 1)]
-    assert app.db.fetchone("SELECT COUNT(*) AS n FROM films WHERE in_judges_pool = 1")["n"] == 0
+    assert app.db.fetchone("SELECT COUNT(*) AS n FROM finalists WHERE party_id = 1")["n"] == 0
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM assignments WHERE round = 'judges'")["n"] == 0
 
 
@@ -152,7 +152,7 @@ def test_a_tie_at_the_cutoff_is_not_valid_and_nearby_valid_numbers_are_offered(a
     r = admin.post("/api/admin/judges-pool", json={"count": 3})
     admin.post("/api/admin/judges-pool/assign")
     assert r.status_code == 409 and r.get_json()["code"] == "tie_at_cutoff"
-    assert app.db.fetchone("SELECT COUNT(*) AS n FROM films WHERE in_judges_pool = 1")["n"] == 0
+    assert app.db.fetchone("SELECT COUNT(*) AS n FROM finalists WHERE party_id = 1")["n"] == 0
 
 
 def test_count_validation_and_default(app):
@@ -177,7 +177,7 @@ def test_confirm_sets_the_pool_and_gives_every_judge_every_pool_film(app):
         assert app.db.fetchall("SELECT 1 FROM assignments WHERE user_id = ? AND round = 'judges'", (uid,)) == []
     r = admin.post("/api/admin/judges-pool/assign")                             # ... giving them is its own step
     assert r.status_code == 200 and r.get_json() == {"ok": True, "judges": 3, "films": 2, "assigned": 6}
-    pool = {row["ia_identifier"] for row in app.db.fetchall("SELECT ia_identifier FROM films WHERE in_judges_pool = 1")}
+    pool = set(pool_idents(app))
     assert pool == {"f1", "f3"}
     for c, uid in judges:
         mine = app.db.fetchall("SELECT f.ia_identifier AS i, a.round FROM assignments a JOIN films f ON f.id=a.film_id WHERE a.user_id=?", (uid,))
@@ -242,7 +242,7 @@ def test_clearing_the_pool(app):
     admin.post("/api/admin/judges-pool", json={"count": 1})
     admin.post("/api/admin/judges-pool/assign")
     assert admin.delete("/api/admin/judges-pool").get_json() == {"ok": True, "removed_assignments": 1}
-    assert app.db.fetchone("SELECT COUNT(*) AS n FROM films WHERE in_judges_pool = 1")["n"] == 0
+    assert app.db.fetchone("SELECT COUNT(*) AS n FROM finalists WHERE party_id = 1")["n"] == 0
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM assignments WHERE user_id=?", (jid,))["n"] == 0
     assert admin.post("/api/admin/judges-pool", json={"count": 2}).status_code == 201     # can choose again
     admin.post("/api/admin/judges-pool/assign")
@@ -256,7 +256,7 @@ def test_the_pool_cannot_be_cleared_once_a_judge_has_rated(app):
     login_as(app, jid).post("/api/films/f1/ratings", json={"scores": all_scores()})
     r = admin.delete("/api/admin/judges-pool")
     assert r.status_code == 409 and r.get_json()["code"] == "judges_have_rated"
-    assert app.db.fetchone("SELECT COUNT(*) AS n FROM films WHERE in_judges_pool = 1")["n"] == 1
+    assert app.db.fetchone("SELECT COUNT(*) AS n FROM finalists WHERE party_id = 1")["n"] == 1
 
 
 def test_hand_assigning_a_pool_film_to_a_judge_uses_the_judges_round(app):
@@ -276,7 +276,7 @@ def test_reset_clears_the_pool_too(app):
     admin.post("/api/admin/judges-pool", json={"count": 1})
     admin.post("/api/admin/judges-pool/assign")
     admin.post("/api/admin/distribute/reset", json={"confirm": "RESET"})
-    assert app.db.fetchone("SELECT COUNT(*) AS n FROM films WHERE in_judges_pool = 1")["n"] == 0
+    assert app.db.fetchone("SELECT COUNT(*) AS n FROM finalists WHERE party_id = 1")["n"] == 0
 
 
 def test_every_route_is_admin_only(app, client):
@@ -383,11 +383,11 @@ def test_judges_results_csv(app):
 # ---- adding and removing finalists by hand -----------------------------------------------------------------
 
 def pool_of(app):
-    return sorted(r["ia_identifier"] for r in app.db.fetchall("SELECT ia_identifier FROM films WHERE in_judges_pool = 1"))
+    return pool_idents(app)
 
 
 def by_hand(app):
-    return sorted(r["ia_identifier"] for r in app.db.fetchall("SELECT ia_identifier FROM films WHERE added_by_hand = 1"))
+    return by_hand_idents(app)
 
 
 def test_a_film_can_be_added_by_hand_and_is_marked(app):
@@ -463,10 +463,7 @@ def test_reviewing_closes_when_the_finalists_are_confirmed_even_before_the_judge
 def test_a_backup_made_before_the_hand_added_mark_still_restores(app):
     admin, _ = build(app, [[10, 10], [9, 9], [4, 4]])
     admin.post("/api/admin/judges-pool", json={"count": 1, "add": ["f2"]})
-    backup = admin.get("/api/admin/db/backup").get_json()
-    for film in backup["tables"]["films"]:
-        film.pop("added_by_hand")                                  # (older backups have no such column)
-    backup["schema_version"] = 7
+    backup = old_backup(admin.get("/api/admin/db/backup").get_json(), schema_version=7)    # (older backups have no added_by_hand column)
     assert admin.post("/api/admin/db/restore?email=false", json=backup).status_code == 200
     assert pool_of(app) == ["f0", "f2"] and by_hand(app) == []
 

@@ -39,7 +39,7 @@ def test_handing_out_sends_nothing_and_the_email_button_sends_each_reviewer_thei
     r = admin.post("/api/admin/distribute")
     assert r.status_code == 200 and "emails" not in r.get_json()
     settle(app)
-    assert fake.calls == [] and app.repos["notifications"].list_all() == []                 # handing out sends and records nothing
+    assert fake.calls == [] and app.repos["notifications"].list_all(1) == []                 # handing out sends and records nothing
     r = admin.post("/api/admin/notifications/reviewers_ready/send", json={})                # "Email the reviewers their films"
     assert r.status_code == 200 and r.get_json()["queued"] == 3
     settle(app)
@@ -103,7 +103,7 @@ def test_without_email_set_up_the_films_are_still_handed_out(app):
     assert app.repos["assignments"].count() == 8                                             # 4 films x 2 reviewers
     r = admin.post("/api/admin/notifications/reviewers_ready/send", json={})
     assert r.status_code == 409 and r.get_json()["code"] == "email_not_configured"
-    assert app.repos["notifications"].list_all() == []                                      # nothing recorded: sending works once it is set up
+    assert app.repos["notifications"].list_all(1) == []                                      # nothing recorded: sending works once it is set up
 
 
 def test_resetting_the_distribution_forgets_the_emails_so_they_can_go_out_again(mail):
@@ -111,9 +111,9 @@ def test_resetting_the_distribution_forgets_the_emails_so_they_can_go_out_again(
     setup(app, admin)
     hand_out(admin)
     settle(app)
-    assert len(app.repos["notifications"].list_all()) == 3
+    assert len(app.repos["notifications"].list_all(1)) == 3
     assert admin.post("/api/admin/distribute/reset", json={"confirm": "RESET"}).status_code == 200
-    assert app.repos["notifications"].list_all() == []
+    assert app.repos["notifications"].list_all(1) == []
     app.db.connect().execute("DELETE FROM email_login_tokens").connection.commit()           # (the per-person throttle: one a minute)
     assert hand_out(admin).get_json()["queued"] == 3
     settle(app)
@@ -197,7 +197,7 @@ def test_clearing_the_pool_forgets_the_judges_emails(mail):
     finalists_to_judges(admin)
     settle(app)
     assert admin.delete("/api/admin/judges-pool").status_code == 200
-    assert not app.repos["notifications"].exists("judges_ready")
+    assert not app.repos["notifications"].exists(1, "judges_ready")
 
 
 def test_emptying_the_database_forgets_all_the_emails(mail):
@@ -206,7 +206,7 @@ def test_emptying_the_database_forgets_all_the_emails(mail):
     hand_out(admin)
     settle(app)
     assert admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"}).status_code == 200
-    assert app.repos["notifications"].list_all() == []
+    assert app.repos["notifications"].list_all(1) == []
 
 
 def test_a_one_film_list_reads_properly(mail):

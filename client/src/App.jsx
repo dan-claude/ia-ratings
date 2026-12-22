@@ -2,6 +2,8 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetDistributionControl, RestoreReport, SettingsTab } from './AdminExtras.jsx'
 import { JudgingResultsTab, ResultsTab } from './AdminResults.jsx'
 import { FinalistsChooser, JudgingProgress } from './AdminFinalists.jsx'
+import { PartyPeople, PlaceBanner, PlaceSwitcher, WatchPartiesTab } from './PartyAdmin.jsx'
+import { MAIN, PlaceContext, apiFor, hashFor, splitHash, usePlace } from './place.js'
 
 function linkifyText(text) {
   const urlRegex = /(https?:\/\/[^\s]+)/g
@@ -102,6 +104,8 @@ function StatusChip({ status, label }) {
 }
 
 function ReviewsTab({ apiJson, onDataChanged }) {
+  const place = usePlace()
+  const { link } = place
   const [data, setData] = useState(null)   // { overall, people, films }
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
@@ -201,7 +205,7 @@ function ReviewsTab({ apiJson, onDataChanged }) {
       ) : (
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, maxWidth: 700 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Films have been handed out</div>
-          <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>To start over, use <a href="#/admin/data">Reset distribution</a> under Exports and safety.</div>
+          <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>To start over, use <a href={link('#/admin/data')}>Reset distribution</a> under {place.isMain ? 'Exports and safety' : 'Exports'}.</div>
         </div>
       )}
 
@@ -282,7 +286,18 @@ function ReviewsTab({ apiJson, onDataChanged }) {
 // rating view can reload.
 // page: which admin page the URL asks for (overview, films, people, settings, progress, results, judging, judging-results, data).
 function AdminPanel({ apiJson, onDataChanged, meId, page }) {
-  const tab = page
+  const place = usePlace()
+  const { link, api } = place
+  const siteView = place.isMain                      // the main contest's pages: the site admin's own (films, accounts, backups, ...)
+  // Does this place have a judging round? (The main contest always does; a watch party's host can switch it off.)
+  const [judgingOn, setJudgingOn] = useState(true)
+  useEffect(() => {
+    if (siteView) return
+    apiJson('/api/admin/settings').then(({ ok, data }) => { if (ok) setJudgingOn(!!data.judging_enabled) })
+  }, [])
+  const siteTabs = ['overview', 'films', 'people', 'settings', 'progress', 'results', 'judging', 'judging-results', 'data', 'parties']
+  const hostTabs = ['overview', 'people', 'settings', 'progress', 'results', ...(judgingOn ? ['judging', 'judging-results'] : []), 'data']
+  const tab = (siteView ? siteTabs : hostTabs).includes(page) ? page : 'overview'
 
   // Background job state (the title lookup after an import; status comes from the server, so it survives a page reload)
   const [jobStatus, setJobStatus] = useState(null)   // { state, kind, phase, done, total, processed, error, film_count, ... }
@@ -666,7 +681,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   }, [impCsv, impMap])
 
   // Load the job status once, then poll while a job is running.
-  useEffect(() => { loadJobStatus() }, [])
+  useEffect(() => { if (siteView) loadJobStatus() }, [])
   useEffect(() => {
     if (jobStatus?.state !== 'running') return
     const id = setInterval(loadJobStatus, 1500)
@@ -680,16 +695,18 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   }, [jobStatus?.state])
 
   useEffect(() => {
+    if (!siteView) return
     if (tab === 'data'   && tables === null) loadTables()
     if (tab === 'people' && users  === null) loadUsers()
   }, [tab])
 
   const cols = rows && rows.length > 0 ? Object.keys(rows[0]) : []
 
-  const NAV = [
+  const SITE_NAV = [
     ['overview', 'Overview', null],
     ['films', 'Films', 'Set up'],
     ['people', 'People', null],
+    ['parties', 'Watch parties', null],
     ['settings', 'Settings', null],
     ['progress', 'Progress and Pooling', 'Reviewing'],
     ['results', 'Results and Rankings', null],
@@ -697,15 +714,29 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     ['judging-results', 'Results and Rankings', null],
     ['data', 'Exports and safety', 'Data'],
   ]
+  // A watch party's host gets the same pages, cut down to their party (no films, accounts, backups or database).
+  const HOST_NAV = [
+    ['overview', 'Overview', null],
+    ['people', 'People', 'Set up'],
+    ['settings', 'Settings', null],
+    ['progress', 'Progress and Pooling', 'Reviewing'],
+    ['results', 'Results and Rankings', null],
+    ...(judgingOn ? [['judging', 'Progress and Pooling', 'Judging'], ['judging-results', 'Results and Rankings', null]] : []),
+    ['data', 'Exports', 'Data'],
+  ]
+  const NAV = siteView ? SITE_NAV : HOST_NAV
   const PAGE_INTRO = {
     films: ['Films', 'Import adds or updates films from the spreadsheet.'],
-    people: ['People', 'Invite people, set roles, and manage sign-in links.'],
-    settings: ['Settings', 'Choices that apply to the whole site.'],
+    parties: ['Watch parties', 'Create watch parties and choose who runs each. Each has its own people, films handed out, finalists and results.'],
+    people: siteView ? ['People', 'Invite people, set roles, and manage sign-in links.']
+      : ['People', `Add the people who take part in ${place.name} and choose what each does. They sign in with a one-time link emailed to them.`],
+    settings: siteView ? ['Settings', 'Choices that apply to the whole site.'] : ['Settings', `Choices for ${place.name}.`],
     progress: ['Reviewing: Progress and Pooling', 'Hand the films out, see who still owes reviews, and choose the finalists.'],
     results: ['Reviewing: Results and Rankings', "The films ranked by the reviewers' average, and every reviewing score and comment, as tables you can search, sort and download."],
     judging: ['Judging: Progress and Pooling', 'Get the finalists to the judges and see how far they have got.'],
     'judging-results': ['Judging: Results and Rankings', "The finalists ranked by the judges' average, and every judge's scores and comments."],
-    data: ['Exports and safety', "Downloads, backups, and the actions that can't be undone."],
+    data: siteView ? ['Exports and safety', "Downloads, backups, and the actions that can't be undone."]
+      : ['Exports', `Downloads for ${place.name}, and the actions that can't be undone.`],
   }
 
   return (
@@ -714,7 +745,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         {NAV.map(([id, label, group]) => (
           <Fragment key={id}>
             {group && <div className="admin-nav-group">{group}</div>}
-            <a href={`#/admin${id === 'overview' ? '' : '/' + id}`} className={tab === id ? 'on' : ''} aria-current={tab === id ? 'page' : undefined}>{label}</a>
+            <a href={link(`#/admin${id === 'overview' ? '' : '/' + id}`)} className={tab === id ? 'on' : ''} aria-current={tab === id ? 'page' : undefined}>{label}</a>
           </Fragment>
         ))}
       </nav>
@@ -728,23 +759,25 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         )}
 
         {/* ── Overview ── */}
-        {tab === 'overview' && <OverviewTab apiJson={apiJson} />}
+        {tab === 'overview' && <OverviewTab apiJson={apiJson} judgingOn={judgingOn} />}
 
         {/* ── Reviews ── */}
-        {tab === 'progress' && <><ReviewsTab apiJson={apiJson} onDataChanged={onDataChanged} /><FinalistsChooser apiJson={apiJson} onDataChanged={onDataChanged} /></>}
+        {tab === 'progress' && <><ReviewsTab apiJson={apiJson} onDataChanged={onDataChanged} />{judgingOn && <FinalistsChooser apiJson={apiJson} onDataChanged={onDataChanged} />}</>}
 
         {/* ── Judging ── */}
         {tab === 'judging' && <JudgingProgress apiJson={apiJson} />}
         {tab === 'judging-results' && <JudgingResultsTab apiJson={apiJson} />}
 
         {/* ── Settings ── */}
-        {tab === 'settings' && <SettingsTab apiJson={apiJson} />}
+        {tab === 'settings' && <SettingsTab apiJson={apiJson} onChanged={(st) => setJudgingOn(!!st.judging_enabled)} />}
+        {tab === 'parties' && siteView && <WatchPartiesTab apiJson={apiJson} />}
+        {tab === 'people' && !siteView && <PartyPeople apiJson={apiJson} meId={meId} />}
 
         {/* ── Results: the films and every rating as tables ── */}
         {tab === 'results' && <ResultsTab apiJson={apiJson} />}
 
         {/* ── Films: count, background job, import ── */}
-        {tab === 'films' && (() => {
+        {tab === 'films' && siteView && (() => {
           const running = jobStatus?.state === 'running'
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 14 }}>
@@ -771,7 +804,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         })()}
 
         {/* ── Import from spreadsheet ── */}
-        {tab === 'films' && (() => {
+        {tab === 'films' && siteView && (() => {
           const running = jobStatus?.state === 'running'
           const headers = impPreview?.headers || []
           const colLabel = (i) => `${i + 1}. ${(headers[i] || '(no header)').slice(0, 60)}`
@@ -908,7 +941,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         })()}
 
         {/* ── Users ── */}
-        {tab === 'people' && (
+        {tab === 'people' && siteView && (
           <div>
             {emailInfo && (
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 13, marginBottom: 10 }}>
@@ -980,7 +1013,8 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                 ['reviewer', 'Reviewers', (u) => u.is_reviewer],
                 ['judge', 'Judges', (u) => u.is_judge],
                 ['admin', 'Admins', (u) => u.is_admin],
-                ['none', 'No role', (u) => u.roles.length === 0],
+                ['none', 'No role', (u) => u.roles.length === 0 && !(u.watch_parties > 0)],
+                ['parties', 'Only in watch parties', (u) => u.roles.length === 0 && u.watch_parties > 0],
               ]
               const active = FILTERS.find(([k]) => k === userFilter) || FILTERS[0]
               const shown = users.filter(active[2])
@@ -989,7 +1023,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                 <div role="group" aria-label="Filter people by role" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
                   {FILTERS.map(([k, label, fn]) => (
                     <button key={k} onClick={() => setUserFilter(k)} aria-pressed={userFilter === k}
-                      style={{ fontSize: 12, borderRadius: 12, background: userFilter === k ? 'var(--selected-bg)' : '', fontWeight: userFilter === k ? 600 : 400, color: k === 'none' && users.some((u) => u.roles.length === 0) ? 'var(--warn)' : '' }}>
+                      style={{ fontSize: 12, borderRadius: 12, background: userFilter === k ? 'var(--selected-bg)' : '', fontWeight: userFilter === k ? 600 : 400, color: k === 'none' && users.some((u) => u.roles.length === 0 && !(u.watch_parties > 0)) ? 'var(--warn)' : '' }}>
                       {label} {users.filter(fn).length}
                     </button>
                   ))}
@@ -1078,15 +1112,15 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
           <div style={{ marginBottom: 18 }}>
             <div style={{ fontWeight: 600, marginBottom: 6 }}>Exports</div>
             <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 14 }}>
-              <a href="/api/admin/ratings.csv">⬇ ratings.csv (every rating)</a>
-              <a href="/api/admin/rankings.csv">⬇ rankings.csv (films by the reviewers' average)</a>
-              <a href="/api/admin/judges-pool/results.csv">⬇ judges_results.csv (the finalists by the judges' average; once the finalists are set)</a>
+              <a href={api('/api/admin/ratings.csv')}>⬇ ratings.csv (every rating)</a>
+              <a href={api('/api/admin/rankings.csv')}>⬇ rankings.csv (films by the reviewers' average)</a>
+              {judgingOn && <a href={api('/api/admin/judges-pool/results.csv')}>⬇ judges_results.csv (the finalists by the judges' average; once the finalists are set)</a>}
             </div>
           </div>
         )}
 
         {/* ── Backup / Restore ── */}
-        {tab === 'data' && (
+        {tab === 'data' && siteView && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
 
             {/* Download */}
@@ -1176,7 +1210,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         )}
 
         {/* ── DB Browser ── */}
-        {tab === 'data' && (
+        {tab === 'data' && siteView && (
           <details style={{ margin: '0 0 18px' }}>
             <summary style={{ cursor: 'pointer', fontWeight: 600, marginBottom: 8 }}>Browse the database</summary>
           <div>
@@ -1254,8 +1288,8 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         {tab === 'data' && (
           <div style={{ border: '1px solid var(--danger-border)', background: 'var(--danger-bg)', borderRadius: 10, padding: '12px 14px', marginTop: 18 }}>
             <div style={{ fontWeight: 600, color: 'var(--danger)', marginBottom: 2 }}>Danger zone</div>
-            <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>These can't be undone. Download a backup first.</div>
-            <DangerCard title="Empty the film database">
+            <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>{siteView ? "These can't be undone. Download a backup first." : `These can't be undone, and they only touch ${place.name}. Download the exports first.`}</div>
+            {siteView && <DangerCard title="Empty the film database">
               <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 6 }}>Deletes all films, assignments and ratings. People stay.</div>
               {!emptyOpen ? (
                 <button onClick={() => { setEmptyOpen(true); setEmptyMsg('') }} disabled={jobStatus?.state === 'running'} style={{ color: 'var(--danger)' }}>Empty film database…</button>
@@ -1275,9 +1309,9 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                 </div>
               )}
               {emptyMsg && <div style={{ marginTop: 8, fontSize: 13, color: emptyMsg.startsWith('Error') ? 'var(--danger)' : 'var(--ok)' }}>{emptyMsg}</div>}
-            </DangerCard>
+            </DangerCard>}
             <ResetDistributionControl apiJson={apiJson} onDataChanged={onDataChanged} />
-            <ClearPoolControl apiJson={apiJson} onDataChanged={onDataChanged} />
+            {judgingOn && <ClearPoolControl apiJson={apiJson} onDataChanged={onDataChanged} />}
           </div>
         )}
       </div>
@@ -1289,6 +1323,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
 // A person's own ranked films: one block per round they hold films in (Reviewing; Judges' pool), each
 // ranked on its own and never mixed. Shown from "My ranked films" and after a judge's last film.
 function ResultsScreen({ results, categories, onBack }) {
+  const { link, api } = usePlace()
   const rounds = results.rounds || []
   const chip = { fontSize: 12, borderRadius: 10, padding: '1px 8px', background: 'var(--chip-assigned-bg)', color: 'var(--chip-assigned-fg)' }
   return (
@@ -1298,20 +1333,20 @@ function ResultsScreen({ results, categories, onBack }) {
         These are your own scores and comments; nobody else can see them here. Each round is ranked on its own.
       </div>
       <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 10, flexWrap: 'wrap' }}>
-        {rounds.length > 1 && <a href="/api/me/results.csv" style={{ fontSize: 14 }}>⬇ Download all rounds (CSV)</a>}
+        {rounds.length > 1 && <a href={api('/api/me/results.csv')} style={{ fontSize: 14 }}>⬇ Download all rounds (CSV)</a>}
         {onBack && <button onClick={onBack}>Back to rating</button>}
       </div>
       {rounds.length === 0 ? (
-        <p>You haven't rated any films yet. <a href="#/">Start rating</a></p>
+        <p>You haven't rated any films yet. <a href={link('#/')}>Start rating</a></p>
       ) : rounds.map((b) => (
         <div key={b.round} style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, marginBottom: 14 }}>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
             <strong>{b.label}</strong>
             <span style={chip}>{b.rated} of {b.assigned} rated</span>
             {b.locked && <span style={chip} title="The finalists were chosen from the reviewing scores">locked: the finalists were chosen</span>}
-            {b.films.length > 0 && <a href={`/api/me/results.csv?round=${b.round}`} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>}
+            {b.films.length > 0 && <a href={api(`/api/me/results.csv?round=${b.round}`)} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>}
           </div>
-          {b.films.length === 0 ? <p style={{ color: 'var(--muted)', margin: '6px 0 0' }}>You haven't rated any of these films yet. <a href="#/">Start rating</a></p> : (
+          {b.films.length === 0 ? <p style={{ color: 'var(--muted)', margin: '6px 0 0' }}>You haven't rated any of these films yet. <a href={link('#/')}>Start rating</a></p> : (
             <div style={{ overflowX: 'auto' }}>
               <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 14 }}>
                 <thead>
@@ -1329,7 +1364,7 @@ function ResultsScreen({ results, categories, onBack }) {
                       {categories.map((c) => <td key={c.key}>{f.scores[c.key]}</td>)}
                       <td><strong>{f.total}</strong></td>
                       <td style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxWidth: 360 }}>{f.comment}</td>
-                      <td style={{ whiteSpace: 'nowrap' }}><a href={filmHref({ identifier: f.identifier, round: b.round })}>{b.locked ? 'View' : 'Edit'}</a></td>
+                      <td style={{ whiteSpace: 'nowrap' }}><a href={filmHref({ identifier: f.identifier, round: b.round }, link)}>{b.locked ? 'View' : 'Edit'}</a></td>
                     </tr>
                   ))}
                 </tbody>
@@ -1430,35 +1465,39 @@ function ThemeToggle() {
 //   #/admin[/page]   the admin pages (admins only): overview, films, people, settings, progress, results, judging, judging-results, data
 // ---------------------------------------------------------------------------
 
-const ADMIN_PAGES = ['overview', 'films', 'people', 'settings', 'progress', 'results', 'judging', 'judging-results', 'data']
+const ADMIN_PAGES = ['overview', 'films', 'people', 'settings', 'progress', 'results', 'judging', 'judging-results', 'data', 'parties']
 
+// `#/p/<id>/...` is the same page in a watch party; without it the page is in the main contest. `party` is always a number;
+// `explicit` says whether the address named a place.
 function parseRoute() {
-  const h = window.location.hash.replace(/^#\/?/, '')
+  const { party, rest: h } = splitHash(window.location.hash)
+  const place = { party: party || MAIN, explicit: party !== null }
   if (h === 'admin' || h.startsWith('admin/')) {
     const page = h.slice(6)
-    return { view: 'admin', page: ADMIN_PAGES.includes(page) ? page : 'overview' }
+    return { ...place, view: 'admin', page: ADMIN_PAGES.includes(page) ? page : 'overview' }
   }
-  if (h === 'films') return { view: 'films' }
-  if (h === 'results') return { view: 'results' }
+  if (h === 'films') return { ...place, view: 'films' }
+  if (h === 'results') return { ...place, view: 'results' }
   if (h.startsWith('film/') && h.length > 5) {
     let rest = h.slice(5)
     let round
     if (rest.endsWith('/judges')) { round = 'judges'; rest = rest.slice(0, -'/judges'.length) }
-    try { return { view: 'film', id: decodeURIComponent(rest), round } } catch { /* fall through */ }
+    try { return { ...place, view: 'film', id: decodeURIComponent(rest), round } } catch { /* fall through */ }
   }
-  return { view: 'rate' }
+  return { ...place, view: 'rate' }
 }
 
-// The address of one copy of a film: the reviewing copy is #/film/<id>, the judging copy #/film/<id>/judges.
-function filmHref(f) {
-  return `#/film/${encodeURIComponent(f.identifier)}${f.round === 'judges' ? '/judges' : ''}`
+// The address of one copy of a film: the reviewing copy is #/film/<id>, the judging copy #/film/<id>/judges
+// (inside a watch party, with #/p/<id> in front: `link` adds it).
+function filmHref(f, link = (h) => h) {
+  return link(`#/film/${encodeURIComponent(f.identifier)}${f.round === 'judges' ? '/judges' : ''}`)
 }
 
 // What the list calls each assignment status.
 
 // One progress bar per round. A round with no films isn't shown. The judges' round only
 // starts once the reviewing round is over, so the two are never mixed into one bar.
-function roundsOf(films, me) {
+function roundsOf(films) {
   const rated = (list) => list.filter((f) => f.status === 'rated').length
   const reviewing = films.filter((f) => f.round === 'reviewers')
   const judging = films.filter((f) => f.round === 'judges')
@@ -1508,8 +1547,9 @@ function RoundChip({ judges }) {
   )
 }
 
-function MyFilmsScreen({ films, me, watchTime }) {
-  const bothRoles = me.is_reviewer && me.is_judge
+function MyFilmsScreen({ films, roles, watchTime }) {
+  const { link } = usePlace()
+  const bothRoles = roles.includes('reviewer') && roles.includes('judge')
   const [onlyOpen, setOnlyOpen] = useState(false)
   const count = (st) => films.filter((f) => f.status === st).length
   const shown = onlyOpen ? films.filter((f) => f.status !== 'rated') : films
@@ -1518,9 +1558,9 @@ function MyFilmsScreen({ films, me, watchTime }) {
       <h3 style={{ margin: '0 0 4px' }}>My films</h3>
       <div style={{ fontSize: 14, color: 'var(--text-2)', marginBottom: 8 }}>
         {films.length} film{films.length === 1 ? '' : 's'}: {count('rated')} rated, {count('seen')} opened, {count('assigned')} not opened.
-        Open any film to rate it, or to change a rating. <a href="#/">Rate the next film</a>
+        Open any film to rate it, or to change a rating. <a href={link('#/')}>Rate the next film</a>
       </div>
-      <RoundProgress rounds={roundsOf(films, me)} named={bothRoles} watchTime={watchTime} />
+      <RoundProgress rounds={roundsOf(films)} named={bothRoles} watchTime={watchTime} />
       {films.length === 0 ? <p style={{ color: 'var(--muted)' }}>No films have been assigned to you yet.</p> : (
         <>
           <label style={{ fontSize: 13, display: 'block', marginBottom: 8 }}>
@@ -1531,7 +1571,7 @@ function MyFilmsScreen({ films, me, watchTime }) {
             <tbody>
               {shown.map((f) => (
                 <tr key={`${f.identifier}:${f.round}`}>
-                  <td><a href={filmHref(f)}>{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
+                  <td><a href={filmHref(f, link)}>{f.title}</a>{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
                   {bothRoles && <td><RoundChip judges={f.round === 'judges'} /></td>}
                   <td><StatusChip status={f.status} />{f.locked && <span style={{ marginLeft: 6, fontSize: 12, color: 'var(--muted)' }} title="The finalists have been chosen, so reviewing scores can't be changed">locked</span>}</td>
                 </tr>
@@ -1583,9 +1623,28 @@ export default function App() {
   const [myFilms, setMyFilms] = useState(null)            // the list on the "My films" page
   const [route, setRoute] = useState(parseRoute)
   const loadedFor = useRef('')                            // "<user id>|<page>" whose data is on screen
+  const [landed, setLanded] = useState(null)              // the person whose landing place has been chosen (nothing loads before)
+  const rememberedParty = useRef(null)                    // the place last told to the server
+
+  // The place the page is about: the main contest, or a watch party named in the address (#/p/<id>/...).
+  const party = route.party
+  const isMain = party === MAIN
+  const place = me?.places?.find((p) => p.party_id === party) || null
+  const roles = !me ? [] : isMain ? me.roles : (place?.roles || [])              // what they hold here (the main contest's include 'admin')
+  const shownRoles = roles.length || !me?.is_admin ? roles : ['admin']            // a site admin acting in a party holds no role there, but runs it
+  const isSiteAdmin = !!me?.is_admin
+  const isHost = isMain ? isSiteAdmin : (isSiteAdmin || roles.includes('host'))
+  const canRate = roles.includes('reviewer') || roles.includes('judge')
+  const placeKnown = isMain || !!place                                            // (a party they aren't in is shown as not available)
+  const atPlaceRoot = window.location.hash.replace(/^#\/?/, '') === (isMain ? '' : `p/${party}`)
+  const closed = !isMain && place?.status === 'closed'
+  const placeName = isMain ? 'Main contest' : (place?.name || `Watch party ${party}`)
+  const link = (h) => hashFor(party, h)
+  const api = (path) => apiFor(party, path)
+  const placeValue = { party, name: placeName, isMain, closed, roles, isSiteAdmin, isHost, link, api }
 
   async function apiJson(path, opts = {}) {
-    const res = await fetch(path, { credentials: 'include', ...opts })
+    const res = await fetch(api(path), { credentials: 'include', ...opts })
     let data = null
     const ct = res.headers.get('content-type') || ''
     if (ct.includes('application/json')) {
@@ -1642,7 +1701,7 @@ export default function App() {
     // Say what went wrong; an empty list would wrongly claim that nothing is assigned.
     setMyFilms({
       error: status === 403
-        ? 'Your account does not have the reviewer or judge role, so it has no films. Ask an administrator to give you one.'
+        ? 'Your account does not have the reviewer or judge role here, so it has no films. Ask an administrator to give you one.'
         : `Could not load your films (${status || 'no response'}${data?.error ? `: ${data.error}` : ''}). If this keeps happening, the server may need restarting.`,
     })
   }
@@ -1704,11 +1763,11 @@ export default function App() {
     if (!ok) {
       setSubmitting(false)
       setSubmitError(data?.error || 'Submit failed')
-      if (status === 409) loadFilm(film.identifier, film.round)   // reviewing was closed in the meantime: show it locked
+      if (status === 409 && data?.code !== 'party_closed') loadFilm(film.identifier, film.round)   // reviewing was closed in the meantime: show it locked
       return
     }
 
-    const note = { kind: 'next', title: film.title, total: data.total, href: filmHref(film) }
+    const note = { kind: 'next', title: film.title, total: data.total, href: filmHref(film, link) }
     if (wasRated) {
       setFilm({ ...film, rating: { scores, comment } })
       setSaved({ kind: 'update', total: data.total })
@@ -1718,7 +1777,7 @@ export default function App() {
     }
     await loadNextFilm()
     loadMyFilms()   // refresh the progress bars
-    if (parseRoute().view !== 'rate') navigate('', { replace: true })   // opened from the list: carry on with the next film
+    if (parseRoute().view !== 'rate') navigate(link(''), { replace: true })   // opened from the list: carry on with the next film
     setSaved(note)
     setSubmitting(false)
   }
@@ -1771,12 +1830,12 @@ export default function App() {
   // Load what the current page needs, when the person or the page changes. (After a submit the next
   // film is loaded directly and `loadedFor` already says so, so nothing is fetched twice.)
   useEffect(() => {
-    if (!me) return
+    if (!me || landed !== me.id || !placeKnown) return
     const page = route.view === 'film' ? `film:${route.id}:${route.round || ''}` : route.view   // (all admin pages count as one)
-    const key = `${me.id}|${page}`
+    const key = `${me.id}|${party}|${page}`
     if (loadedFor.current === key) return
-    // An admin who doesn't rate lands on the admin pages instead (see the redirect below).
-    if (route.view === 'rate' && me.is_admin && !me.is_reviewer && !me.is_judge && window.location.hash === '') return
+    // Someone who runs this place but doesn't rate in it lands on the admin pages instead (see the redirect below).
+    if (route.view === 'rate' && isHost && !canRate && atPlaceRoot) return
     const newPerson = !loadedFor.current.startsWith(`${me.id}|`)
     loadedFor.current = key
     if (newPerson) {
@@ -1793,33 +1852,54 @@ export default function App() {
       results: () => loadResults(),
     }[route.view]
     Promise.all([newPerson ? loadCategories() : null, run()]).finally(() => setLoading(false))
-  }, [me?.id, route.view, route.id, route.round])
+  }, [me?.id, landed, party, placeKnown, route.view, route.id, route.round])
 
   useEffect(() => {
-    if (!me || window.location.pathname === '/signin' || (route.view !== 'rate' && route.view !== 'admin')) return   // (never while a sign-in link is open)
-    if (route.view === 'admin' && !me.is_admin) navigate('', { replace: true })
-    else if (route.view === 'rate' && me.is_admin && !me.is_reviewer && !me.is_judge && window.location.hash === '') navigate('#/admin', { replace: true })
-  }, [me?.id, route.view])
+    if (!me || landed !== me.id || !placeKnown || window.location.pathname === '/signin' || (route.view !== 'rate' && route.view !== 'admin')) return   // (never while a sign-in link is open)
+    if (route.view === 'admin' && !isHost) navigate(link(''), { replace: true })
+    else if (route.view === 'rate' && isHost && !canRate && atPlaceRoot) navigate(link('#/admin'), { replace: true })
+  }, [me?.id, landed, party, placeKnown, route.view])
+
+  // After someone signs in with no place in the address, take them where they were last (or, if they have no part
+  // in the main contest, to the one place they do have).
+  useEffect(() => {
+    if (!me) { setLanded(null); return }
+    if (landed === me.id) return
+    rememberedParty.current = me.last_party_id
+    if (!route.explicit && window.location.pathname !== '/signin' && window.location.hash === '') {
+      const hasMain = me.is_admin || me.is_reviewer || me.is_judge
+      const target = me.last_party_id && me.last_party_id !== MAIN ? me.last_party_id : (hasMain ? MAIN : (me.places?.[0]?.party_id ?? MAIN))
+      if (target !== MAIN) navigate(hashFor(target, ''), { replace: true })
+    }
+    setLanded(me.id)
+  }, [me?.id])
+
+  // The place they are in now is where they land next time.
+  useEffect(() => {
+    if (!me || landed !== me.id || !placeKnown || window.location.pathname === '/signin') return
+    if (rememberedParty.current === party || (rememberedParty.current == null && party === MAIN)) return
+    rememberedParty.current = party
+    apiJson('/api/me/place', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ party_id: party }) })
+  }, [me?.id, landed, party, placeKnown])
 
   // After a judge's last film, go straight to their ranked list (only once a judges' pool exists).
   useEffect(() => {
-    if (notice?.code === 'all_rated' && me?.is_judge && route.view === 'rate') {
-      loadResults().then((d) => { if (d?.rounds?.some((r) => r.round === 'judges')) navigate('#/results', { replace: true }) })
+    if (notice?.code === 'all_rated' && roles.includes('judge') && route.view === 'rate') {
+      loadResults().then((d) => { if (d?.rounds?.some((r) => r.round === 'judges')) navigate(link('#/results'), { replace: true }) })
     }
-  }, [notice?.code, me?.is_judge])
+  }, [notice?.code, party, me?.id])
 
   const inRateView = route.view === 'rate' || route.view === 'film'
   const myFilmList = myFilms && !myFilms.error ? myFilms.films : null
   const watchTime = myFilms && !myFilms.error ? myFilms.watchTime : null
-  const canRate = !!me && (me.is_reviewer || me.is_judge)
   // A film the person has already rated opens with their own saved rating, which they can change.
   // Only a locked film (reviewing is closed once the judges' pool is chosen) can't be edited.
-  const locked = !!film?.locked
+  const locked = !!film?.locked || closed          // (a closed watch party can be looked at, not changed)
   const rated = film?.status === 'rated'
   const allChosen = !!film?.identifier && categories.length > 0 && categories.every((c) => Number.isInteger(scores[c.key]))
   const total = categories.reduce((sum, c) => sum + (scores[c.key] || 0), 0)
   // The person's other copy of this film (a pool film is rated once in each round), for the locked banner.
-  const judgingCopy = locked && myFilmList ? myFilmList.find((f) => f.identifier === film.identifier && f.round === 'judges') : null
+  const judgingCopy = locked && film && myFilmList ? myFilmList.find((f) => f.identifier === film.identifier && f.round === 'judges') : null
 
   // Also when someone is already signed in: opening a new link means they want to switch accounts.
   if (window.location.pathname === '/signin' && (!me || signinToken)) {
@@ -1856,6 +1936,7 @@ export default function App() {
   }
 
   return (
+    <PlaceContext.Provider value={placeValue}>
     <div style={{ padding: 20, maxWidth: 980 }}>
       <style>{`
         .grid-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
@@ -1900,48 +1981,57 @@ export default function App() {
         }
       `}</style>
 
-      <div className="topbar">
+      <div className="topbar" style={{ flexWrap: 'wrap' }}>
         <h2 style={{ margin: 0 }}>IA Film Rater</h2>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <ThemeToggle />
           <span style={{ fontSize: 14, color: 'var(--text-2)' }}>{me.email}</span>
-          <span aria-label={`Your roles: ${me.roles.length ? me.roles.join(', ') : 'none'}`} style={{ display: 'inline-flex', gap: 4 }}>
-            {me.roles.length === 0
+          <PlaceSwitcher places={me.places || []} party={party} onChange={(id) => navigate(hashFor(id, ''))} />
+          <span aria-label={`Your roles here: ${shownRoles.length ? shownRoles.join(', ') : 'none'}`} style={{ display: 'inline-flex', gap: 4 }}>
+            {shownRoles.length === 0
               ? <span style={{ background: 'var(--warn-bg)', color: 'var(--warn)', border: '1px solid var(--warn-border)', borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>no role yet</span>
-              : me.roles.map((r) => <span key={r} style={{ background: 'var(--badge-bg)', color: 'var(--text)', borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>{r}</span>)}
+              : shownRoles.map((r) => <span key={r} style={{ background: 'var(--badge-bg)', color: 'var(--text)', borderRadius: 10, padding: '1px 8px', fontSize: 12 }}>{r}</span>)}
           </span>
-          {me.is_admin && <button onClick={() => navigate('#/admin')} disabled={route.view === 'admin'}>Admin</button>}
-          {canRate && <button onClick={() => navigate('')} disabled={route.view === 'rate'}>Rate</button>}
-          {canRate && <button onClick={() => navigate('#/films')} disabled={route.view === 'films'}>My films</button>}
-          {canRate && <button onClick={() => navigate('#/results')} disabled={route.view === 'results'}>My ranked films</button>}
+          {isHost && <button onClick={() => navigate(link('#/admin'))} disabled={route.view === 'admin'}>Admin</button>}
+          {canRate && <button onClick={() => navigate(link(''))} disabled={route.view === 'rate'}>Rate</button>}
+          {canRate && <button onClick={() => navigate(link('#/films'))} disabled={route.view === 'films'}>My films</button>}
+          {canRate && <button onClick={() => navigate(link('#/results'))} disabled={route.view === 'results'}>My ranked films</button>}
           <button onClick={logout}>Logout</button>
         </div>
       </div>
 
-      {route.view === 'admin' && me.is_admin ? (
-        <AdminPanel apiJson={apiJson} onDataChanged={() => {}} meId={me.id} page={route.page} />
+      <PlaceBanner name={placeName} isMain={isMain} closed={closed} actingAsAdmin={!isMain && isSiteAdmin && !roles.includes('host')} />
+      {!placeKnown ? (
+        <div role="alert" style={{ marginTop: 14, padding: '12px 14px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8, maxWidth: 620 }}>
+          That watch party isn't available to you. It may have been closed or removed, or your invitation may be for another place.
+          {' '}<a href="#/">Go to the main contest</a>
+        </div>
+      ) : null}
+
+      {route.view === 'admin' && isHost && placeKnown ? (
+        <AdminPanel key={party} apiJson={apiJson} onDataChanged={() => {}} meId={me.id} page={route.page} />
       ) : null}
 
       {route.view === 'results' && results ? (
-        <ResultsScreen results={results} categories={categories} onBack={() => navigate('')} />
+        <ResultsScreen results={results} categories={categories} onBack={() => navigate(link(''))} />
       ) : null}
       {route.view === 'films' && myFilms ? (
         myFilms.error
           ? <div role="alert" style={{ marginTop: 14, color: 'var(--danger)' }}>{myFilms.error}</div>
-          : <MyFilmsScreen films={myFilms.films} me={me} watchTime={myFilms.watchTime} />
+          : <MyFilmsScreen films={myFilms.films} roles={roles} watchTime={myFilms.watchTime} />
       ) : null}
 
       {loading ? <p>Loading…</p> : null}
       {error ? (
         <div role="alert" style={{ marginTop: 12, color: 'var(--danger)' }}>
-          {error}{route.view === 'film' && <> <a href="#/films">Back to my films</a></>}
+          {error}{route.view === 'film' && <> <a href={link('#/films')}>Back to my films</a></>}
         </div>
       ) : null}
       {notice && inRateView ? (
         <div role="status" style={{ marginTop: 12, padding: '12px 14px', border: '1px solid var(--info-border)', background: 'var(--info-bg)', borderRadius: 8, maxWidth: 620 }}>
           {notice.text}
-          {me?.is_admin && notice.code === 'no_films' ? <div style={{ marginTop: 6, fontSize: 13, color: 'var(--muted-2)' }}>As an admin, use Admin → Import.</div> : null}
-          {canRate && (notice.code === 'all_rated' || notice.code === 'reviewing_closed') ? <div style={{ marginTop: 6, fontSize: 13 }}><a href="#/results">See your ranked films</a></div> : null}
+          {isSiteAdmin && notice.code === 'no_films' ? <div style={{ marginTop: 6, fontSize: 13, color: 'var(--muted-2)' }}>As an admin, use Admin → Import.</div> : null}
+          {canRate && (notice.code === 'all_rated' || notice.code === 'reviewing_closed') ? <div style={{ marginTop: 6, fontSize: 13 }}><a href={link('#/results')}>See your ranked films</a></div> : null}
         </div>
       ) : null}
 
@@ -1949,11 +2039,11 @@ export default function App() {
 
       {film && inRateView ? (
         <div className="film-panel">
-          {myFilmList && <RoundProgress rounds={roundsOf(myFilmList, me)} named={me.is_reviewer && me.is_judge} watchTime={watchTime} />}
+          {myFilmList && <RoundProgress rounds={roundsOf(myFilmList)} named={roles.includes('reviewer') && roles.includes('judge')} watchTime={watchTime} />}
           <h3 className="film-title">
             <a href={film.archiveUrl} target="_blank" rel="noreferrer">{film.title}</a>
             {film.creator ? <span style={{ fontWeight: 400 }}> by {film.creator}</span> : null}
-            {me.is_reviewer && me.is_judge && film.round && <span style={{ marginLeft: 10, verticalAlign: 'middle' }}><RoundChip judges={film.round === 'judges'} /></span>}
+            {roles.includes('reviewer') && roles.includes('judge') && film.round && <span style={{ marginLeft: 10, verticalAlign: 'middle' }}><RoundChip judges={film.round === 'judges'} /></span>}
           </h3>
 
           {film.description ? (
@@ -1977,8 +2067,10 @@ export default function App() {
           ) : null}
           {locked ? (
             <div role="status" style={{ margin: '10px 0', padding: '10px 14px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8 }}>
-              <strong>Reviewing is closed.</strong> The finalists have been chosen, so {rated ? 'these scores' : 'this film'} can't be {rated ? 'changed' : 'rated'}.
-              {judgingCopy ? <> This film is also a finalist: your judging copy is separate. <a href={filmHref(judgingCopy)}>Open the judging copy</a></> : null}
+              {closed
+                ? <><strong>This watch party is closed.</strong> You can look at {rated ? 'your scores' : 'this film'}, but nothing can be {rated ? 'changed' : 'rated'} any more.</>
+                : <><strong>Reviewing is closed.</strong> The finalists have been chosen, so {rated ? 'these scores' : 'this film'} can't be {rated ? 'changed' : 'rated'}.</>}
+              {judgingCopy ? <> This film is also a finalist: your judging copy is separate. <a href={filmHref(judgingCopy, link)}>Open the judging copy</a></> : null}
             </div>
           ) : rated ? (
             <div role="status" style={{ margin: '10px 0', padding: '8px 12px', border: '1px solid var(--ok-border)', background: 'var(--ok-bg)', borderRadius: 8 }}>
@@ -2032,18 +2124,18 @@ export default function App() {
           {!locked && <div style={{ fontSize: 12, color: 'var(--muted)' }}>{comment.length} / 1000</div>}
 
           {locked ? (
-            <div style={{ marginTop: 14 }}><a href="#/films">Back to my films</a> · <a href="#/">Rate the next film</a></div>
+            <div style={{ marginTop: 14 }}><a href={link('#/films')}>Back to my films</a> · <a href={link('#/')}>Rate the next film</a></div>
           ) : (
             <div style={{ marginTop: 14 }}>
               <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10 }}>
                 {saved?.kind === 'update' ? <span role="status" style={{ color: 'var(--ok)', fontSize: 14 }}>Saved just now ({saved.total})</span> : null}
-                {rated ? <a href="#/" style={{ fontSize: 14 }}>Next film</a> : null}
+                {rated ? <a href={link('#/')} style={{ fontSize: 14 }}>Next film</a> : null}
                 <button className="btn-primary" onClick={submit} disabled={!allChosen || submitting}>
                   {submitting ? (rated ? 'Saving…' : 'Loading next film…') : (rated ? 'Update scores' : 'Submit & Next')}
                 </button>
               </div>
               <div style={{ fontSize: 12, color: 'var(--muted)', textAlign: 'right', marginTop: 6 }}>
-                You can change your scores later from <a href="#/films">My films</a>{film.round === 'judges' ? '.' : ", until the finalists are chosen."}
+                You can change your scores later from <a href={link('#/films')}>My films</a>{film.round === 'judges' ? '.' : ", until the finalists are chosen."}
               </div>
             </div>
           )}
@@ -2053,5 +2145,6 @@ export default function App() {
       ) : null}
 
     </div>
+    </PlaceContext.Provider>
   )
 }

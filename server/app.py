@@ -42,7 +42,9 @@ from server.repositories.settings_repo import SettingsRepository
 from server.repositories.film_repo import FilmRepository
 from server.repositories.email_token_repo import EmailTokenRepository
 from server.repositories.login_link_repo import LoginLinkRepository
+from server.repositories.membership_repo import MembershipRepository
 from server.repositories.notification_repo import NotificationRepository
+from server.repositories.party_repo import MAIN_PARTY_ID, PartyRepository
 from server.repositories.rating_repo import RatingRepository
 from server.repositories.session_repo import SessionRepository
 from server.repositories.user_repo import UserRepository
@@ -50,7 +52,8 @@ from server.repositories.user_repo import UserRepository
 from server.services.ia_service import InternetArchiveService
 from server.services.backup_email_service import BackupEmailService, BackupScheduler
 from server.services.settings_service import SettingsService
-from server.services.distribution_service import DistributionService
+from server.services.party_context import PartyRegistry
+from server.services.party_service import PartyService
 from server.services.email_link_service import EmailLinkService
 from server.services.import_service import ImportService
 from server.services.job_service import JobService
@@ -58,14 +61,13 @@ from server.services.login_link_service import LoginLinkService
 from server.services.mailer import ConsoleMailer, ResendMailer, valid_sender
 from server.services.notification_emails import NotificationEmails
 from server.services.notification_service import NotificationService
-from server.services.ranking_service import RankingService
-from server.services.rating_service import RatingService
-from server.services.summary_service import SummaryService
 
 # Blueprints
 from server.routes.admin import admin_bp
+from server.access import public
 from server.routes.auth import auth_bp, limiter as auth_limiter
-from server.routes.films import films_bp
+from server.routes.parties import parties_bp
+from server.routes.party import party_bp
 from server.routes.user import user_bp
 
 logger = logging.getLogger(__name__)
@@ -157,24 +159,28 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         move_legacy_aside(settings.db_path)   # keeps the old data, then starts fresh
         db = Database(settings.db_path)
     users = UserRepository(db)
-    films = FilmRepository(db)
-    assignments = AssignmentRepository(db)
-    ratings = RatingRepository(db)
+    parties = PartyRepository(db)
+    memberships = MembershipRepository(db)
+    films = FilmRepository(db)                         # the shared film set (a place's view of it is films.for_party(id))
+    # Everything that belongs to one place is built bound to a party. These are the main contest's (party 1), the
+    # ones tests and the old addresses use; routes get a place's own through the registry.
+    assignments = AssignmentRepository(db, MAIN_PARTY_ID)
+    ratings = RatingRepository(db, MAIN_PARTY_ID)
     sessions = SessionRepository(db)
     login_links = LoginLinkRepository(db)
     email_tokens = EmailTokenRepository(db)
     notification_repo = NotificationRepository(db)
     backup_settings = BackupSettingsRepository(db)
-    settings_repo = SettingsRepository(db)
+    settings_repo = SettingsRepository(db, MAIN_PARTY_ID)
 
     # --- Services ---
     ia = InternetArchiveService()
     jobs = JobService()
     # Film data only ever arrives through the admin's spreadsheet import; never at startup.
     importer = ImportService(films, ia, jobs)
-    site_settings = SettingsService(settings_repo)
-    rating = RatingService(users, films, assignments, ratings, site_settings)
-    summary = SummaryService(ratings)
+    registry = PartyRegistry(parties, memberships, users, films, assignments, ratings, settings_repo)
+    main = registry.main
+    party_service = PartyService(parties, memberships, users, registry)
     links = LoginLinkService(users, login_links, sessions)
     if settings.resend_api_key and valid_sender(settings.email_from):
         mailer = ResendMailer(settings.resend_api_key, settings.email_from)
@@ -185,11 +191,9 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         if settings.resend_api_key:
             logger.warning("RESEND_API_KEY is set but EMAIL_FROM is missing or not a valid address: email is off")
     email_links = EmailLinkService(users, email_tokens, mailer, settings.public_url, settings.email_from)
-    distribution = DistributionService(users, films, assignments)
-    ranking = RankingService(users, films, assignments, ratings, distribution, site_settings)
-    notifications = NotificationService(notification_repo, users, assignments, email_links, mailer,
-                                        min_interval=settings.email_min_interval, films=films, ranking=ranking)
-    emails = NotificationEmails(rating, ranking)
+    notifications = NotificationService(notification_repo, users, registry, email_links, mailer,
+                                        min_interval=settings.email_min_interval)
+    emails = NotificationEmails(registry)
     notifications.register("reviewers_ready", emails.reviewers_ready)
     notifications.register("judges_ready", emails.judges_ready)
     notifications.register("all_reviewed", emails.all_reviewed)
@@ -201,8 +205,11 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     # Expose for tests / routes
     app.settings = settings
     app.db = db
+    app.registry = registry
     app.repos = {
         "users": users,
+        "parties": parties,
+        "memberships": memberships,
         "films": films,
         "assignments": assignments,
         "ratings": ratings,
@@ -217,15 +224,16 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         "ia": ia,
         "jobs": jobs,
         "import": importer,
-        "rating": rating,
-        "summary": summary,
+        "rating": main.rating,             # the main contest's (a watch party's come from app.registry.get(id))
+        "summary": main.summary,
         "links": links,
         "email_links": email_links,
         "notifications": notifications,
         "backup_email": backup_email,
-        "settings": site_settings,
-        "distribution": distribution,
-        "ranking": ranking,
+        "parties": party_service,
+        "settings": main.settings,
+        "distribution": main.distribution,
+        "ranking": main.ranking,
     }
     # The emailed-backup timer (not in tests: they call run_due() themselves). One in-process thread, which is
     # why production keeps a single gunicorn worker.
@@ -297,10 +305,15 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     # NOTE: Route modules already include full /api/... paths.
     app.register_blueprint(auth_bp)
     app.register_blueprint(user_bp)
-    app.register_blueprint(films_bp)
     app.register_blueprint(admin_bp)
+    app.register_blueprint(parties_bp)
+    # The routes of one place (the rating screens and the host's pages) are served twice: `/api/...` is the main
+    # contest, exactly as before, and `/api/parties/<id>/...` is that watch party.
+    app.register_blueprint(party_bp, url_prefix="/api", name="main")
+    app.register_blueprint(party_bp, url_prefix="/api/parties/<int:party_id>", name="party")
 
     @app.get("/api/health")
+    @public
     def health():
         return jsonify({"ok": True})
 

@@ -3,11 +3,21 @@ from typing import Optional
 
 from ..db import Database
 
-# Roles a user can hold; each maps to an INTEGER 0/1 column on users.
+# Roles of the **main contest** (party 1), which is what the user rows and the old API describe:
+#   admin    the site admin (`users.is_admin`): runs the whole site and acts as host in every party
+#   reviewer / judge   memberships of the main contest (party 1)
+# A person's roles in a watch party live only in `memberships` (see MembershipRepository); they never show here.
 # The roles are independent: holding one never implies another.
-ROLE_COLUMNS = {"admin": "is_admin", "reviewer": "is_reviewer", "judge": "is_judge"}
+ROLE_NAMES = ("admin", "reviewer", "judge")
+MAIN_PARTY_ID = 1
 
-_COLUMNS = "id, email, is_admin, is_reviewer, is_judge, created_at"
+_MAIN_ROLE = ("EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.party_id = %d AND m.role = '%%s')" % MAIN_PARTY_ID)
+_ROLE_SQL = {"admin": "u.is_admin = 1", "reviewer": _MAIN_ROLE % "reviewer", "judge": _MAIN_ROLE % "judge"}
+
+# A users row as every caller sees it: is_reviewer / is_judge are the main contest's roles.
+_COLUMNS = ("u.id AS id, u.email AS email, u.is_admin AS is_admin, "
+            f"{_ROLE_SQL['reviewer']} AS is_reviewer, {_ROLE_SQL['judge']} AS is_judge, "
+            "u.last_party_id AS last_party_id, u.created_at AS created_at")
 
 
 def normalize_email(email: str) -> str:
@@ -18,62 +28,76 @@ class UserRepository:
     def __init__(self, db: Database):
         self.db = db
 
-    def create_user(self, email: str, roles: list[str] | tuple[str, ...] = ()) -> int:
-        """Create a user (email is stored lower-case) holding exactly `roles`.
-
-        Raises ValueError for an unknown role and sqlite3.IntegrityError if the email is taken.
-        """
-        unknown = [r for r in roles if r not in ROLE_COLUMNS]
+    @staticmethod
+    def _check(roles) -> set[str]:
+        unknown = [r for r in roles if r not in ROLE_NAMES]
         if unknown:
             raise ValueError(f"Unknown role: {unknown[0]}")
-        wanted = set(roles)
-        cols = ", ".join(ROLE_COLUMNS.values())
-        marks = ", ".join("?" * len(ROLE_COLUMNS))
+        return set(roles)
+
+    def create_user(self, email: str, roles: list[str] | tuple[str, ...] = ()) -> int:
+        """Create a user (email is stored lower-case) holding exactly `roles` in the main contest (`admin` is the site
+        admin). Raises ValueError for an unknown role and sqlite3.IntegrityError if the email is taken."""
+        wanted = self._check(roles)
         conn = self.db.connect()
         try:
-            cur = conn.execute(
-                f"INSERT INTO users (email, {cols}) VALUES (?, {marks})",
-                [normalize_email(email)] + [1 if role in wanted else 0 for role in ROLE_COLUMNS],
-            )
-            conn.commit()
-            return int(cur.lastrowid)
+            with conn:
+                cur = conn.execute("INSERT INTO users (email, is_admin) VALUES (?, ?)",
+                                   (normalize_email(email), 1 if "admin" in wanted else 0))
+                uid = int(cur.lastrowid)
+                conn.executemany("INSERT INTO memberships (party_id, user_id, role) VALUES (?, ?, ?)",
+                                 [(MAIN_PARTY_ID, uid, r) for r in ("reviewer", "judge") if r in wanted])
+            return uid
         finally:
             conn.close()
 
     def get_by_email(self, email: str) -> Optional[sqlite3.Row]:
-        return self.db.fetchone(f"SELECT {_COLUMNS} FROM users WHERE email = ?", (normalize_email(email),))
+        return self.db.fetchone(f"SELECT {_COLUMNS} FROM users u WHERE u.email = ?", (normalize_email(email),))
 
     def get_by_id(self, user_id: int) -> Optional[sqlite3.Row]:
-        return self.db.fetchone(f"SELECT {_COLUMNS} FROM users WHERE id = ?", (user_id,))
+        return self.db.fetchone(f"SELECT {_COLUMNS} FROM users u WHERE u.id = ?", (user_id,))
 
     def list_all(self) -> list[sqlite3.Row]:
-        return self.db.fetchall(f"SELECT {_COLUMNS} FROM users ORDER BY id")
+        return self.db.fetchall(f"SELECT {_COLUMNS} FROM users u ORDER BY u.id")
 
-    def list_with_role(self, *roles: str) -> list[sqlite3.Row]:
-        """Users holding at least one of `roles`, oldest first."""
-        unknown = [r for r in roles if r not in ROLE_COLUMNS]
-        if unknown:
-            raise ValueError(f"Unknown role: {unknown[0]}")
-        cond = " OR ".join(f"{ROLE_COLUMNS[r]} = 1" for r in roles) or "0"
-        return self.db.fetchall(f"SELECT {_COLUMNS} FROM users WHERE {cond} ORDER BY id")
+    def list_with_main_role(self, *roles: str) -> list[sqlite3.Row]:
+        """Users holding at least one of `roles` in the **main contest** (or the site admin role), oldest first."""
+        self._check(roles)
+        cond = " OR ".join(f"({_ROLE_SQL[r]})" for r in roles) or "0"
+        return self.db.fetchall(f"SELECT {_COLUMNS} FROM users u WHERE {cond} ORDER BY u.id")
 
     @staticmethod
     def roles_of(row) -> list[str]:
-        """Role names held by a users row (in ROLE_COLUMNS order)."""
+        """The main-contest role names held by a users row (admin, reviewer, judge, in that order)."""
         keys = row.keys()
-        return [role for role, col in ROLE_COLUMNS.items() if col in keys and bool(row[col])]
+        return [role for role in ROLE_NAMES if f"is_{role}" in keys and bool(row[f"is_{role}"])]
 
     def set_roles(self, user_id: int, roles: list[str]) -> None:
-        """Set the user's roles to exactly `roles` (unknown names raise ValueError)."""
-        unknown = [r for r in roles if r not in ROLE_COLUMNS]
-        if unknown:
-            raise ValueError(f"Unknown role: {unknown[0]}")
-        wanted = set(roles)
-        assignments = ", ".join(f"{col} = ?" for col in ROLE_COLUMNS.values())
-        params = [1 if role in wanted else 0 for role in ROLE_COLUMNS] + [int(user_id)]
+        """Set the user's main-contest roles to exactly `roles` (unknown names raise ValueError). Their roles in
+        watch parties are not touched."""
+        wanted = self._check(roles)
         conn = self.db.connect()
         try:
-            conn.execute(f"UPDATE users SET {assignments} WHERE id = ?", params)
-            conn.commit()
+            with conn:
+                conn.execute("UPDATE users SET is_admin = ? WHERE id = ?", (1 if "admin" in wanted else 0, int(user_id)))
+                conn.execute("DELETE FROM memberships WHERE party_id = ? AND user_id = ? AND role IN ('reviewer', 'judge')",
+                             (MAIN_PARTY_ID, int(user_id)))
+                conn.executemany("INSERT INTO memberships (party_id, user_id, role) VALUES (?, ?, ?)",
+                                 [(MAIN_PARTY_ID, int(user_id), r) for r in ("reviewer", "judge") if r in wanted])
+        finally:
+            conn.close()
+
+    def watch_party_counts(self) -> dict[int, int]:
+        """user_id -> in how many watch parties (not the main contest) they hold a role, for the People page."""
+        return {int(r["user_id"]): int(r["n"]) for r in self.db.fetchall(
+            "SELECT user_id, COUNT(DISTINCT party_id) AS n FROM memberships WHERE party_id != ? GROUP BY user_id", (MAIN_PARTY_ID,))}
+
+    def set_last_party(self, user_id: int, party_id: Optional[int]) -> None:
+        """Remember the place the person used last (they land there after signing in)."""
+        conn = self.db.connect()
+        try:
+            with conn:
+                conn.execute("UPDATE users SET last_party_id = ? WHERE id = ?",
+                             (None if party_id is None else int(party_id), int(user_id)))
         finally:
             conn.close()
