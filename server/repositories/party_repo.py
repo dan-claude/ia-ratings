@@ -79,7 +79,7 @@ class PartyRepository:
                 deleted = {}
                 deleted["rating_scores"] = conn.execute(
                     "DELETE FROM rating_scores WHERE rating_id IN (SELECT id FROM ratings WHERE party_id = ?)", (pid,)).rowcount
-                for table in ("ratings", "assignments", "finalists", "settings", "notifications", "memberships"):
+                for table in ("ratings", "assignments", "finalists", "honorable_mentions", "settings", "notifications", "memberships"):
                     deleted[table] = conn.execute(f"DELETE FROM {table} WHERE party_id = ?", (pid,)).rowcount
                 conn.execute("UPDATE users SET last_party_id = NULL WHERE last_party_id = ?", (pid,))
                 deleted["parties"] = conn.execute("DELETE FROM parties WHERE id = ?", (pid,)).rowcount

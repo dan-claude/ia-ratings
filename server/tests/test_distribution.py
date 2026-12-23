@@ -126,7 +126,7 @@ def test_reset_needs_confirmation_and_clears_everything(app):
     assert len(rows(app)) == 8
     r = admin.post("/api/admin/distribute/reset", json={"confirm": "RESET"})
     assert r.status_code == 200
-    assert r.get_json()["deleted"] == {"rating_scores": 3, "ratings": 1, "assignments": 8, "judges_pool_cleared": 1}
+    assert r.get_json()["deleted"] == {"rating_scores": 3, "ratings": 1, "assignments": 8, "judges_pool_cleared": 1, "honorable_mentions": 0}
     assert rows(app) == []
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM films")["n"] == 4 and app.db.fetchone("SELECT COUNT(*) AS n FROM users")["n"] == 3
     assert admin.post("/api/admin/distribute").status_code == 200   # can run again

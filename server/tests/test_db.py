@@ -11,7 +11,7 @@ EXPECTED_TABLES = {
     "schema_migrations", "users", "login_links", "user_sessions",
     "films", "assignments", "ratings", "rating_scores",
     "email_login_tokens", "notifications", "admin_backup_settings", "settings",
-    "parties", "memberships", "finalists",
+    "parties", "memberships", "finalists", "honorable_mentions",
 }
 
 
@@ -22,8 +22,8 @@ def tables(db):
 def test_fresh_database_has_exactly_the_baseline_tables(tmp_path):
     db = Database(str(tmp_path / "n.db"))
     assert tables(db) == EXPECTED_TABLES
-    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == SCHEMA_VERSION == 10
-    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == SCHEMA_VERSION == 11
+    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
 
 
 def test_no_seed_data(tmp_path):
@@ -39,7 +39,7 @@ def test_reopening_is_a_no_op(tmp_path):
     Database(path)
     db = Database(path)
     assert tables(db) == EXPECTED_TABLES
-    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 10
+    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 11
 
 
 def test_users_have_the_three_independent_role_flags(tmp_path):
@@ -109,7 +109,7 @@ def test_a_newer_schema_version_is_refused(tmp_path):
     path = str(tmp_path / "n.db")
     db = Database(path)
     conn = db.connect()
-    conn.execute("INSERT INTO schema_migrations (version) VALUES (11)")      # written by newer code
+    conn.execute("INSERT INTO schema_migrations (version) VALUES (12)")      # written by newer code
     conn.commit(); conn.close()
     with pytest.raises(LegacyDatabaseError):
         Database(path)
@@ -128,9 +128,9 @@ def test_a_version_1_database_is_upgraded_in_place_keeping_its_data(tmp_path):
     db = Database(path)
     assert tables(db) == EXPECTED_TABLES
     assert db.fetchone("SELECT email FROM users")["email"] == "keep@example.com"
-    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 10
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 11
     Database(path)                                         # and a second start changes nothing
-    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 10
+    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 11
 
 
 def test_the_app_refuses_to_start_on_an_old_database(monkeypatch, tmp_path):

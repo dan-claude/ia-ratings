@@ -40,6 +40,7 @@ from server.repositories.assignment_repo import AssignmentRepository
 from server.repositories.backup_settings_repo import BackupSettingsRepository
 from server.repositories.settings_repo import SettingsRepository
 from server.repositories.film_repo import FilmRepository
+from server.repositories.honorable_mention_repo import HonorableMentionRepository
 from server.repositories.email_token_repo import EmailTokenRepository
 from server.repositories.login_link_repo import LoginLinkRepository
 from server.repositories.membership_repo import MembershipRepository
@@ -178,7 +179,8 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     jobs = JobService()
     # Film data only ever arrives through the admin's spreadsheet import; never at startup.
     importer = ImportService(films, ia, jobs)
-    registry = PartyRegistry(parties, memberships, users, films, assignments, ratings, settings_repo)
+    mentions = HonorableMentionRepository(db, MAIN_PARTY_ID)
+    registry = PartyRegistry(parties, memberships, users, films, assignments, ratings, settings_repo, mentions)
     main = registry.main
     party_service = PartyService(parties, memberships, users, registry)
     links = LoginLinkService(users, login_links, sessions)

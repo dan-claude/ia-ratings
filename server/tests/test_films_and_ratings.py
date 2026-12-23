@@ -54,6 +54,7 @@ def test_next_film_returns_film_details(app):
         "publicDomainWorks": "Nosferatu", "aiDisclosure": "Suno for music",
         "archiveUrl": "https://archive.org/details/f1", "embedUrl": "https://archive.org/embed/f1", "status": "seen",
         "round": "reviewers", "locked": False,
+        "honorable_mention": {"round": "reviewers", "is_this": False, "current": None, "locked": False},
     }
 
 
@@ -229,7 +230,8 @@ def test_my_films_is_for_reviewers_and_judges_only(app, client):
     assign(app, jid, seed_film(app, "f1"))
     assert [f["identifier"] for f in j.get("/api/me/films").get_json()["films"]] == ["f1"]
     empty, _ = setup_reviewer(app, email="empty@example.com")
-    assert empty.get("/api/me/films").get_json() == {"films": [], "watch_time": {"enabled": True, "seconds_left": 0, "unknown_films": 0}}
+    assert empty.get("/api/me/films").get_json() == {"films": [], "watch_time": {"enabled": True, "seconds_left": 0, "unknown_films": 0},
+                                                       "honorable_mention": {"reviewers": None, "judges": None, "locked": {"reviewers": False, "judges": False}}}
 
 
 def test_a_listed_film_opens_and_a_rated_one_shows_the_callers_rating(app):

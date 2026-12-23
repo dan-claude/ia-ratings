@@ -373,14 +373,15 @@ _RESTORE_ORDER = [
     "ratings",
     "rating_scores",
     "settings",
+    "honorable_mentions",
 ]
 
 # Tables that point at users and/or films: restoring either of those without also
 # restoring these would leave rows attached to the wrong people or films.
-_DEPENDENT_TABLES = ("memberships", "finalists", "assignments", "ratings", "rating_scores")
+_DEPENDENT_TABLES = ("memberships", "finalists", "assignments", "ratings", "rating_scores", "honorable_mentions")
 
 # Tables with a `party_id`: after a restore, rows of a party the restored data doesn't have are removed.
-_PARTY_TABLES = ("memberships", "finalists", "assignments", "ratings", "settings")
+_PARTY_TABLES = ("memberships", "finalists", "assignments", "ratings", "settings", "honorable_mentions")
 
 
 

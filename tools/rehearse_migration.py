@@ -96,7 +96,8 @@ def main(argv: list[str]) -> int:
         from server.db import Database
         db = Database(path)                                   # the migration, exactly as a deploy runs it
         new = db.connect()
-        check("schema version", 10, q(new, "SELECT MAX(version) FROM schema_migrations")[0][0])
+        from server.db import SCHEMA_VERSION
+        check("schema version", SCHEMA_VERSION, q(new, "SELECT MAX(version) FROM schema_migrations")[0][0])
         check("parties", [(1, "Main contest", "open", None)], q(new, "SELECT id, name, status, member_cap FROM parties"))
         check("users", before["users"], q(new, "SELECT id, email, is_admin, created_at FROM users ORDER BY id"))
         check("roles", before["roles"], sorted(q(new, "SELECT user_id, role FROM memberships WHERE party_id = 1")))

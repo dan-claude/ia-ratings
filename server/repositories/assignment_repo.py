@@ -190,6 +190,9 @@ class AssignmentRepository:
                     return "rated"
                 conn.execute("DELETE FROM assignments WHERE party_id = ? AND user_id = ? AND film_id = ? AND round = ?",
                              (self.party_id, int(user_id), int(film_id), rows[0]["round"]))
+                # a film they no longer hold can't stay their honorable mention
+                conn.execute("DELETE FROM honorable_mentions WHERE party_id = ? AND user_id = ? AND film_id = ? AND round = ?",
+                             (self.party_id, int(user_id), int(film_id), rows[0]["round"]))
                 return "removed"
         finally:
             conn.close()
@@ -205,6 +208,7 @@ class AssignmentRepository:
                                      (self.party_id,)).fetchone()["n"]
                 if rated:
                     return None
+                conn.execute("DELETE FROM honorable_mentions WHERE party_id = ? AND round = 'judges'", (self.party_id,))
                 return conn.execute("DELETE FROM assignments WHERE party_id = ? AND round = 'judges'", (self.party_id,)).rowcount
         finally:
             conn.close()
@@ -221,6 +225,7 @@ class AssignmentRepository:
                 for t in ("ratings", "assignments"):
                     deleted[t] = conn.execute(f"DELETE FROM {t} WHERE party_id = ?", (self.party_id,)).rowcount
                 deleted["judges_pool_cleared"] = conn.execute("DELETE FROM finalists WHERE party_id = ?", (self.party_id,)).rowcount
+                deleted["honorable_mentions"] = conn.execute("DELETE FROM honorable_mentions WHERE party_id = ?", (self.party_id,)).rowcount   # they point at films people no longer hold
                 if conn.execute("SELECT 1 FROM ratings LIMIT 1").fetchone() is None:
                     conn.execute("DELETE FROM sqlite_sequence WHERE name = 'ratings'")    # ids start again only when no rating is left anywhere
             return deleted

@@ -11,12 +11,14 @@ from typing import Optional
 
 from ..repositories.assignment_repo import AssignmentRepository
 from ..repositories.film_repo import FilmRepository
+from ..repositories.honorable_mention_repo import HonorableMentionRepository
 from ..repositories.membership_repo import MembershipRepository, PartyMembers
 from ..repositories.party_repo import MAIN_PARTY_ID, PartyRepository
 from ..repositories.rating_repo import RatingRepository
 from ..repositories.settings_repo import SettingsRepository
 from ..repositories.user_repo import UserRepository
 from .distribution_service import DistributionService
+from .honorable_mention_service import HonorableMentionService
 from .ranking_service import RankingService
 from .rating_service import RatingService
 from .settings_service import SettingsService
@@ -28,7 +30,7 @@ class PartyContext:
 
     def __init__(self, party_id: int, parties: PartyRepository, members_repo: MembershipRepository, users: UserRepository,
                  films: FilmRepository, assignments: AssignmentRepository, ratings: RatingRepository,
-                 settings_repo: SettingsRepository, rng: Optional[random.Random] = None):
+                 settings_repo: SettingsRepository, mentions: HonorableMentionRepository, rng: Optional[random.Random] = None):
         self.party_id = int(party_id)
         self.parties = parties
         self.is_main = self.party_id == MAIN_PARTY_ID
@@ -43,6 +45,8 @@ class PartyContext:
         self.rating = RatingService(self.films, self.assignments, self.ratings, self.members, self.settings,
                                     read_only=lambda: self.closed)
         self.summary = SummaryService(self.ratings)
+        self.mentions = HonorableMentionService(mentions.for_party(self.party_id), self.films, self.assignments, self.members,
+                                                reviewing_closed=lambda: self.films.count_in_judges_pool() > 0)
 
     @property
     def party(self):
@@ -69,8 +73,8 @@ class PartyRegistry:
 
     def __init__(self, parties: PartyRepository, members_repo: MembershipRepository, users: UserRepository,
                  films: FilmRepository, assignments: AssignmentRepository, ratings: RatingRepository,
-                 settings_repo: SettingsRepository, rng: Optional[random.Random] = None):
-        self._args = (parties, members_repo, users, films, assignments, ratings, settings_repo)
+                 settings_repo: SettingsRepository, mentions: HonorableMentionRepository, rng: Optional[random.Random] = None):
+        self._args = (parties, members_repo, users, films, assignments, ratings, settings_repo, mentions)
         self._rng = rng
         self._contexts: dict[int, PartyContext] = {}
         self._lock = threading.Lock()

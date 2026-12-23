@@ -11,6 +11,7 @@ from ..access import ctx, host, member, place_id
 from ..repositories.party_repo import MAIN_PARTY_ID
 from ..services.distribution_service import DistributionError
 from ..services.email_link_service import EmailNotConfigured
+from ..services.honorable_mention_service import MentionLocked
 from ..services.rating_service import NothingToRate, RatingLocked
 from ..services.ranking_service import PoolError
 from .auth import dev_url
@@ -28,11 +29,18 @@ def _pull_party_from_address(endpoint, values):
 # What a reviewer or judge sees and does
 # ---------------------------------------------------------------------------
 
+def _with_mention(film_payload: dict) -> dict:
+    """Add what the rating screen needs for the honorable-mention button: is this film the caller's pick in this copy's
+    round, what is their pick there, and is it locked."""
+    film_payload["honorable_mention"] = ctx().mentions.for_film(g.user_id, film_payload["round"], film_payload["identifier"])
+    return film_payload
+
+
 @party_bp.get("/films/next")
 @member
 def next_film():
     try:
-        return jsonify(ctx().rating.get_next_film(g.user_id))
+        return jsonify(_with_mention(ctx().rating.get_next_film(g.user_id)))
     except NothingToRate as e:
         # Not an error as such: the person has no films, or has finished them all.
         return jsonify({"error": str(e), "code": e.code}), 404
@@ -47,7 +55,7 @@ def film(identifier: str):
         return jsonify({"error": str(e)}), 400
     if not found:
         return jsonify({"error": "Film not found"}), 404
-    return jsonify(found)
+    return jsonify(_with_mention(found))
 
 
 @party_bp.post("/films/<identifier>/ratings")
@@ -76,7 +84,7 @@ def my_films():
     films = ctx().rating.my_films(g.user_id)
     if films is None:
         return jsonify({"error": "Forbidden"}), 403
-    return jsonify({"films": films, "watch_time": ctx().rating.watch_time(g.user_id)})
+    return jsonify({"films": films, "watch_time": ctx().rating.watch_time(g.user_id), "honorable_mention": ctx().mentions.mine(g.user_id)})
 
 
 @party_bp.get("/me/results")
@@ -105,6 +113,53 @@ def my_results_csv():
         mimetype="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="my_ratings.csv"'},
     )
+
+
+@party_bp.get("/me/honorable-mention")
+@member
+def my_honorable_mention():
+    """The caller's honorable-mention picks here, one per round: `{reviewers, judges, locked}`. Reviewers and judges only."""
+    if not ctx().members.can_rate(g.user_id):
+        return jsonify({"error": "Forbidden"}), 403
+    return jsonify(ctx().mentions.mine(g.user_id))
+
+
+@party_bp.put("/me/honorable-mention")
+@member
+def choose_honorable_mention():
+    """Make a film the caller's honorable mention: `{"identifier": "film-a", "round"?: "reviewers"|"judges"}` (round: the
+    copy they mean; default their reviewing copy, else their judging copy). It replaces their earlier pick in that round.
+    404 if they don't hold the film, 409 `reviewing_closed` for a reviewing pick once the finalists are chosen."""
+    data = request.get_json(silent=True) or {}
+    identifier = data.get("identifier")
+    if not isinstance(identifier, str) or not identifier:
+        return jsonify({"error": "identifier (text) is required"}), 400
+    try:
+        result = ctx().mentions.choose(g.user_id, identifier, data.get("round"))
+    except PermissionError as e:
+        return jsonify({"error": str(e)}), 403
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except LookupError as e:
+        return jsonify({"error": str(e)}), 404
+    except MentionLocked as e:
+        return jsonify({"error": str(e), "code": e.code}), 409
+    return jsonify({"ok": True, **result, "honorable_mention": ctx().mentions.for_film(g.user_id, result["round"], identifier)})
+
+
+@party_bp.delete("/me/honorable-mention")
+@member
+def remove_honorable_mention():
+    """Take the caller's honorable mention in a round away (`?round=reviewers|judges`, required)."""
+    try:
+        result = ctx().mentions.remove(g.user_id, request.args.get("round"))
+    except PermissionError as e:
+        return jsonify({"error": str(e)}), 403
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except MentionLocked as e:
+        return jsonify({"error": str(e), "code": e.code}), 409
+    return jsonify({"ok": True, **result})
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +516,28 @@ def results_ratings_csv():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return _csv_response(text, "results_ratings.csv")
+
+
+@party_bp.get("/admin/honorable-mentions")
+@host
+def honorable_mentions():
+    """Everyone's honorable-mention picks in one round (`?round=reviewers|judges`, required), ranked by how many people picked
+    each film, with the people who haven't picked. Only people holding the role for that round are counted."""
+    try:
+        return jsonify(ctx().mentions.report(request.args.get("round")))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@party_bp.get("/admin/honorable-mentions.csv")
+@host
+def honorable_mentions_csv():
+    """The same picks as a CSV: one row per pick (film, creator, identifier, person, round)."""
+    try:
+        text = ctx().mentions.report_csv(request.args.get("round"))
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    return _csv_response(text, f"honorable_mentions_{request.args.get('round')}.csv")
 
 
 @party_bp.get("/admin/ratings.csv")

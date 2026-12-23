@@ -4,8 +4,8 @@ This document defines the **binding API contract** between the client (React/Vit
 and the server (Flask). A change is invalid if the implementation diverges from
 this contract without updating this file.
 
-Last verified against the code: 2026-12-21 (every route in `server/routes/`, up to and including watch parties;
-database schema version 10).
+Last verified against the code: 2026-12-23 (every route in `server/routes/`, up to and including honorable mentions;
+database schema version 11).
 
 ## Conventions (Binding)
 
@@ -322,8 +322,12 @@ copy once the judges' pool exists). 403
 ```json
 { "films": [ { "identifier": "film-a", "title": "A Film", "creator": "Sam B", "status": "assigned",
                "round": "reviewers", "in_judges_pool": false } ],
-  "watch_time": { "enabled": true, "seconds_left": 9600, "unknown_films": 1 } }
+  "watch_time": { "enabled": true, "seconds_left": 9600, "unknown_films": 1 },
+  "honorable_mention": { "reviewers": { "identifier": "film-a", "title": "A Film", "creator": "Sam B" }, "judges": null,
+                         "locked": { "reviewers": false, "judges": false } } }
 ```
+`honorable_mention` is the caller's own pick in each round (see **Honorable mentions** below); the client marks that film's
+card in My films.
 `status` is `assigned`, `seen` or `rated` (the client labels them *not opened*, *opened*, *rated*).
 `watch_time` is the time left to watch: `seconds_left` adds up the running times (from archive.org) of the caller's films
 that are not yet rated (one per assignment; a reviewing copy that has been closed by the finalists no longer counts), and
@@ -339,6 +343,10 @@ One of the caller's own films (marks an unopened one `seen`). Optional `?round=r
 
 Errors: 400 for a bad `round`; 404 `{ "error": "Film not found" }` — no such film, not assigned to the
 caller (in that round), or the caller has no reviewer/judge role.
+
+This route and `GET /api/films/next` also carry `honorable_mention`: `{ "round", "is_this", "current", "locked" }` — the
+copy's round, whether this film is the caller's honorable mention in that round, their pick in that round
+(`{identifier, title, creator}` or null) and whether it is locked (below). The rating screen's star button uses it.
 
 ### POST /api/films/<identifier>/ratings — member
 Saves the caller's rating of one of their films. The first save **creates** the rating and moves the assignment to
@@ -374,6 +382,47 @@ Errors:
   (a reviewing copy once the pool exists; nothing is changed, and the person's judging copy is unaffected)
 
 ---
+
+### Honorable mentions
+
+Every reviewer and judge may pick **one film they hold** as an honorable mention, **per place and per round**: a person who
+reviews and judges can have one reviewing pick and one judging pick (like their scores, the two are never combined), and
+the same person's picks in different places are separate. A pick never changes a score, a ranking or the finalists, and it
+needs no rating (it saves on its own). Choosing another film in the same round **replaces** the pick. A **reviewing pick locks
+when the finalists are chosen** (409 `reviewing_closed`, the same code as reviewing scores; clearing the finalists reopens
+it); a judging pick is never locked. In a closed watch party every change is 409 `party_closed`. A pick is dropped when the
+film is taken off the person's list, when the hand-out is reset or the films are emptied, and when the party is deleted.
+
+#### GET /api/me/honorable-mention — member (reviewers and judges)
+The caller's picks: `{ "reviewers": {identifier, title, creator} | null, "judges": ... | null, "locked": { "reviewers": bool, "judges": false } }`.
+403 `{ "error": "Forbidden" }` without the reviewer or judge role.
+
+#### PUT /api/me/honorable-mention — member (reviewers and judges)
+`{ "identifier": "film-a", "round"?: "reviewers" | "judges" }`: make that film the caller's pick in that round (no `round`: their
+reviewing copy if they hold one, else the judging copy). 200 `{ "ok": true, "round", "identifier", "replaced": <identifier of the
+pick it replaced, or null>, "honorable_mention": { round, is_this, current, locked } }`. Errors: 400 for a missing identifier or a
+bad round; 403 without the reviewer or judge role; 404 `{ "error": "That film is not one of yours" }` when they don't hold the film
+in that round; 409 `reviewing_closed` for a locked reviewing pick.
+
+#### DELETE /api/me/honorable-mention?round=reviewers|judges — member (reviewers and judges)
+Remove the caller's pick in that round. 200 `{ "ok": true, "round", "removed": bool }`. 400 for a missing or bad `round`;
+403 and 409 as above.
+
+#### GET /api/admin/honorable-mentions?round=reviewers|judges — host
+Everyone's picks in one round (required), for the **Honorable mentions** tab of Reviewing → Results and Rankings
+(`reviewers`) and Judging → Results and Rankings (`judges`). Only people who hold that role in the place are counted.
+```json
+{ "round": "reviewers", "people_total": 5, "picked": 4,
+  "films": [ { "rank": 1, "identifier": "film-a", "title": "A Film", "creator": "Sam B", "count": 2,
+               "people": ["ann@example.org", "bob@example.org"] } ],
+  "not_picked": ["ed@example.org"] }
+```
+`films` are ranked by how many people picked each (equal counts share a rank; alphabetical within it). 400 for a missing or bad
+`round`.
+
+#### GET /api/admin/honorable-mentions.csv?round=reviewers|judges — host
+Download `honorable_mentions_<round>.csv`: `film, creator, identifier, person, round`, one row per pick (text cells are made
+safe for spreadsheets).
 
 ### My ranked films (reviewers and judges)
 

@@ -50,7 +50,7 @@ def test_empty_deletes_films_assignments_and_ratings_but_keeps_users(app):
     rev.post("/api/films/f1/ratings", json={"scores": all_scores(), "comment": "hi"})
     r = admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"})
     assert r.status_code == 200
-    assert r.get_json()["deleted"] == {"rating_scores": 3, "ratings": 1, "assignments": 1, "finalists": 0, "films": 1}
+    assert r.get_json()["deleted"] == {"rating_scores": 3, "ratings": 1, "assignments": 1, "finalists": 0, "honorable_mentions": 0, "films": 1}
     for t in ("films", "assignments", "ratings", "rating_scores"):
         assert app.db.fetchone(f"SELECT COUNT(*) AS n FROM {t}")["n"] == 0
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM users")["n"] == 2
@@ -78,7 +78,7 @@ def test_db_browser_lists_tables_but_hides_internal_ones(app):
     admin, _ = make_user(app, "a@example.com", ["admin"])
     tables = admin.get("/api/admin/db/tables").get_json()
     assert set(tables) == {"schema_migrations", "users", "films", "assignments", "ratings", "rating_scores", "settings",
-                           "parties", "memberships", "finalists"}
+                           "parties", "memberships", "finalists", "honorable_mentions"}
     assert admin.get("/api/admin/db/login_links").status_code == 404
     assert admin.get("/api/admin/db/user_sessions").status_code == 404
     films = admin.get("/api/admin/db/films").get_json()
@@ -108,9 +108,9 @@ def test_backup_and_restore_round_trip(app):
     assign(app, rid, fid)
     rev.post("/api/films/f1/ratings", json={"scores": all_scores(), "comment": "hi"})
     backup = json.loads(admin.get("/api/admin/db/backup").data)
-    assert backup["format_version"] == 2 and backup["schema_version"] == 10
+    assert backup["format_version"] == 2 and backup["schema_version"] == 11
     assert set(backup["tables"]) == {"schema_migrations", "users", "films", "assignments", "ratings", "rating_scores", "settings",
-                                     "parties", "memberships", "finalists"}
+                                     "parties", "memberships", "finalists", "honorable_mentions"}
     assert "password_hash" in backup["tables"]["users"][0]       # (existing behaviour: column exists, always empty now)
 
     admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"})
@@ -138,7 +138,7 @@ def test_restore_rejects_old_or_foreign_backups(app):
     old = admin.post("/api/admin/db/restore", json={**good, "format_version": 1})                      # the old app's format
     assert old.status_code == 400 and "old version of the app" in old.get_json()["error"]
     assert admin.post("/api/admin/db/restore", json={**good, "format_version": 7}).get_json()["error"].startswith("Unsupported format_version")
-    assert admin.post("/api/admin/db/restore", json={**good, "schema_version": 11}).status_code == 400
+    assert admin.post("/api/admin/db/restore", json={**good, "schema_version": 12}).status_code == 400
     assert admin.post("/api/admin/db/restore", json={**good, "app": "other"}).status_code == 400
     assert admin.post("/api/admin/db/restore", json={**good, "tables": []}).status_code == 400
     assert admin.post("/api/admin/db/restore", json={**good, "tables": {"users": [{"id": 1, "nope": 1}]}}).status_code == 400

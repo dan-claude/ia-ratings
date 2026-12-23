@@ -50,6 +50,9 @@
   --cat-aesthetic: #d9640f;
   --cat-sound: #7c4dd6;
   --cat-appeal: #1a7fc7;
+  --gold: #8f5b00;
+  --gold-bg: #fff6e5;
+  --on-gold: #ffffff;
   --overlay: rgba(0, 0, 0, 0.4);
   --shadow: rgba(0, 0, 0, 0.25);
   --radius: 10px;
@@ -97,6 +100,9 @@
   --cat-aesthetic: #ff8a3d;
   --cat-sound: #b48cff;
   --cat-appeal: #3fb7ff;
+  --gold: #f2b84b;
+  --gold-bg: #33291a;
+  --on-gold: #1c1405;
   --overlay: rgba(0, 0, 0, 0.65);
   --shadow: rgba(0, 0, 0, 0.6);
 }

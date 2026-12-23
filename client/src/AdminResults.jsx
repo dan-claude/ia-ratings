@@ -221,6 +221,55 @@ function JudgesTable({ apiJson }) {
   )
 }
 
+// Honorable mentions: the one film each reviewer (or judge) picked, ranked by how many people picked it, and who has not picked.
+function HonorableTable({ apiJson, round }) {
+  const { api } = usePlace()
+  const [res, setRes] = useState(undefined)   // undefined = loading, null = failed
+  useEffect(() => { (async () => { const { ok, data } = await apiJson(`/api/admin/honorable-mentions?round=${round}`); setRes(ok ? data : null) })() }, [round])
+  if (res === undefined) return <p style={{ color: 'var(--muted)' }}>Loading…</p>
+  if (res === null) return <p role="alert" style={{ color: 'var(--danger)' }}>Could not load the honorable mentions.</p>
+  const who = round === 'judges' ? 'judge' : 'reviewer'
+  const top = res.films[0]
+  const max = top ? top.count : 1
+  return (
+    <div style={{ display: 'grid', gap: 14 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: 13, color: 'var(--muted-2)' }}>
+          One film per {who}. Only admins and hosts see who picked what. {res.picked} of {res.people_total} {who}s have picked one.
+        </span>
+        <a href={api(`/api/admin/honorable-mentions.csv?round=${round}`)} style={{ fontSize: 13, marginLeft: 'auto' }}>⬇ Download CSV</a>
+      </div>
+      {res.films.length === 0 ? <p style={{ color: 'var(--muted)', margin: 0 }}>Nobody has picked an honorable mention yet.</p> : (
+        <div style={{ overflowX: 'auto' }}>
+          <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 14 }}>
+            <thead><tr><th style={{ textAlign: 'right' }}>#</th><th>Film</th><th>Mentions</th><th>Picked by</th></tr></thead>
+            <tbody>
+              {res.films.map((f) => (
+                <tr key={f.identifier}>
+                  <td style={{ textAlign: 'right' }}><strong>{f.rank}</strong></td>
+                  <td>{f.title}{f.creator && <span style={{ color: 'var(--muted)' }}> by {f.creator}</span>}</td>
+                  <td>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
+                      <i style={{ display: 'block', height: 8, width: Math.max(8, Math.round((f.count / max) * 70)), borderRadius: 4, background: 'var(--gold)' }} />{f.count}
+                    </span>
+                  </td>
+                  <td><span style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 6px' }}>{f.people.map((e) => <span key={e} className="pill">{e}</span>)}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div>
+        <h4 style={{ margin: '0 0 6px' }}>Not picked yet · {res.not_picked.length}</h4>
+        {res.not_picked.length === 0
+          ? <p style={{ color: 'var(--muted)', margin: 0 }}>Everyone has picked one.</p>
+          : <span style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 6px' }}>{res.not_picked.map((e) => <span key={e} className="pill">{e}</span>)}</span>}
+      </div>
+    </div>
+  )
+}
+
 // A row of tabs; `tabs` is [[id, label, element]].
 function Tabs({ tabs }) {
   const [tab, setTab] = useState(tabs[0][0])
@@ -241,10 +290,10 @@ function Tabs({ tabs }) {
 
 // Reviewing -> Results and Rankings: the films ranked by the reviewers' average, and every reviewing rating.
 export function ResultsTab({ apiJson }) {
-  return <Tabs tabs={[['films', 'Films', <FilmsTable apiJson={apiJson} />], ['ratings', 'Ratings', <RatingsTable apiJson={apiJson} fixedRound="reviewers" />]]} />
+  return <Tabs tabs={[['films', 'Films', <FilmsTable apiJson={apiJson} />], ['ratings', 'Ratings', <RatingsTable apiJson={apiJson} fixedRound="reviewers" />], ['honorable', 'Honorable mentions', <HonorableTable apiJson={apiJson} round="reviewers" />]]} />
 }
 
 // Judging -> Results and Rankings: the finalists ranked by the judges' average, and every judging rating.
 export function JudgingResultsTab({ apiJson }) {
-  return <Tabs tabs={[['finalists', 'Finalists', <JudgesTable apiJson={apiJson} />], ['ratings', 'Ratings', <RatingsTable apiJson={apiJson} fixedRound="judges" />]]} />
+  return <Tabs tabs={[['finalists', 'Finalists', <JudgesTable apiJson={apiJson} />], ['ratings', 'Ratings', <RatingsTable apiJson={apiJson} fixedRound="judges" />], ['honorable', 'Honorable mentions', <HonorableTable apiJson={apiJson} round="judges" />]]} />
 }

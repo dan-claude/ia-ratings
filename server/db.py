@@ -8,7 +8,7 @@ from typing import Any, Iterable, Optional
 # v1-v9 were deleted): `_SCHEMA` below is version 1 and must never change, because production
 # databases were created from it. Every later change is a step in `_MIGRATIONS`, applied in
 # order to a database at the previous version (a new database gets the baseline and then all steps).
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # Tables the old (pre-rewrite) app created and the new schema does not have.
 # Finding one means the file is from the old app.
@@ -420,7 +420,26 @@ def _migration_10(conn: sqlite3.Connection) -> None:
                 conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, seq["seq"]))
 
 
-_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6, 7: _MIGRATION_7, 8: _MIGRATION_8, 9: _MIGRATION_9, 10: _migration_10}
+# Version 11: honorable mentions. Each reviewer or judge can pick one film they hold, per place and per round, as an
+# honorable mention (a reviewing pick locks when the finalists are chosen, like reviewing scores; a judging pick never
+# does). Only adds a table: nothing existing is touched.
+_MIGRATION_11 = """
+CREATE TABLE honorable_mentions (
+  party_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  round TEXT NOT NULL CHECK (round IN ('reviewers', 'judges')),
+  film_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (party_id, user_id, round),
+  FOREIGN KEY(party_id) REFERENCES parties(id),
+  FOREIGN KEY(user_id) REFERENCES users(id),
+  FOREIGN KEY(film_id) REFERENCES films(id)
+);
+CREATE INDEX idx_honorable_mentions_film ON honorable_mentions(party_id, round, film_id);
+"""
+
+_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6, 7: _MIGRATION_7, 8: _MIGRATION_8, 9: _MIGRATION_9, 10: _migration_10, 11: _MIGRATION_11}
 
 
 class Database:

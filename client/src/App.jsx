@@ -1336,13 +1336,13 @@ function hueOf(text) {
 // service answers with a 160 x 110 "not found" picture, which is recognised by its size and replaced by the drawn card.
 const NOT_FOUND_SIZE = [160, 110]
 
-function Poster({ film, badge, mini }) {
+function Poster({ film, badge, mini, honorable }) {
   const [missing, setMissing] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const src = film.identifier ? `https://archive.org/services/img/${encodeURIComponent(film.identifier)}` : null
   const showImg = !!src && !missing
   return (
-    <div className={`poster${mini ? ' mini' : ''}${showImg && loaded ? ' has-img' : ''}`} style={{ '--h': hueOf(film.identifier || film.title) }}>
+    <div className={`poster${mini ? ' mini' : ''}${showImg && loaded ? ' has-img' : ''}${honorable ? ' honorable' : ''}`} style={{ '--h': hueOf(film.identifier || film.title) }}>
       {showImg && (
         <img
           className="p-img" src={src} alt="" loading="lazy" referrerPolicy="no-referrer"
@@ -1353,6 +1353,7 @@ function Poster({ film, badge, mini }) {
           onError={() => setMissing(true)}
         />
       )}
+      {honorable ? <span className="flag-hm"><Star filled />Honorable mention</span> : null}
       {badge}
       <span className="p-title">{film.title}</span>
     </div>
@@ -1494,6 +1495,55 @@ function AccountMenu({ email, roles, onLogout }) {
   )
 }
 
+// The star icon used for honorable mentions.
+function Star({ filled }) {
+  return (
+    <svg className="star" width="1em" height="1em" viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3 6.1 20.6l1.3-6.6L2.5 9.4l6.6-.8z" />
+    </svg>
+  )
+}
+
+// "Honorable mention" on the rating screen: each reviewer or judge may pick one film they hold, per round, as a special
+// mention. It saves on its own (not with the scores) and never changes a score. `info` is the film payload's
+// `honorable_mention`: { round, is_this, current, locked }.
+function HonorablePanel({ film, info, disabled, onChange }) {
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  useEffect(() => { setMsg('') }, [film.identifier, film.round])
+  if (!info) return null
+  const there = info.round === 'judges' ? 'as a judge' : 'as a reviewer'
+  async function act(remove) {
+    setBusy(true); setMsg('')
+    const res = remove ? await onChange('remove', info.round) : await onChange('choose', info.round)
+    setBusy(false)
+    setMsg(res.ok ? (remove ? 'Removed' : 'Saved just now') : (res.error || 'Could not save that'))
+  }
+  const closedNote = info.locked
+    ? <p>Reviewing is closed, so reviewing honorable mentions can't be changed any more.{info.current ? <> Yours is <b>{info.current.title}</b>.</> : ' You did not pick one.'}</p>
+    : null
+  return (
+    <div className={`hm-panel${info.is_this ? ' chosen' : ''}`}>
+      <div className="hm-head"><Star filled={info.is_this} />{info.is_this ? 'Your honorable mention' : 'Honorable mention'}</div>
+      {closedNote || (info.is_this ? (
+        <p>This is the film you picked {there} here. Only the contest team sees your pick, and it never changes your scores.</p>
+      ) : info.current ? (
+        <div className="hm-swap">Your honorable mention is <b>{info.current.title}</b>. Choosing this film moves it here.</div>
+      ) : (
+        <p>Pick one film you think deserves a special mention. You can have one at a time and change it later. It is separate from your scores.</p>
+      ))}
+      {!info.locked && (
+        <div className="hm-row">
+          {info.is_this
+            ? <button type="button" onClick={() => act(true)} disabled={busy || disabled}>Remove</button>
+            : <button type="button" className="hm-gold" onClick={() => act(false)} disabled={busy || disabled}>Make this my honorable mention</button>}
+          {msg ? <span role="status" style={{ fontSize: 13, color: msg.startsWith('Could') || msg.includes('closed') ? 'var(--danger)' : 'var(--ok)' }}>{msg}</span> : null}
+        </div>
+      )}
+    </div>
+  )
+}
+
 // The card the signed-out pages sit in.
 function SignedOutShell({ children }) {
   return (
@@ -1626,10 +1676,42 @@ function RoundChip({ judges }) {
   )
 }
 
+// Is this film (in this copy's round) the person's honorable mention?
+function isPick(honorable, f) {
+  return !!honorable && honorable[f.round]?.identifier === f.identifier
+}
+
+// The line at the top of My films: which film is your honorable mention (one per round), or how to pick one.
+function HonorableNote({ honorable, films, bothRoles }) {
+  const { link } = usePlace()
+  const picks = ['reviewers', 'judges'].map((round) => ({ round, pick: honorable?.[round] }))
+    .filter((x) => x.pick && films.some((f) => f.round === x.round))
+  const holds = (round) => films.some((f) => f.round === round)
+  if (picks.length === 0) {
+    return (
+      <div className="mynote empty">You have not picked an honorable mention yet. Open a film and use the star button under the scores.</div>
+    )
+  }
+  return (
+    <div className="mynote">
+      {picks.map(({ round, pick }) => (
+        <span key={round} className="mynote-item">
+          <Star filled />
+          <span>{bothRoles ? `Your ${round === 'judges' ? 'judging' : 'reviewing'} honorable mention: ` : 'Your honorable mention: '}<b>{pick.title}</b></span>
+          <a href={filmHref({ identifier: pick.identifier, round }, link)}>Change</a>
+        </span>
+      ))}
+      {bothRoles && ['reviewers', 'judges'].filter((r) => holds(r) && !honorable?.[r]).map((r) => (
+        <span key={r} className="mynote-item" style={{ color: 'var(--muted)' }}>No {r === 'judges' ? 'judging' : 'reviewing'} honorable mention yet</span>
+      ))}
+    </div>
+  )
+}
+
 const FILM_FILTERS = [['all', 'All'], ['assigned', 'Not opened'], ['seen', 'Opened'], ['rated', 'Rated']]
 const STATUS_WORDS = { assigned: 'Not opened', seen: 'Opened', rated: 'Rated' }
 
-function MyFilmsScreen({ films, roles, watchTime }) {
+function MyFilmsScreen({ films, roles, watchTime, honorable }) {
   const { link } = usePlace()
   const bothRoles = roles.includes('reviewer') && roles.includes('judge')
   const [filter, setFilter] = useState('all')
@@ -1647,6 +1729,7 @@ function MyFilmsScreen({ films, roles, watchTime }) {
         </div>
       </div>
       <RoundProgress rounds={roundsOf(films)} named={bothRoles} watchTime={watchTime} />
+      {films.length > 0 && <HonorableNote honorable={honorable} films={films} bothRoles={bothRoles} />}
       {films.length === 0 ? <p style={{ color: 'var(--muted)' }}>No films have been assigned to you yet.</p> : (
         <>
           <div className="filters" role="group" aria-label="Show films">
@@ -1656,12 +1739,13 @@ function MyFilmsScreen({ films, roles, watchTime }) {
           </div>
           <div className="poster-grid">
             {shown.map((f) => (
-              <a key={`${f.identifier}:${f.round}`} className="tile" href={filmHref(f, link)}>
-                <Poster film={f} badge={f.status === 'rated' ? <em className="badge">Rated</em> : f.status === 'seen' ? <em className="badge open">Opened</em> : null} />
+              <a key={`${f.identifier}:${f.round}`} className={`tile${isPick(honorable, f) ? ' hm-tile' : ''}`} href={filmHref(f, link)}>
+                <Poster film={f} honorable={isPick(honorable, f)} badge={f.status === 'rated' ? <em className="badge">Rated</em> : f.status === 'seen' ? <em className="badge open">Opened</em> : null} />
                 <div className="cap">
                   {f.title}
                   <small>
                     {f.creator ? `by ${f.creator} · ` : ''}{STATUS_WORDS[f.status] || f.status}{f.locked ? ' · locked' : ''}
+                    {isPick(honorable, f) ? <> · <span className="hm-text">Your honorable mention</span></> : null}
                   </small>
                   {bothRoles && <span style={{ display: 'inline-block', marginTop: 4 }}><RoundChip judges={f.round === 'judges'} /></span>}
                 </div>
@@ -1787,13 +1871,33 @@ export default function App() {
 
   async function loadMyFilms() {
     const { ok, status, data } = await apiJson('/api/me/films')
-    if (ok) { setMyFilms({ films: data.films, watchTime: data.watch_time }); return }
+    if (ok) { setMyFilms({ films: data.films, watchTime: data.watch_time, honorable: data.honorable_mention }); return }
     // Say what went wrong; an empty list would wrongly claim that nothing is assigned.
     setMyFilms({
       error: status === 403
         ? 'Your account does not have the reviewer or judge role here, so it has no films. Ask an administrator to give you one.'
         : `Could not load your films (${status || 'no response'}${data?.error ? `: ${data.error}` : ''}). If this keeps happening, the server may need restarting.`,
     })
+  }
+
+
+  // The honorable-mention button on the rating screen. Returns { ok, error } for the panel to show.
+  async function changeHonorable(kind, round) {
+    if (!film) return { ok: false }
+    const { ok, status, data } = kind === 'remove'
+      ? await apiJson(`/api/me/honorable-mention?round=${round}`, { method: 'DELETE' })
+      : await apiJson('/api/me/honorable-mention', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identifier: film.identifier, round }) })
+    if (!ok) {
+      if (status === 409 && data?.code !== 'party_closed') loadFilm(film.identifier, film.round)      // reviewing closed in the meantime: show it locked
+      return { ok: false, error: data?.error }
+    }
+    if (kind === 'remove') {
+      setFilm((f) => (f ? { ...f, honorable_mention: { ...f.honorable_mention, is_this: false, current: null } } : f))
+    } else {
+      setFilm((f) => (f ? { ...f, honorable_mention: data.honorable_mention } : f))
+    }
+    loadMyFilms()
+    return { ok: true }
   }
 
   // One particular film, opened from the list (opening it marks it seen).
@@ -2064,7 +2168,7 @@ export default function App() {
       {route.view === 'films' && myFilms ? (
         myFilms.error
           ? <div role="alert" style={{ marginTop: 14, color: 'var(--danger)' }}>{myFilms.error}</div>
-          : <MyFilmsScreen films={myFilms.films} roles={roles} watchTime={myFilms.watchTime} />
+          : <MyFilmsScreen films={myFilms.films} roles={roles} watchTime={myFilms.watchTime} honorable={myFilms.honorable} />
       ) : null}
 
       {loading ? <p>Loading…</p> : null}
@@ -2166,6 +2270,8 @@ export default function App() {
                 </div>
               </div>
             ))}
+
+            <HonorablePanel film={film} info={film.honorable_mention} disabled={closed} onChange={changeHonorable} />
 
             <div className="comment-head">
               <h4>Comments on Film</h4>

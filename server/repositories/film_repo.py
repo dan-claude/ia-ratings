@@ -156,7 +156,7 @@ class FilmRepository:
         try:
             deleted = {}
             with conn:
-                for table in ("rating_scores", "ratings", "assignments", "finalists", "films"):  # children first
+                for table in ("rating_scores", "ratings", "assignments", "finalists", "honorable_mentions", "films"):  # children first
                     deleted[table] = conn.execute(f"DELETE FROM {table}").rowcount
                 # Restart the AUTOINCREMENT counters so a fresh import starts at id 1.
                 conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('ratings', 'films')")
