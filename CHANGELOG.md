@@ -1,3 +1,11 @@
+## Unreleased (branch `security-batch-1`): from the security audit
+First batch of `SECURITY_AUDIT_2026-12-23.md` (findings M4, L1, L8 and the audit part of L4). No schema change.
+- **Vite 7.3.8** (the development server had a critical advisory; `npm audit` now reports nothing).
+- **Headers.** Every `/api/` response is `Cache-Control: no-store`; new `Permissions-Policy` and `Cross-Origin-Opener-Policy: same-origin`; and a **stricter Content-Security-Policy in report-only mode** (nothing blocked) that reports to the new `POST /api/csp-report`, which writes one cleaned log line. After a few days with no `csp.report` lines in the log the strict policy can replace the enforced one.
+- **Film player sandbox.** The archive.org `<iframe>` gets a `sandbox` (scripts, same-origin of archive.org, presentation and pop-ups allowed; no navigating the page) and `allow="fullscreen; autoplay; picture-in-picture"`.
+- **Link detection** in film descriptions no longer uses a global regular expression with `.test()` (it could skip some links); the text is split once and every second piece is a link.
+- **CI.** A new `Dependency audit` job (`pip-audit`, `npm audit --omit=dev --audit-level=high`) on every push and pull request and every Monday. It does not block the deploy.
+
 ## Unreleased (branch `danger-zone-split`)
 - **Emptying the films is now two separate steps.** New **Delete all assignments and ratings** in the danger zone (`POST /api/admin/db/reset-all`, type `RESET ALL`): in *every* place (the main contest and all watch parties, closed ones too) it deletes every assignment, rating, comment, honorable mention and finalist and forgets the automatic emails, and keeps the films, people, roles and settings. **Empty the film database** (`POST /api/admin/db/empty`) now deletes **only the films** and is refused (409 `still_handed_out`, with the counts) while any assignment or rating exists anywhere, so the two are done in order. **Reset distribution** is unchanged and still resets one place (on the main page it now says "main contest only"). No schema change.
 

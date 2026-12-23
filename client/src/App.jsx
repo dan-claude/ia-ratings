@@ -6,10 +6,11 @@ import { PartyPeople, PlaceBanner, PlaceSwitcher, WatchPartiesTab } from './Part
 import { MAIN, PlaceContext, apiFor, hashFor, splitHash, usePlace } from './place.js'
 
 function linkifyText(text) {
-  const urlRegex = /(https?:\/\/[^\s]+)/g
-  const parts = text.split(urlRegex)
+  // Splitting on a pattern with one capture group puts every link at an odd position, so nothing has to be tested again
+  // (a global regex with .test() remembers where it stopped and misjudged some parts).
+  const parts = text.split(/(https?:\/\/[^\s]+)/)
   return parts.map((part, i) => {
-    if (!urlRegex.test(part)) return part
+    if (i % 2 === 0) return part
     // L3: Validate URL before rendering as a link — guard against javascript:/data: schemes.
     try {
       const parsed = new URL(part)
@@ -2201,7 +2202,9 @@ export default function App() {
             {film.creator ? <p className="film-by">by {film.creator}</p> : null}
 
             {film.embedUrl ? (
-              <iframe className="player" src={film.embedUrl} allowFullScreen title={film.title} />
+              <iframe className="player" src={film.embedUrl} allowFullScreen title={film.title}
+                sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
+                allow="fullscreen; autoplay; picture-in-picture" referrerPolicy="strict-origin-when-cross-origin" />
             ) : null}
 
             {film.description ? (

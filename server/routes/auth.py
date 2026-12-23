@@ -60,6 +60,29 @@ def request_link():
     return jsonify({"ok": True, "message": REQUEST_LINK_MESSAGE}), 202
 
 
+def _short(value, limit: int = 160) -> str:
+    """A browser-sent value made safe for one log line: text only, no query string or fragment, no line breaks, cut short."""
+    text = value if isinstance(value, str) else ""
+    text = text.split("?", 1)[0].split("#", 1)[0]
+    return repr(text[:limit])
+
+
+@auth_bp.post("/api/csp-report")
+@public
+@limiter.limit("30 per minute")
+def csp_report():
+    """Browsers send a violation of the report-only Content-Security-Policy here (see SECURITY_HEADERS in app.py). Nothing is
+    stored: one short log line (`csp.report ...`), then 204. Rate limited, small bodies only, and every value is cut down to
+    plain text with no query string, so a hostile page can't flood the log or fill it with long or multi-line text."""
+    if (request.content_length or 0) <= 8192:
+        data = request.get_json(silent=True, force=True)
+        report = data.get("csp-report") if isinstance(data, dict) else None
+        if isinstance(report, dict):
+            logger.warning("csp.report directive=%s blocked=%s page=%s", _short(report.get("effective-directive") or report.get("violated-directive"), 60),
+                           _short(report.get("blocked-uri"), 120), _short(report.get("document-uri"), 120))
+    return "", 204
+
+
 @auth_bp.post("/api/auth/signin")
 @public
 @limiter.limit("10 per minute; 50 per hour")

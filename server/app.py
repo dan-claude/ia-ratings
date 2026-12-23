@@ -86,8 +86,20 @@ SECURITY_HEADERS = {
         "script-src 'self'; object-src 'none'; base-uri 'self'; "
         "frame-src https://archive.org; frame-ancestors 'none'"
     ),
+    # The stricter policy we intend to enforce (every kind of resource limited to this site, fonts and scripts included, images
+    # and the player to archive.org), sent as **report-only** first: browsers log what it would have blocked to /api/csp-report
+    # and block nothing. Once a few days of real use show no reports, it replaces the enforced one above.
+    # style-src-attr 'unsafe-inline' is for the style="..." attributes React writes.
+    "Content-Security-Policy-Report-Only": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; "
+        "img-src 'self' https://archive.org https://*.archive.org data:; font-src 'self'; connect-src 'self'; "
+        "frame-src https://archive.org; form-action 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; "
+        "report-uri /api/csp-report"
+    ),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
 }
 _LARGE_BODY_LIMITS = {
     "admin.import_preview": 16 * 1024 * 1024,   # CSV text (2 MB max once decoded) inside JSON
@@ -270,6 +282,9 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         response.headers["X-Request-Id"] = rid
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
+        if request.path.startswith("/api/"):
+            # Rankings, comments, people and backups: never kept by a browser or a shared proxy.
+            response.headers.setdefault("Cache-Control", "no-store")
         if not dev:
             # Browsers remember this: keep it modest (no includeSubDomains / preload).
             response.headers.setdefault("Strict-Transport-Security", "max-age=15552000")

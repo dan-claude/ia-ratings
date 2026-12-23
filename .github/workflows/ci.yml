@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1"      # Mondays: the dependency audit below, so new advisories are found even when nobody pushes
 
 # Least privilege: these jobs only read the repository.
 permissions:
@@ -12,6 +14,7 @@ permissions:
 jobs:
   test:
     name: Python tests
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -29,6 +32,7 @@ jobs:
 
   build-client:
     name: Build React client
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -41,6 +45,32 @@ jobs:
 
       - name: Install and build
         run: cd client && npm ci && npm run build
+
+  # Known vulnerabilities in what the app ships (Python packages, and the client's non-development packages). On every push and
+  # pull request and every Monday. It is deliberately NOT a requirement for the deploy: a newly published advisory shouldn't
+  # block an unrelated urgent fix, but a red cross here means "look at this soon". (Development-only tools such as Vite's
+  # dev server are not in this check; run `npm audit` locally for those.)
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+
+      - name: Python packages
+        run: |
+          pip install pip-audit==2.10.1
+          pip-audit -r server/requirements.txt
+
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: "26"
+
+      - name: Client packages (the ones that ship)
+        run: cd client && npm audit --omit=dev --audit-level=high
 
   # Production deploy: only a push to main, only after both jobs above passed, so a failing test
   # run blocks the deploy. Railway builds the Dockerfile from the uploaded files and its own health

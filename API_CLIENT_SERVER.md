@@ -216,6 +216,14 @@ Clears the session (and its server-side record).
 { "ok": true }
 ```
 
+### POST /api/csp-report — public
+Where browsers report what the **report-only** Content-Security-Policy would have blocked (the `report-uri` of the
+`Content-Security-Policy-Report-Only` header; nothing is blocked by it). The body is the browser's own
+`{ "csp-report": { "effective-directive", "blocked-uri", "document-uri", ... } }`, sent as `application/csp-report`.
+Always 204 with no body. Nothing is stored: a report of 8 KB or less is written to the server log as one line
+(`csp.report directive=... blocked=... page=...`, text only, cut short, with no query string or fragment); bigger or malformed
+bodies are ignored. Rate limited to 30 a minute per client (429 after that).
+
 ### GET /api/me — user
 ```json
 {

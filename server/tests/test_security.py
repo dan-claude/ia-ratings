@@ -290,3 +290,50 @@ def test_signin_logs_the_client_address_but_not_the_token(app, caplog):
     text = " ".join(rec.getMessage() for rec in caplog.records)
     assert "signin.attempt remote_addr=" in text and "203.0.113.9" in text
     assert "super-secret-token" not in text
+
+
+# ---- hardening headers and the CSP report endpoint (security audit, first batch) --------------------------------------------
+
+def test_api_responses_are_never_cached_but_the_page_and_files_are_left_alone(app):
+    c = app.test_client()
+    assert c.get("/api/health").headers["Cache-Control"] == "no-store"
+    assert c.get("/api/me").headers["Cache-Control"] == "no-store"                     # an error answer too
+    assert c.get("/signin").headers.get("Cache-Control") != "no-store"
+
+
+def test_extra_hardening_headers_and_the_report_only_policy(app):
+    r = app.test_client().get("/api/health")
+    assert r.headers["Permissions-Policy"].startswith("camera=()") and "geolocation=()" in r.headers["Permissions-Policy"]
+    assert r.headers["Cross-Origin-Opener-Policy"] == "same-origin"
+    ro = r.headers["Content-Security-Policy-Report-Only"]
+    for part in ("default-src 'none'", "script-src 'self'", "style-src 'self'", "style-src-attr 'unsafe-inline'", "font-src 'self'",
+                 "connect-src 'self'", "form-action 'self'", "frame-src https://archive.org", "https://*.archive.org", "report-uri /api/csp-report"):
+        assert part in ro, part
+    assert "'unsafe-eval'" not in ro
+    assert "unsafe-inline" not in r.headers["Content-Security-Policy"]                  # the enforced policy is unchanged
+
+
+def test_a_csp_report_is_logged_in_one_clean_line_and_answered_with_204(app, caplog):
+    import logging
+    c = app.test_client()
+    body = {"csp-report": {"document-uri": "https://ia-ratings.org/?secret=abc#frag", "blocked-uri": "https://evil.example/x.js?token=zzz",
+                           "effective-directive": "script-src-elem\nforged-line", "violated-directive": "ignored"}}
+    with caplog.at_level(logging.WARNING, logger="server.routes.auth"):
+        r = c.post("/api/csp-report", data=__import__("json").dumps(body), content_type="application/csp-report")
+    assert r.status_code == 204 and r.data == b""
+    lines = [m for m in caplog.messages if m.startswith("csp.report")]
+    assert len(lines) == 1 and "\n" not in lines[0]
+    assert "secret=abc" not in lines[0] and "token=zzz" not in lines[0] and "#frag" not in lines[0]       # no query string or fragment
+    assert "evil.example/x.js" in lines[0] and "script-src-elem" in lines[0]
+
+
+def test_csp_report_ignores_junk_and_big_bodies_and_is_rate_limited(app, caplog):
+    import logging
+    c = app.test_client()
+    with caplog.at_level(logging.WARNING, logger="server.routes.auth"):
+        assert c.post("/api/csp-report", data="not json at all", content_type="application/csp-report").status_code == 204
+        assert c.post("/api/csp-report", json=[1, 2, 3]).status_code == 204
+        assert c.post("/api/csp-report", data="x" * 20000, content_type="application/csp-report").status_code == 204
+    assert [m for m in caplog.messages if m.startswith("csp.report")] == []
+    codes = [c.post("/api/csp-report", json={"csp-report": {}}).status_code for _ in range(40)]
+    assert 429 in codes and codes[0] == 204
