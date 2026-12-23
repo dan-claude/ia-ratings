@@ -205,8 +205,10 @@ def test_emptying_the_database_forgets_all_the_emails(mail):
     setup(app, admin)
     hand_out(admin)
     settle(app)
+    assert admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"}).status_code == 409                 # still handed out
+    assert admin.post("/api/admin/db/reset-all", json={"confirm": "RESET ALL"}).status_code == 200
+    assert app.repos["notifications"].list_all(1) == []                                                       # the hand-out's emails are forgotten
     assert admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"}).status_code == 200
-    assert app.repos["notifications"].list_all(1) == []
 
 
 def test_a_one_film_list_reads_properly(mail):

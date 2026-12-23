@@ -613,10 +613,36 @@ def look_up_lengths():
 _ALL_NOTIFICATIONS = ("reviewers_ready", "all_reviewed", "judges_ready", "judges_done")
 
 
+@admin_bp.post("/api/admin/db/reset-all")
+@site
+def reset_all_places():
+    """**Destructive.** Delete every assignment and every rating (with its scores), the finalists and the honorable mentions
+    in **every** place (the main contest and all watch parties, closed ones too), and forget the automatic emails that
+    announced them. The films, the people and their roles, and the settings stay, so the films can be handed out again.
+
+    The body must be {"confirm": "RESET ALL"}. This is the first of the two steps to empty the film database
+    (`/api/admin/db/empty` refuses while anything is handed out). Returns the totals and one entry per place.
+    """
+    data = request.get_json(silent=True) or {}
+    if data.get("confirm") != "RESET ALL":
+        return jsonify({"error": 'Send {"confirm": "RESET ALL"} to delete every assignment and rating in every place'}), 400
+    places, totals = [], {}
+    for p in current_app.repos["parties"].list_all():
+        deleted = current_app.registry.get(int(p["id"])).distribution.reset()
+        places.append({"party_id": int(p["id"]), "name": p["name"], "deleted": deleted})
+        for k, v in deleted.items():
+            totals[k] = totals.get(k, 0) + int(v)
+    current_app.services["notifications"].reset_everywhere(_ALL_NOTIFICATIONS)
+    current_app.logger.warning("admin.db.reset_all user_id=%s deleted=%s", session.get("user_id"), totals)
+    return jsonify({"ok": True, "deleted": totals, "places": places})
+
+
 @admin_bp.post("/api/admin/db/empty")
 @site
 def empty_db():
-    """Delete all films, assignments and ratings (users are kept).
+    """Delete all films (users, roles and settings are kept). Only when nothing is handed out: ratings can't exist without
+    their film, so the assignments and ratings of every place have to be deleted first (`/api/admin/db/reset-all`);
+    otherwise 409 `still_handed_out` with the counts.
 
     DESTRUCTIVE. The body must be {"confirm": "EMPTY"} so a stray request can't
     wipe the data. Refused while a background job is running.
@@ -626,6 +652,11 @@ def empty_db():
         return jsonify({"error": 'Send {"confirm": "EMPTY"} to empty the database'}), 400
     if current_app.services["jobs"].is_running():
         return jsonify({"error": "Wait for the running background job to finish first"}), 409
+    left = current_app.repos["films"].handed_out()
+    if left["assignments"] or left["ratings"]:
+        return jsonify({"error": f"Films are still handed out ({left['assignments']} assignments, {left['ratings']} ratings). "
+                                 "Delete the assignments and ratings first, then empty the film database.",
+                        "code": "still_handed_out", **left}), 409
     deleted = current_app.repos["films"].delete_all_with_ratings()
     current_app.services["notifications"].reset_everywhere(_ALL_NOTIFICATIONS)
     current_app.logger.warning("admin.db.emptied user_id=%s deleted=%s", session.get("user_id"), deleted)

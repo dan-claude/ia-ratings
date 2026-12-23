@@ -199,8 +199,11 @@ def test_resetting_the_hand_out_and_emptying_the_database_clear_the_picks(app):
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM honorable_mentions")["n"] == 0
     assign(app, uid, f1)
     c.put(URL, json={"identifier": "f1"})
-    assert admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"}).get_json()["deleted"]["honorable_mentions"] == 1
+    assert admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"}).status_code == 409                    # films can't be emptied while handed out
+    r = admin.post("/api/admin/db/reset-all", json={"confirm": "RESET ALL"})
+    assert r.get_json()["deleted"]["honorable_mentions"] == 1
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM honorable_mentions")["n"] == 0
+    assert admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"}).status_code == 200
     app.services["jobs"].wait(10)
 
 

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetDistributionControl, RestoreReport, SettingsTab } from './AdminExtras.jsx'
+import { BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetAllControl, ResetDistributionControl, RestoreReport, SettingsTab } from './AdminExtras.jsx'
 import { JudgingResultsTab, ResultsTab } from './AdminResults.jsx'
 import { FinalistsChooser, JudgingProgress } from './AdminFinalists.jsx'
 import { PartyPeople, PlaceBanner, PlaceSwitcher, WatchPartiesTab } from './PartyAdmin.jsx'
@@ -653,7 +653,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     setEmptying(false)
     if (ok) {
       const d = data.deleted || {}
-      setEmptyMsg(`Emptied: ${d.films ?? 0} films, ${d.assignments ?? 0} assignments and ${d.ratings ?? 0} ratings deleted.`)
+      setEmptyMsg(`Emptied: ${d.films ?? 0} films deleted.`)
       setEmptyOpen(false)
       setEmptyConfirmText('')
       setTables(null); setRows(null)   // invalidate cached DB browser data
@@ -1289,14 +1289,15 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
           <div style={{ border: '1px solid var(--danger-border)', background: 'var(--danger-bg)', borderRadius: 10, padding: '12px 14px', marginTop: 18 }}>
             <div style={{ fontWeight: 600, color: 'var(--danger)', marginBottom: 2 }}>Danger zone</div>
             <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>{siteView ? "These can't be undone. Download a backup first." : `These can't be undone, and they only touch ${place.name}. Download the exports first.`}</div>
+            {siteView && <ResetAllControl apiJson={apiJson} onDataChanged={onDataChanged} />}
             {siteView && <DangerCard title="Empty the film database">
-              <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 6 }}>Deletes all films, assignments and ratings. People stay.</div>
+              <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 6 }}>Deletes all the films, and nothing else. People stay. It only works when nothing is handed out anywhere: use <em>Delete all assignments and ratings</em> above first.</div>
               {!emptyOpen ? (
                 <button onClick={() => { setEmptyOpen(true); setEmptyMsg('') }} disabled={jobStatus?.state === 'running'} style={{ color: 'var(--danger)' }}>Empty film database…</button>
               ) : (
                 <div style={{ border: '1px solid var(--danger-border)', background: 'var(--surface)', borderRadius: 8, padding: 12, maxWidth: 520 }}>
                   <p style={{ margin: '0 0 8px', fontSize: 13 }}>
-                    This permanently deletes <strong>all films, assignments and ratings</strong>. User accounts are kept.
+                    This permanently deletes <strong>all films</strong>. User accounts are kept.
                     Raters will see "film database hasn't been set up" until you import again.
                   </p>
                   <label style={{ fontSize: 13 }}>Type <code>EMPTY</code> to confirm:{' '}
@@ -1310,7 +1311,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
               )}
               {emptyMsg && <div style={{ marginTop: 8, fontSize: 13, color: emptyMsg.startsWith('Error') ? 'var(--danger)' : 'var(--ok)' }}>{emptyMsg}</div>}
             </DangerCard>}
-            <ResetDistributionControl apiJson={apiJson} onDataChanged={onDataChanged} />
+            <ResetDistributionControl apiJson={apiJson} onDataChanged={onDataChanged} scope={siteView ? ' (main contest only)' : ''} />
             {judgingOn && <ClearPoolControl apiJson={apiJson} onDataChanged={onDataChanged} />}
           </div>
         )}

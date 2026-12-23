@@ -283,7 +283,7 @@ def test_a_host_gets_no_site_wide_pages(app, party):
     for path in ("/api/admin/db/tables", "/api/admin/db/backup", "/api/admin/db/users", "/api/admin/email", "/api/admin/jobs/status",
                  "/api/admin/backup-email", "/api/parties"):
         assert host.get(path).status_code == 403, path
-    for method, path in [("POST", "/api/admin/db/empty"), ("POST", "/api/admin/db/restore"), ("POST", "/api/admin/import"),
+    for method, path in [("POST", "/api/admin/db/empty"), ("POST", "/api/admin/db/reset-all"), ("POST", "/api/admin/db/restore"), ("POST", "/api/admin/import"),
                          ("POST", "/api/admin/films/lengths"), ("POST", "/api/admin/email/test"), ("POST", "/api/parties")]:
         assert host.open(path, method=method, json={}).status_code == 403, path
 

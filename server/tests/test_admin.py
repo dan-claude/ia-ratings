@@ -6,7 +6,7 @@ from server.tests.helpers import all_scores, assign, make_user, seed_film
 
 
 def test_admin_routes_require_an_admin(app, client):
-    paths = [("get", "/api/admin/jobs/status"), ("post", "/api/admin/db/empty"), ("get", "/api/admin/ratings.csv"),
+    paths = [("get", "/api/admin/jobs/status"), ("post", "/api/admin/db/empty"), ("post", "/api/admin/db/reset-all"), ("get", "/api/admin/ratings.csv"),
              ("get", "/api/admin/db/tables"), ("get", "/api/admin/db/backup")]
     for method, path in paths:
         assert getattr(client, method)(path).status_code == 401, path
@@ -42,15 +42,57 @@ def test_empty_requires_confirmation(app):
     assert admin.post("/api/admin/db/empty", json={"confirm": "yes"}).status_code == 400
 
 
-def test_empty_deletes_films_assignments_and_ratings_but_keeps_users(app):
+def test_reset_all_needs_the_exact_word_and_is_for_site_admins_only(app):
+    admin, _ = make_user(app, "a@example.com", ["admin"])
+    rev, _ = make_user(app, "r@example.com", ["reviewer"])
+    assert admin.post("/api/admin/db/reset-all", json={}).status_code == 400
+    assert admin.post("/api/admin/db/reset-all", json={"confirm": "RESET"}).status_code == 400
+    assert rev.post("/api/admin/db/reset-all", json={"confirm": "RESET ALL"}).status_code == 403
+    assert make_user(app, "n@example.com")[0].post("/api/admin/db/reset-all", json={"confirm": "RESET ALL"}).status_code == 403
+
+
+def test_reset_all_clears_every_place_and_keeps_films_people_and_settings(app):
+    from server.tests.helpers import add_member, make_party, set_pool
+    admin, _ = make_user(app, "a@example.com", ["admin"])
+    rev, rid = make_user(app, "r@example.com", ["reviewer"])
+    f1, f2 = seed_film(app, "f1"), seed_film(app, "f2")
+    assign(app, rid, f1)
+    assign(app, rid, f2)
+    rev.post("/api/films/f1/ratings", json={"scores": all_scores(), "comment": "main"})
+    rev.put("/api/me/honorable-mention", json={"identifier": "f2"})
+    pid, host, hid = make_party(app)
+    prev, prid = add_member(app, pid, "pr@example.com", ["reviewer"])
+    app.registry.get(pid).assignments.add(prid, f1)
+    prev.post(f"/api/parties/{pid}/films/f1/ratings", json={"scores": all_scores(4), "comment": "party"})
+    admin.post(f"/api/parties/{pid}/close")                                                                 # a closed party is cleared too
+    set_pool(app, ["f1"])
+    r = admin.post("/api/admin/db/reset-all", json={"confirm": "RESET ALL"})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["deleted"]["assignments"] == 3 and body["deleted"]["ratings"] == 2 and body["deleted"]["honorable_mentions"] == 1
+    assert [p["party_id"] for p in body["places"]] == [1, pid]
+    for t in ("assignments", "ratings", "rating_scores", "finalists", "honorable_mentions"):
+        assert app.db.fetchone(f"SELECT COUNT(*) AS n FROM {t}")["n"] == 0, t
+    assert app.repos["films"].count() == 2                                                                      # films stay
+    assert app.db.fetchone("SELECT COUNT(*) AS n FROM users")["n"] == 4                                         # people stay
+    assert app.db.fetchone("SELECT COUNT(*) AS n FROM memberships WHERE role = 'reviewer'")["n"] == 2          # and their roles
+
+
+def test_empty_is_refused_while_anything_is_handed_out_then_deletes_only_the_films(app):
     admin, aid = make_user(app, "a@example.com", ["admin"])
     rev, rid = make_user(app, "r@example.com", ["reviewer"])
     fid = seed_film(app, "f1")
     assign(app, rid, fid)
     rev.post("/api/films/f1/ratings", json={"scores": all_scores(), "comment": "hi"})
     r = admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"})
+    assert r.status_code == 409 and r.get_json()["code"] == "still_handed_out"
+    assert r.get_json()["assignments"] == 1 and r.get_json()["ratings"] == 1
+    assert app.repos["films"].count() == 1 and app.db.fetchone("SELECT COUNT(*) AS n FROM ratings")["n"] == 1     # nothing was deleted
+    assert admin.post("/api/admin/db/reset-all", json={"confirm": "RESET ALL"}).status_code == 200            # step 1: the hand-out
+    assert app.repos["films"].count() == 1                                                                     # the films stay
+    r = admin.post("/api/admin/db/empty", json={"confirm": "EMPTY"})                                           # step 2: the films
     assert r.status_code == 200
-    assert r.get_json()["deleted"] == {"rating_scores": 3, "ratings": 1, "assignments": 1, "finalists": 0, "honorable_mentions": 0, "films": 1}
+    assert r.get_json()["deleted"] == {"rating_scores": 0, "ratings": 0, "assignments": 0, "finalists": 0, "honorable_mentions": 0, "films": 1}
     for t in ("films", "assignments", "ratings", "rating_scores"):
         assert app.db.fetchone(f"SELECT COUNT(*) AS n FROM {t}")["n"] == 0
     assert app.db.fetchone("SELECT COUNT(*) AS n FROM users")["n"] == 2

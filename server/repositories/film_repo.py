@@ -145,6 +145,11 @@ class FilmRepository:
         finally:
             conn.close()
 
+    def handed_out(self) -> dict:
+        """How many assignments and ratings exist in every place together (what must be deleted before the films can be emptied)."""
+        return {"assignments": int(self.db.fetchone("SELECT COUNT(*) AS n FROM assignments")["n"]),
+                "ratings": int(self.db.fetchone("SELECT COUNT(*) AS n FROM ratings")["n"])}
+
     def delete_all_with_ratings(self) -> dict:
         """Delete every film plus all assignments, ratings, scores and finalists (which reference films) in **every**
         place: the films are one shared set.

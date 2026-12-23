@@ -756,20 +756,32 @@ Clears the pool and the judges' pool assignments, so it can be chosen again, and
 `{ "ok": true, "removed_assignments": 20 }`; 409 `judges_have_rated` once any judge has rated a pool
 film (use the distribution reset to start over). The judges' "films to judge" emails are forgotten too.
 
+### POST /api/admin/db/reset-all — admin
+**Destructive.** Step 1 of emptying the films. Deletes every assignment, rating (with its scores and comment), finalist and
+honorable mention in **every** place (the main contest and all watch parties, closed ones too) and forgets the automatic
+emails that announced them, so the films can be handed out again. The films, the people and their roles and the settings
+stay. The body must contain the confirmation word:
+```json
+{ "confirm": "RESET ALL" }
+```
+200: `{ "ok": true, "deleted": { "rating_scores": 12, "ratings": 4, "assignments": 8, "judges_pool_cleared": 2, "honorable_mentions": 3 },
+"places": [ { "party_id": 1, "name": "Main contest", "deleted": { ... } }, ... ] }` (the totals, then the same per place).
+Errors: 400 if `confirm` is missing or not exactly `"RESET ALL"`; 403 for anyone but a site admin (a host can only reset their own
+party with `POST /api/parties/<id>/admin/distribute/reset`).
+
 ### POST /api/admin/db/empty — admin
-**Destructive.** Deletes every film and all assignments, ratings and scores (user accounts
-and migrations are kept). The body must contain the confirmation word:
+**Destructive.** Deletes every film (user accounts, roles, settings and migrations are kept). It **only works when nothing is
+handed out anywhere**: ratings can't exist without their film, so delete the assignments and ratings first with
+`POST /api/admin/db/reset-all`. The body must contain the confirmation word:
 ```json
 { "confirm": "EMPTY" }
 ```
-200: `{ "ok": true, "deleted": { "rating_scores": 12, "ratings": 4, "assignments": 8, "finalists": 2, "films": 268 } }`
+200: `{ "ok": true, "deleted": { "rating_scores": 0, "ratings": 0, "assignments": 0, "finalists": 0, "honorable_mentions": 0, "films": 268 } }`
 
-The films are one shared set, so this empties **every** place (the main contest and every watch party lose their handed-out
-films, ratings and finalists; people and their roles stay). The record of the automatic emails is cleared too, in every place,
-so they can go out again.
-Errors: 400 if `confirm` is missing or not exactly `"EMPTY"`; 409 while the background
-job is running. After this, `GET /api/films/next` returns `no_films` until the next import.
-Download a backup first if the data may be needed.
+The films are one shared set, so every place loses them. The record of the automatic emails is cleared too.
+Errors: 400 if `confirm` is missing or not exactly `"EMPTY"`; 409 `{ "code": "still_handed_out", "assignments": n, "ratings": n,
+"error": ... }` while any assignment or rating exists in any place (nothing is deleted); 409 while the background job is running.
+After this, `GET /api/films/next` returns `no_films` until the next import. Download a backup first if the data may be needed.
 
 ### GET /api/admin/ratings.csv — host
 CSV download (`Content-Disposition: attachment; filename="ratings.csv"`), one row per

@@ -202,7 +202,7 @@ export function DangerCard({ title, children }) {
 const msgColor = (msg) => (msg.startsWith('Error') ? 'var(--danger)' : 'var(--ok)')
 
 // Reset distribution: deletes every assignment and rating and empties the judges' pool.
-export function ResetDistributionControl({ apiJson, onDataChanged }) {
+export function ResetDistributionControl({ apiJson, onDataChanged, scope = '' }) {
   const [info, setInfo] = useState(null)
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
@@ -223,8 +223,8 @@ export function ResetDistributionControl({ apiJson, onDataChanged }) {
   }
   const total = info ? info.assignments.assigned + info.assignments.seen + info.assignments.rated : null
   return (
-    <DangerCard title="Reset distribution">
-      <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 6 }}>Deletes every assignment and every rating, and clears the finalists, so the films can be handed out again.</div>
+    <DangerCard title={`Reset distribution${scope}`}>
+      <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 6 }}>Deletes every assignment and every rating{scope ? ' in the main contest only' : ''}, and clears the finalists, so the films can be handed out again.</div>
       {!open ? (
         <button onClick={() => { setOpen(true); setMsg('') }} disabled={!!info && !info.distributed} style={{ color: 'var(--danger)' }}>Reset distribution…</button>
       ) : (
@@ -242,6 +242,50 @@ export function ResetDistributionControl({ apiJson, onDataChanged }) {
         </div>
       )}
       {info && !info.distributed && <span style={{ fontSize: 12, color: 'var(--muted)', marginLeft: 8 }}>Nothing has been handed out.</span>}
+      {msg && <div style={{ marginTop: 6, fontSize: 13, color: msgColor(msg) }}>{msg}</div>}
+    </DangerCard>
+  )
+}
+
+// Step 1 of emptying the films (site admin): delete every assignment and rating in every place. The films, the people and the settings stay.
+export function ResetAllControl({ apiJson, onDataChanged }) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+  async function resetAll() {
+    setBusy(true); setMsg('')
+    const { ok, data } = await apiJson('/api/admin/db/reset-all', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: 'RESET ALL' }),
+    })
+    setBusy(false)
+    if (!ok) { setMsg(`Error: ${data?.error || 'Could not delete them'}`); return }
+    const d = data.deleted || {}
+    setMsg(`Deleted ${d.assignments ?? 0} assignments and ${d.ratings ?? 0} ratings in ${data.places?.length ?? 0} place${data.places?.length === 1 ? '' : 's'}. The films and people are untouched.`)
+    setOpen(false); setText('')
+    onDataChanged()
+  }
+  return (
+    <DangerCard title="Delete all assignments and ratings">
+      <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 6 }}>
+        In <strong>every place</strong> (the main contest and all watch parties, closed ones too): deletes every assignment, rating, comment, honorable mention and finalist, so the films can be handed out again. The films, people, roles and settings stay. Do this first if you want to empty the film database.
+      </div>
+      {!open ? (
+        <button onClick={() => { setOpen(true); setMsg('') }} style={{ color: 'var(--danger)' }}>Delete all assignments and ratings…</button>
+      ) : (
+        <div style={{ border: '1px solid var(--danger-border)', background: 'var(--surface)', borderRadius: 8, padding: 12, maxWidth: 520 }}>
+          <p style={{ margin: '0 0 8px', fontSize: 13 }}>
+            This permanently deletes <strong>everyone's assignments and ratings in every place</strong>. Download a backup first.
+          </p>
+          <label style={{ fontSize: 13 }}>Type <code>RESET ALL</code> to confirm:{' '}
+            <input value={text} onChange={(e) => setText(e.target.value)} style={{ width: 120 }} autoComplete="off" />
+          </label>
+          <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+            <button onClick={resetAll} disabled={text !== 'RESET ALL' || busy} style={{ color: 'var(--danger)' }}>{busy ? 'Deleting…' : 'Delete everything'}</button>
+            <button onClick={() => { setOpen(false); setText('') }} disabled={busy}>Cancel</button>
+          </div>
+        </div>
+      )}
       {msg && <div style={{ marginTop: 6, fontSize: 13, color: msgColor(msg) }}>{msg}</div>}
     </DangerCard>
   )
