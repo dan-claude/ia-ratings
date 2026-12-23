@@ -1504,43 +1504,44 @@ function Star({ filled }) {
   )
 }
 
-// "Honorable mention" on the rating screen: each reviewer or judge may pick one film they hold, per round, as a special
-// mention. It saves on its own (not with the scores) and never changes a score. `info` is the film payload's
-// `honorable_mention`: { round, is_this, current, locked }.
-function HonorablePanel({ film, info, disabled, onChange }) {
+// The honorable-mention star next to Submit on the rating screen: each reviewer or judge may pick one film they hold, per
+// round, as a special mention. It saves on its own (not with the scores) and never changes a score. `info` is the film
+// payload's `honorable_mention`: { round, is_this, current, locked }. The explanation is its hover (and focus) text; after
+// a change a short message says what happened, because a phone has no hover.
+function HonorableStar({ film, info, closedParty, onChange }) {
   const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState('')
-  useEffect(() => { setMsg('') }, [film.identifier, film.round])
+  const [msg, setMsg] = useState(null)
+  const timer = useRef(null)
+  useEffect(() => { setMsg(null) }, [film.identifier, film.round])
+  useEffect(() => () => clearTimeout(timer.current), [])
   if (!info) return null
-  const there = info.round === 'judges' ? 'as a judge' : 'as a reviewer'
-  async function act(remove) {
-    setBusy(true); setMsg('')
-    const res = remove ? await onChange('remove', info.round) : await onChange('choose', info.round)
+  const blocked = closedParty || info.locked
+  let tip
+  if (closedParty) tip = "This watch party is closed, so honorable mentions can't be changed."
+  else if (info.locked) tip = info.current ? `Reviewing is closed, so your honorable mention can't be changed. Yours is ${info.current.title}.` : "Reviewing is closed, so honorable mentions can't be chosen any more."
+  else if (info.is_this) tip = 'This is your honorable mention. Click to remove it.'
+  else if (info.current) tip = `Make this my honorable mention (replaces ${info.current.title})`
+  else tip = 'Make this my honorable mention'
+  function say(m) { setMsg(m); clearTimeout(timer.current); timer.current = setTimeout(() => setMsg(null), 8000) }
+  async function press() {
+    if (blocked || busy) return
+    const previous = info.current
+    setBusy(true)
+    const res = await onChange(info.is_this ? 'remove' : 'choose', info.round)
     setBusy(false)
-    setMsg(res.ok ? (remove ? 'Removed' : 'Saved just now') : (res.error || 'Could not save that'))
+    if (!res.ok) say({ text: res.error || 'Could not save that', bad: true })
+    else say({ text: info.is_this ? 'Honorable mention removed' : previous ? `Saved · moved from ${previous.title}` : 'Honorable mention saved' })
   }
-  const closedNote = info.locked
-    ? <p>Reviewing is closed, so reviewing honorable mentions can't be changed any more.{info.current ? <> Yours is <b>{info.current.title}</b>.</> : ' You did not pick one.'}</p>
-    : null
   return (
-    <div className={`hm-panel${info.is_this ? ' chosen' : ''}`}>
-      <div className="hm-head"><Star filled={info.is_this} />{info.is_this ? 'Your honorable mention' : 'Honorable mention'}</div>
-      {closedNote || (info.is_this ? (
-        <p>This is the film you picked {there} here. Only the contest team sees your pick, and it never changes your scores.</p>
-      ) : info.current ? (
-        <div className="hm-swap">Your honorable mention is <b>{info.current.title}</b>. Choosing this film moves it here.</div>
-      ) : (
-        <p>Pick one film you think deserves a special mention. You can have one at a time and change it later. It is separate from your scores.</p>
-      ))}
-      {!info.locked && (
-        <div className="hm-row">
-          {info.is_this
-            ? <button type="button" onClick={() => act(true)} disabled={busy || disabled}>Remove</button>
-            : <button type="button" className="hm-gold" onClick={() => act(false)} disabled={busy || disabled}>Make this my honorable mention</button>}
-          {msg ? <span role="status" style={{ fontSize: 13, color: msg.startsWith('Could') || msg.includes('closed') ? 'var(--danger)' : 'var(--ok)' }}>{msg}</span> : null}
-        </div>
-      )}
-    </div>
+    <>
+      <span className="tip" data-tip={tip}>
+        <button type="button" className={`hm-star${info.is_this ? ' chosen' : ''}`} aria-label={tip} aria-pressed={info.is_this}
+          aria-disabled={blocked || undefined} onClick={press} disabled={busy}>
+          <Star filled={info.is_this} />
+        </button>
+      </span>
+      {msg ? <span role="status" className={`hm-msg${msg.bad ? ' bad' : ''}`}>{msg.text}</span> : null}
+    </>
   )
 }
 
@@ -1689,7 +1690,7 @@ function HonorableNote({ honorable, films, bothRoles }) {
   const holds = (round) => films.some((f) => f.round === round)
   if (picks.length === 0) {
     return (
-      <div className="mynote empty">You have not picked an honorable mention yet. Open a film and use the star button under the scores.</div>
+      <div className="mynote empty">You have not picked an honorable mention yet. Open a film and press the star button next to Submit.</div>
     )
   }
   return (
@@ -2094,6 +2095,7 @@ export default function App() {
   const total = categories.reduce((sum, c) => sum + (scores[c.key] || 0), 0)
   const maxTotal = categories.reduce((sum, c) => sum + c.max, 0) || 1
   const submitLabel = submitting ? (rated ? 'Saving…' : 'Loading next film…') : (rated ? 'Update scores' : 'Submit & Next')
+  const topSubmitLabel = submitting ? submitLabel : (rated ? 'Update scores' : 'Submit')       // the button beside the score is shorter: it still moves on to the next film
   // The person's other copy of this film (a pool film is rated once in each round), for the locked banner.
   const judgingCopy = locked && film && myFilmList ? myFilmList.find((f) => f.identifier === film.identifier && f.round === 'judges') : null
 
@@ -2238,12 +2240,11 @@ export default function App() {
                 <div style={{ fontWeight: 500 }}>
                   {allChosen ? <>{categories.map((c) => scores[c.key]).join(' + ')} = <strong>{total}</strong></> : <span style={{ color: 'var(--muted)' }}>Choose a score in every category.</span>}
                 </div>
-                {!locked && (
-                  <div className="score-action">
-                    <button className="btn-primary" onClick={submit} disabled={!allChosen || submitting}>{submitLabel}</button>
-                    {saved?.kind === 'update' ? <span role="status" style={{ color: 'var(--ok)', fontSize: 13 }}>Saved just now ({saved.total})</span> : null}
-                  </div>
-                )}
+                <div className="score-action">
+                  {!locked && <button className="btn-primary" onClick={submit} disabled={!allChosen || submitting}>{topSubmitLabel}</button>}
+                  <HonorableStar film={film} info={film.honorable_mention} closedParty={closed} onChange={changeHonorable} />
+                  {!locked && saved?.kind === 'update' ? <span role="status" style={{ color: 'var(--ok)', fontSize: 13 }}>Saved just now ({saved.total})</span> : null}
+                </div>
               </div>
             </div>
 
@@ -2270,8 +2271,6 @@ export default function App() {
                 </div>
               </div>
             ))}
-
-            <HonorablePanel film={film} info={film.honorable_mention} disabled={closed} onChange={changeHonorable} />
 
             <div className="comment-head">
               <h4>Comments on Film</h4>
