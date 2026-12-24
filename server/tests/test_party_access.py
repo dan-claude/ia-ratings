@@ -202,7 +202,8 @@ def test_the_main_contests_host_pages_are_for_site_admins_only(world):
                   ("POST", "/api/admin/distribute"), ("GET", "/api/admin/notifications")]
     for who in ("host_p", "host_q", "rev_p", "stranger", "main_rev"):
         for method, path in host_paths:
-            assert world[who].open(path, method=method).status_code == 403, (who, path)
+            # a main-contest reviewer is a member (403: not a host); everyone else holds no role there at all (404)
+            assert world[who].open(path, method=method).status_code == (403 if who == "main_rev" else 404), (who, path)
     for method, path in host_paths[:3]:
         assert world["admin"].open(path, method=method).status_code == 200, path
 
@@ -210,13 +211,13 @@ def test_the_main_contests_host_pages_are_for_site_admins_only(world):
 def test_a_host_cannot_reach_the_main_contests_party_routes_by_number(world):
     """`/api/parties/1/...` is the main contest too, and gets the same answers as the old addresses."""
     for path in ("/admin/progress", "/admin/rankings", "/admin/results/ratings", "/admin/settings", "/admin/judges-pool"):
-        assert world["host_p"].get(f"/api/parties/1{path}").status_code == 403, path
+        assert world["host_p"].get(f"/api/parties/1{path}").status_code == 404, path
         assert world["admin"].get(f"/api/parties/1{path}").status_code in (200, 409), path
 
 
 def test_the_main_contests_people_routes_are_not_for_hosts_or_the_site_admins_party_tools(world):
     for method, path in [("GET", "/api/parties/1/members"), ("POST", "/api/parties/1/members")]:
-        assert world["host_p"].open(path, method=method, json={}).status_code == 403
+        assert world["host_p"].open(path, method=method, json={}).status_code == 404
         r = world["admin"].open(path, method=method, json={"email": "x@example.org", "roles": ["reviewer"]})
         assert r.status_code == 409 and r.get_json()["code"] == "main_contest"           # (managed on the People page)
 

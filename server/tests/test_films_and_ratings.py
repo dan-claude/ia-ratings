@@ -31,7 +31,7 @@ def test_next_film_explains_why_there_is_none(app):
     nobody, _ = make_user(app, "n@example.com")
     admin, _ = make_user(app, "a@example.com", ["admin"])
     rev, rid = setup_reviewer(app)
-    assert nobody.get("/api/films/next").get_json()["code"] == "no_role"
+    assert nobody.get("/api/films/next").status_code == 404                        # no role in the main contest: it isn't theirs
     assert admin.get("/api/films/next").get_json()["code"] == "no_role"           # admin alone doesn't rate
     assert rev.get("/api/films/next").get_json()["code"] == "no_films"
     fid = seed_film(app, "f1")
@@ -223,9 +223,9 @@ def test_listing_does_not_mark_films_as_seen(app):
 
 def test_my_films_is_for_reviewers_and_judges_only(app, client):
     assert client.get("/api/me/films").status_code == 401
-    for roles in ([], ["admin"]):
+    for roles, status in (([], 404), (["admin"], 403)):                            # no role: not their place; admin alone: no rating role
         c, _ = make_user(app, f"{'-'.join(roles) or 'none'}@example.com", roles)
-        assert c.get("/api/me/films").status_code == 403
+        assert c.get("/api/me/films").status_code == status
     j, jid = make_user(app, "j@example.com", ["judge"])
     assign(app, jid, seed_film(app, "f1"))
     assert [f["identifier"] for f in j.get("/api/me/films").get_json()["films"]] == ["f1"]

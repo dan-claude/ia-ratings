@@ -23,7 +23,7 @@ export function OverviewTab({ apiJson, judgingOn = true }) {
     const [prog, people, pool, job, notes, backup] = await Promise.all([
       apiJson('/api/admin/progress'),
       isMain ? apiJson('/api/admin/users') : apiJson(`/api/parties/${party}/members`),
-      judgingOn ? apiJson('/api/admin/judges-pool') : Promise.resolve({ ok: true, data: { exists: false, films: [], judges: [] } }),
+      judgingOn ? apiJson('/api/admin/judges-pool').then((r) => (!r.ok && r.data?.code === 'judging_off' ? { ok: true, data: { exists: false, films: [], judges: [] } } : r)) : Promise.resolve({ ok: true, data: { exists: false, films: [], judges: [] } }),
       isMain ? apiJson('/api/admin/jobs/status') : Promise.resolve({ ok: true, data: null }),
       apiJson('/api/admin/notifications'), isMain ? apiJson('/api/admin/backup-email') : Promise.resolve({ ok: false }),
     ])

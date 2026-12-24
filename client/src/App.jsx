@@ -292,10 +292,12 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   const { link, api } = place
   const siteView = place.isMain                      // the main contest's pages: the site admin's own (films, accounts, backups, ...)
   // Does this place have a judging round? (The main contest always does; a watch party's host can switch it off.)
-  const [judgingOn, setJudgingOn] = useState(true)
+  // null = a party's answer has not arrived yet (pages that depend on it wait, instead of guessing "on" and asking for finalists
+  // a party without judging refuses)
+  const [judgingOn, setJudgingOn] = useState(siteView ? true : null)
   useEffect(() => {
     if (siteView) return
-    apiJson('/api/admin/settings').then(({ ok, data }) => { if (ok) setJudgingOn(!!data.judging_enabled) })
+    apiJson('/api/admin/settings').then(({ ok, data }) => { setJudgingOn(ok ? !!data.judging_enabled : true) })
   }, [])
   const siteTabs = ['overview', 'films', 'people', 'settings', 'progress', 'results', 'judging', 'judging-results', 'data', 'activity', 'parties']
   const hostTabs = ['overview', 'people', 'settings', 'progress', 'results', ...(judgingOn ? ['judging', 'judging-results'] : []), 'data', 'activity']
@@ -764,7 +766,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         )}
 
         {/* ── Overview ── */}
-        {tab === 'overview' && <OverviewTab apiJson={apiJson} judgingOn={judgingOn} />}
+        {tab === 'overview' && judgingOn !== null && <OverviewTab key={String(judgingOn)} apiJson={apiJson} judgingOn={judgingOn} />}
 
         {/* ── Reviews ── */}
         {tab === 'progress' && <><ReviewsTab apiJson={apiJson} onDataChanged={onDataChanged} />{judgingOn && <FinalistsChooser apiJson={apiJson} onDataChanged={onDataChanged} />}</>}
@@ -1839,7 +1841,10 @@ export default function App() {
   const isSiteAdmin = !!me?.is_admin
   const isHost = isMain ? isSiteAdmin : (isSiteAdmin || roles.includes('host'))
   const canRate = roles.includes('reviewer') || roles.includes('judge')
-  const placeKnown = isMain || !!place                                            // (a party they aren't in is shown as not available)
+  // The main contest is a place like any other: someone who only belongs to watch parties (or to nothing) has no part in it,
+  // and the server answers 404 for its pages.
+  const hasMain = !!me && (me.is_admin || me.is_reviewer || me.is_judge || (me.roles || []).length > 0)
+  const placeKnown = isMain ? hasMain : !!place                                   // (a place they aren't in is shown as not available)
   const atPlaceRoot = window.location.hash.replace(/^#\/?/, '') === (isMain ? '' : `p/${party}`)
   const closed = !isMain && place?.status === 'closed'
   const placeName = isMain ? 'Main contest' : (place?.name || `Watch party ${party}`)
@@ -2092,12 +2097,20 @@ export default function App() {
     if (landed === me.id) return
     rememberedParty.current = me.last_party_id
     if (!route.explicit && window.location.pathname !== '/signin' && window.location.hash === '') {
-      const hasMain = me.is_admin || me.is_reviewer || me.is_judge
+      const hasMain = me.is_admin || me.is_reviewer || me.is_judge || (me.roles || []).length > 0
       const target = me.last_party_id && me.last_party_id !== MAIN ? me.last_party_id : (hasMain ? MAIN : (me.places?.[0]?.party_id ?? MAIN))
       if (target !== MAIN) navigate(hashFor(target, ''), { replace: true })
     }
     setLanded(me.id)
   }, [me?.id])
+
+  // Someone with no part in the main contest who opens one of its addresses (an old bookmark, a link without a place) is taken to
+  // the place they do belong to.
+  useEffect(() => {
+    if (!me || landed !== me.id || hasMain || !isMain || window.location.pathname === '/signin') return
+    const target = (me.places || []).find((p) => p.party_id === me.last_party_id) || (me.places || [])[0]
+    if (target) navigate(hashFor(target.party_id, ''), { replace: true })
+  }, [me?.id, landed, party, hasMain])
 
   // The place they are in now is where they land next time.
   useEffect(() => {
@@ -2184,7 +2197,13 @@ export default function App() {
       <div className="frame">
       {reauth ? <ReauthBanner email={me.email} onClose={() => setReauth(false)} /> : null}
       <PlaceBanner name={placeName} isMain={isMain} closed={closed} actingAsAdmin={!isMain && isSiteAdmin && !roles.includes('host')} />
-      {!placeKnown ? (
+      {!placeKnown && isMain && !(me.places || []).length ? (
+        <div role="status" style={{ marginTop: 14, padding: '12px 14px', border: '1px solid var(--info-border)', background: 'var(--info-bg)', borderRadius: 8, maxWidth: 620 }}>
+          <strong>You're signed in, but you haven't been given a part in any contest yet.</strong>
+          <div style={{ marginTop: 6 }}>Ask the person who invited you to give you a role (reviewer, judge or participant). Once they have, come back to this page.</div>
+        </div>
+      ) : null}
+      {!placeKnown && !isMain ? (
         <div role="alert" style={{ marginTop: 14, padding: '12px 14px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8, maxWidth: 620 }}>
           That watch party isn't available to you. It may have been closed or removed, or your invitation may be for another place.
           {' '}<a href="#/">Go to the main contest</a>
