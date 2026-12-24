@@ -12,6 +12,7 @@ DEFAULTS = {
     "watch_time_enabled": True,     # show reviewers and judges how much film time they have left
     "reviews_per_film": 2,          # how many different reviewers get each film: a number, or "everyone"
     "judging_enabled": True,        # does this place have the judging round (finalists) at all
+    "participants_start_with_film": False,   # watch parties: do participants' screens start with the film player shown? (they can switch it)
 }
 
 # The main contest always has the judging round. (Its reviewers per film started out fixed at 2; it is a setting like any
@@ -99,6 +100,10 @@ class SettingsService:
             if n != EVERYONE and (isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_REVIEWS_PER_FILM):
                 raise ValueError(f'reviews_per_film must be a whole number from 1 to {MAX_REVIEWS_PER_FILM}, or "{EVERYONE}"')
             clean["reviews_per_film"] = n
+        if "participants_start_with_film" in data:
+            if not isinstance(data["participants_start_with_film"], bool):
+                raise ValueError("participants_start_with_film must be true or false")
+            clean["participants_start_with_film"] = data["participants_start_with_film"]
         if "judging_enabled" in data:
             if not isinstance(data["judging_enabled"], bool):
                 raise ValueError("judging_enabled must be true or false")

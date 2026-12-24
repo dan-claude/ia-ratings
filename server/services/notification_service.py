@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+from ..repositories.membership_repo import REVIEWING_ROLES
 from ..repositories.notification_repo import NotificationRepository
 from ..repositories.party_repo import MAIN_PARTY_ID
 from ..repositories.user_repo import UserRepository
@@ -65,7 +66,7 @@ class NotificationService:
         ctx = self.registry.get(party_id)
         if kind == "reviewers_ready":
             with_films = set(ctx.assignments.user_ids_in_round("reviewers"))
-            return [u for u in ctx.members.user_ids_with_role("reviewer") if u in with_films]
+            return [u for u in ctx.members.user_ids_with_role(*REVIEWING_ROLES) if u in with_films]
         if kind == "judges_ready":
             if not ctx.settings.judging_enabled():
                 return []

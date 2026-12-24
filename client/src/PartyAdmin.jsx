@@ -5,7 +5,7 @@ import { MAIN, hashFor, usePlace } from './place.js'
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
 const msgColor = (msg) => (msg.startsWith('Error') ? 'var(--danger)' : 'var(--ok)')
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
-const ROLE_LABEL = { host: 'Host', reviewer: 'Reviewer', judge: 'Judge' }
+const ROLE_LABEL = { host: 'Host', reviewer: 'Reviewer', participant: 'Participant', judge: 'Judge' }
 
 // Which place am I looking at? Only shown to someone who has more than one.
 export function PlaceSwitcher({ places, party, onChange }) {

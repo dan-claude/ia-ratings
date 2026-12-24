@@ -172,7 +172,8 @@ def test_the_main_contest_always_has_judging_and_starts_at_two_reviewers(app):
     r = admin.put("/api/admin/settings", json={"judging_enabled": False})
     assert r.status_code == 400 and "main contest" in r.get_json()["error"].lower()
     assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20, "watch_time_enabled": True,
-                                                            "reviews_per_film": 2, "judging_enabled": True}
+                                                            "reviews_per_film": 2, "judging_enabled": True,
+                                                            "participants_start_with_film": False}
     # (the number of reviewers per film is a setting like in any other place now: see test_change_set_5.py)
 
 

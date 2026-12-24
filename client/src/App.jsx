@@ -185,7 +185,8 @@ function ReviewsTab({ apiJson, onDataChanged }) {
   if (!data) return error ? <div style={{ color: 'var(--danger)' }}>{error}</div> : <p style={{ color: 'var(--muted)' }}>Loading…</p>
 
   const o = data.overall
-  const raters = data.people.filter((p) => p.roles.includes('reviewer') || p.roles.includes('judge'))
+  const isReviewing = (p) => p.roles.includes('reviewer') || p.roles.includes('participant')       // a participant is handed films like a reviewer
+  const raters = data.people.filter((p) => isReviewing(p) || p.roles.includes('judge'))
   const person = data.people.find((p) => p.id === openPerson)
   const personFilms = person
     ? data.films.flatMap((f) => f.assignees.filter((x) => x.user_id === person.id).map((a) => ({ f, a })))
@@ -223,7 +224,7 @@ function ReviewsTab({ apiJson, onDataChanged }) {
             <button className="btn-primary" onClick={() => setConfirmDistribute(true)} disabled={o.films === 0}>Hand out the films…</button>
           ) : (
             <div>
-              <div style={{ fontSize: 13, marginBottom: 6 }}>Hand out {o.films} films to the {raters.filter((p) => p.roles.includes('reviewer')).length} reviewers now?</div>
+              <div style={{ fontSize: 13, marginBottom: 6 }}>Hand out {o.films} films to the {raters.filter(isReviewing).length} reviewers now?</div>
               <button className="btn-primary" onClick={distribute} disabled={busy}>{busy ? 'Working…' : 'Yes, hand them out'}</button>{' '}
               <button onClick={() => setConfirmDistribute(false)} disabled={busy}>Cancel</button>
             </div>
@@ -234,7 +235,7 @@ function ReviewsTab({ apiJson, onDataChanged }) {
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Films have been handed out</div>
           <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>Every film goes to {o.reviews_per_film} reviewers. To start over, use <a href={link('#/admin/data')}>Reset distribution</a> under {place.isMain ? 'Exports and safety' : 'Exports'}.</div>
           {!data.films.some((f) => f.in_judges_pool) && (() => {
-            const reviewerCount = raters.filter((p) => p.roles.includes('reviewer')).length
+            const reviewerCount = raters.filter(isReviewing).length
             const options = []
             for (let n = o.reviews_per_film + 1; n <= reviewerCount; n++) options.push(n)
             const wanted = moreChoice === 'everyone' ? 'everyone' : Number(moreChoice)
@@ -1849,7 +1850,7 @@ const STATUS_WORDS = { assigned: 'Not opened', seen: 'Opened', rated: 'Rated' }
 
 function MyFilmsScreen({ films, roles, watchTime, honorable }) {
   const { link } = usePlace()
-  const bothRoles = roles.includes('reviewer') && roles.includes('judge')
+  const bothRoles = (roles.includes('reviewer') || roles.includes('participant')) && roles.includes('judge')
   const [filter, setFilter] = useState('all')
   const count = (st) => films.filter((f) => f.status === st).length
   const shown = filter === 'all' ? films : films.filter((f) => f.status === filter)
@@ -1945,7 +1946,20 @@ export default function App() {
   const shownRoles = roles.length || !me?.is_admin ? roles : ['admin']            // a site admin acting in a party holds no role there, but runs it
   const isSiteAdmin = !!me?.is_admin
   const isHost = isMain ? isSiteAdmin : (isSiteAdmin || roles.includes('host'))
-  const canRate = roles.includes('reviewer') || roles.includes('judge')
+  // A participant (a watch party's guest scoring what is on the big screen) gets a rating-first screen; "Show the film" starts as the
+  // host chose (a party setting) and is theirs to switch, remembered on this device.
+  const [showFilmChoice, setShowFilmChoice] = useState(null)         // null = they have not chosen: use the host's starting state
+  useEffect(() => {
+    try { const v = window.localStorage.getItem(`showFilm:${party}`); setShowFilmChoice(v === null ? null : v === '1') } catch { setShowFilmChoice(null) }
+  }, [party])
+  function chooseShowFilm(on) {
+    setShowFilmChoice(on)
+    try { window.localStorage.setItem(`showFilm:${party}`, on ? '1' : '0') } catch { /* private window: the choice just isn't remembered */ }
+  }
+  const participantScreen = film?.screen?.kind === 'participant'
+  const showFilm = !participantScreen || (showFilmChoice ?? !!film.screen.showFilm)
+  const reviewing = roles.includes('reviewer') || roles.includes('participant')
+  const canRate = reviewing || roles.includes('judge')
   // The main contest is a place like any other: someone who only belongs to watch parties (or to nothing) has no part in it,
   // and the server answers 404 for its pages.
   const hasMain = !!me && (me.is_admin || me.is_reviewer || me.is_judge || (me.roles || []).length > 0)
@@ -2346,16 +2360,24 @@ export default function App() {
       {flash && inRateView ? <div role="status" style={{ marginTop: 12, color: 'var(--chip-seen-fg)' }}>{flash}</div> : null}
 
       {film && inRateView ? (
-        <div className="rate">
+        <div className={participantScreen ? 'rate rating-first' : 'rate'}>
           <div className="rate-main" style={{ minWidth: 0 }}>
-            {myFilmList && <RoundProgress rounds={roundsOf(myFilmList)} named={roles.includes('reviewer') && roles.includes('judge')} watchTime={watchTime} />}
+            {myFilmList && <RoundProgress rounds={roundsOf(myFilmList)} named={reviewing && roles.includes('judge')} watchTime={watchTime} />}
             <h3 className="film-title">
               <a href={film.archiveUrl} target="_blank" rel="noreferrer" style={{ color: 'inherit', textDecoration: 'none' }}>{film.title}</a>
-              {roles.includes('reviewer') && roles.includes('judge') && film.round && <span style={{ marginLeft: 12, verticalAlign: 'middle', fontFamily: 'var(--font-body)', letterSpacing: 0 }}><RoundChip judges={film.round === 'judges'} /></span>}
+              {reviewing && roles.includes('judge') && film.round && <span style={{ marginLeft: 12, verticalAlign: 'middle', fontFamily: 'var(--font-body)', letterSpacing: 0 }}><RoundChip judges={film.round === 'judges'} /></span>}
             </h3>
             {film.creator ? <p className="film-by">by {film.creator}</p> : null}
 
-            {film.archiveProblem ? (
+            {participantScreen && (
+              <label className="film-switch">
+                <input type="checkbox" role="switch" checked={showFilm} onChange={(e) => chooseShowFilm(e.target.checked)} />
+                <span>Show the film</span>
+                <small>{showFilm ? 'The film plays here as well as on the big screen.' : 'The film is on the big screen. Score it below.'}</small>
+              </label>
+            )}
+
+            {showFilm && film.archiveProblem ? (
               <div className="player-missing" role="status">
                 <strong>This film can't be played here.</strong>
                 <p>{film.archiveProblem}</p>
@@ -2365,19 +2387,19 @@ export default function App() {
                   {route.view === 'rate' && !submitting && <button type="button" onClick={() => loadNextFilm({ identifier: film.identifier, round: film.round })}>Skip this film for now</button>}
                 </div>
               </div>
-            ) : film.embedUrl ? (
+            ) : showFilm && film.embedUrl ? (
               <iframe className="player" src={film.embedUrl} allowFullScreen title={film.title}
                 sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
                 allow="fullscreen; autoplay; picture-in-picture" referrerPolicy="strict-origin-when-cross-origin" />
             ) : null}
 
-            {film.description ? (
+            {showFilm && film.description ? (
               <div className="film-section">{linkifyText(film.description)}</div>
             ) : null}
-            {film.publicDomainWorks ? (
+            {showFilm && film.publicDomainWorks ? (
               <div className="film-section"><h4>List of public domain works used</h4>{linkifyText(film.publicDomainWorks)}</div>
             ) : null}
-            {film.aiDisclosure ? (
+            {showFilm && film.aiDisclosure ? (
               <div className="film-section"><h4>AI disclosure</h4>{linkifyText(film.aiDisclosure)}</div>
             ) : null}
           </div>

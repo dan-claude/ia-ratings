@@ -325,3 +325,68 @@ def test_a_new_party_starts_from_the_defaults(app):
     # what the form asks for wins over the defaults
     pid2 = admin.post("/api/parties", json={"name": "Asked", "member_cap": 40, "judging_enabled": True}).get_json()["party"]["id"]
     assert app.repos["parties"].get(pid2)["member_cap"] == 40 and app.registry.get(pid2).settings.get()["judging_enabled"] is True
+
+
+# ---- B1: the participant role ---------------------------------------------------------------------------------------------------------
+
+def _party_with_participants(app, participants=2, reviewers=1, films=2):
+    pid, host, _ = make_party(app)
+    for i in range(films):
+        seed_film(app, f"f{i}")
+    people = [add_member(app, pid, f"p{i}@example.org", ("participant",)) for i in range(participants)]
+    revs = [add_member(app, pid, f"r{i}@example.org", ("reviewer",)) for i in range(reviewers)]
+    host.put(f"/api/parties/{pid}/admin/settings", json={"reviews_per_film": "everyone"})          # everyone gets every film
+    return pid, host, people, revs
+
+
+def test_a_participant_is_handed_films_like_a_reviewer(app):
+    pid, host, people, revs = _party_with_participants(app, participants=2, reviewers=1, films=2)
+    r = host.post(f"/api/parties/{pid}/admin/distribute")
+    assert r.status_code == 200 and r.get_json()["reviewers"] == 3 and r.get_json()["assignments"] == 6
+    (p, pid_user) = people[0]
+    films = p.get(f"/api/parties/{pid}/me/films").get_json()["films"]
+    assert len(films) == 2
+    nxt = p.get(f"/api/parties/{pid}/films/next").get_json()
+    assert nxt["screen"] == {"kind": "participant", "showFilm": False}
+    saved = p.post(f"/api/parties/{pid}/films/{nxt['identifier']}/ratings", json={"scores": {"aesthetic": 7, "sound": 7, "appeal": 7}, "comment": ""})
+    assert saved.status_code == 200
+    progress = host.get(f"/api/parties/{pid}/admin/progress").get_json()
+    assert {"participant"} in [set(x["roles"]) for x in progress["people"]]
+    assert progress["overall"]["reviews_per_film"] == 3
+
+
+def test_a_reviewer_has_the_standard_screen_and_a_party_with_both_roles_gets_the_participant_one(app):
+    pid, host, people, revs = _party_with_participants(app, participants=1, reviewers=1, films=1)
+    both, both_id = add_member(app, pid, "both@example.org", ("reviewer", "participant"))
+    host.put(f"/api/parties/{pid}/admin/settings", json={"reviews_per_film": "everyone"})
+    host.post(f"/api/parties/{pid}/admin/distribute")
+    for client in (people[0][0], both):
+        assert client.get(f"/api/parties/{pid}/films/next").get_json()["screen"]["kind"] == "participant"
+    rev = revs[0][0]
+    if rev.get(f"/api/parties/{pid}/me/films").get_json()["films"]:
+        assert rev.get(f"/api/parties/{pid}/films/next").get_json()["screen"] == {"kind": "standard"}
+
+
+def test_the_host_chooses_whether_participants_start_with_the_film(app):
+    pid, host, people, revs = _party_with_participants(app, participants=1, reviewers=0, films=1)
+    host.post(f"/api/parties/{pid}/admin/distribute")
+    p = people[0][0]
+    assert p.get(f"/api/parties/{pid}/films/next").get_json()["screen"]["showFilm"] is False
+    assert host.put(f"/api/parties/{pid}/admin/settings", json={"participants_start_with_film": True}).get_json()["participants_start_with_film"] is True
+    assert p.get(f"/api/parties/{pid}/films/next").get_json()["screen"]["showFilm"] is True
+    assert host.put(f"/api/parties/{pid}/admin/settings", json={"participants_start_with_film": "yes"}).status_code == 400
+
+
+def test_a_participant_can_pick_an_honorable_mention_and_is_emailed_with_the_reviewers(app):
+    pid, host, people, revs = _party_with_participants(app, participants=1, reviewers=0, films=1)
+    host.post(f"/api/parties/{pid}/admin/distribute")
+    p, uid = people[0]
+    assert p.put(f"/api/parties/{pid}/me/honorable-mention", json={"identifier": "f0", "round": "reviewers"}).status_code in (200, 201)
+    assert uid in app.services["notifications"].audience(pid, "reviewers_ready")
+    assert host.get(f"/api/parties/{pid}/admin/honorable-mentions?round=reviewers").get_json()["people_total"] == 1
+
+
+def test_participants_exist_only_in_watch_parties(app):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    r = admin.put(f"/api/admin/users/{make_user(app, 'x@example.org')[1]}/roles", json={"roles": ["participant"]})
+    assert r.status_code == 400

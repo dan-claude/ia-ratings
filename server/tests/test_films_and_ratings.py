@@ -55,6 +55,7 @@ def test_next_film_returns_film_details(app):
         "archiveUrl": "https://archive.org/details/f1", "embedUrl": "https://archive.org/embed/f1", "status": "seen",
         "round": "reviewers", "locked": False, "archiveStatus": None, "archiveProblem": None,
         "honorable_mention": {"round": "reviewers", "is_this": False, "current": None, "locked": False},
+        "screen": {"kind": "standard"},
     }
 
 

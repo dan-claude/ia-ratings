@@ -168,9 +168,9 @@ def compare(before: dict, after: dict, exported_at: Optional[str], kept_email: O
             tag = (lambda key: key) if pid == MAIN_PARTY_ID else (lambda key: {"party": names[pid], "key": key})
             if "judge" in roles and change in ("gone", "changed", "new"):
                 n["pool"].append(tag(f"judges_{change}"))
-            if "reviewer" in roles and change == "gone":
+            if roles & {"reviewer", "participant"} and change == "gone":
                 n["pool"].append(tag("reviewing_reopened"))
-            if "reviewer" in roles and change == "new":
+            if roles & {"reviewer", "participant"} and change == "new":
                 n["pool"].append(tag("reviewing_closed"))
         if "admin" in user["roles"] and email in before["backups_on"]:
             n["backup_off"] = True

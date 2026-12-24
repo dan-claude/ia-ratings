@@ -34,6 +34,10 @@ def _with_mention(film_payload: dict) -> dict:
     """Add what the rating screen needs for the honorable-mention button: is this film the caller's pick in this copy's
     round, what is their pick there, and is it locked."""
     film_payload["honorable_mention"] = ctx().mentions.for_film(g.user_id, film_payload["round"], film_payload["identifier"])
+    # A participant (a watch party's guest who scores what is shown on the big screen) gets a rating-first screen with a
+    # "Show the film" switch for the reviewing round; `showFilm` is the switch's starting state, which the host chooses.
+    film_payload["screen"] = ({"kind": "participant", "showFilm": bool(ctx().settings.get()["participants_start_with_film"])}
+                              if "participant" in g.roles and film_payload["round"] == "reviewers" else {"kind": "standard"})
     return film_payload
 
 

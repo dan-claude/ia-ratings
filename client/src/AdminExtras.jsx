@@ -30,7 +30,7 @@ export function OverviewTab({ apiJson, judgingOn = true }) {
     if (prog.ok && people.ok && pool.ok && job.ok) {
       // (the email boxes are extras: the overview still shows if they can't be loaded)
       const users = isMain ? people.data : people.data.members.map((m) => ({
-        id: m.id, email: m.email, roles: m.roles, is_reviewer: m.roles.includes('reviewer'), is_judge: m.roles.includes('judge'),
+        id: m.id, email: m.email, roles: m.roles, is_reviewer: m.roles.includes('reviewer') || m.roles.includes('participant'), is_judge: m.roles.includes('judge'),
         is_admin: false, link: null,
       }))
       setD({ prog: prog.data, users, pool: pool.data, job: job.data, notes: notes.ok ? notes.data : null, backup: backup.ok ? backup.data : null })
@@ -685,6 +685,20 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
           </>
         )}
       </div>
+
+      {!isMain && (
+        <div style={box}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>Participants' screen</div>
+          <div style={hint}>
+            A <strong>participant</strong> is a guest at {name} who scores each film from their phone while it plays on the big screen. They are handed films, rated and counted exactly like reviewers,
+            but their screen puts the scores first and has a <em>Show the film</em> switch. Choose how that switch starts; each participant can change it for themselves.
+          </div>
+          <label style={{ fontSize: 14 }}>
+            <input type="checkbox" checked={!!settings.participants_start_with_film} disabled={busy} onChange={(e) => save({ participants_start_with_film: e.target.checked })} />{' '}
+            Start with the film shown on participants' screens
+          </label>
+        </div>
+      )}
 
       {settings.judging_enabled && (
         <div style={box}>

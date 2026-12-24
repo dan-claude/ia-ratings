@@ -3,7 +3,7 @@ from typing import Optional
 
 from ..repositories.assignment_repo import ROUNDS, AssignmentRepository
 from ..repositories.film_repo import FilmRepository
-from ..repositories.membership_repo import PartyMembers
+from ..repositories.membership_repo import RATING_ROLES, REVIEWING_ROLES, PartyMembers
 from ..repositories.party_repo import MAIN_PARTY_ID
 from ..repositories.user_repo import UserRepository
 from .settings_service import EVERYONE, MAX_REVIEWS_PER_FILM, SettingsService
@@ -45,7 +45,7 @@ class DistributionService:
             return fixed if fixed is not None else REVIEWS_PER_FILM
         wanted = self.settings.reviews_per_film()
         if wanted == EVERYONE:
-            return max(1, len(self.members.user_ids_with_role("reviewer")))
+            return max(1, len(self.members.user_ids_with_role(*REVIEWING_ROLES)))
         return int(wanted)
 
     # -- distribute / reset --------------------------------------------------
@@ -63,7 +63,7 @@ class DistributionService:
         films = self.films.list_all()
         if not films:
             raise DistributionError("no_films", "There are no films to hand out. Import the spreadsheet first.")
-        reviewers = self.members.user_ids_with_role("reviewer")
+        reviewers = self.members.user_ids_with_role(*REVIEWING_ROLES)
         wanted = self.settings.reviews_per_film()
         needed = len(reviewers) if wanted == EVERYONE else int(wanted)
         if not reviewers or len(reviewers) < needed:
@@ -100,7 +100,7 @@ class DistributionService:
         if self.films.count_in_judges_pool() > 0:
             raise DistributionError("finalists_exist", "The finalists have been chosen, so reviewing is closed and no more "
                                                        "reviewers can be added. Clear the finalists first.")
-        reviewers = self.members.user_ids_with_role("reviewer")
+        reviewers = self.members.user_ids_with_role(*REVIEWING_ROLES)
         if wanted != EVERYONE and (isinstance(wanted, bool) or not isinstance(wanted, int) or not 1 <= wanted <= MAX_REVIEWS_PER_FILM):
             raise ValueError(f'The number of reviewers must be a whole number from 1 to {MAX_REVIEWS_PER_FILM}, or "{EVERYONE}"')
         needed = len(reviewers) if wanted == EVERYONE else int(wanted)
@@ -152,8 +152,8 @@ class DistributionService:
         if not film:
             raise LookupError("Film not found")
         roles = set(self.members.roles(user_id))
-        if not roles & {"reviewer", "judge"}:
-            raise ValueError("Only reviewers and judges can be given films")
+        if not roles & set(RATING_ROLES):
+            raise ValueError("Only reviewers, participants and judges can be given films")
         # A pool film given to a judge belongs to the judges' round; anything else to the reviewers'.
         round_ = "judges" if film["in_judges_pool"] and "judge" in roles else "reviewers"
         return self.assignments.add(user_id, int(film["id"]), round_)
@@ -210,7 +210,7 @@ class DistributionService:
             if self.members.party_id == MAIN_PARTY_ID and u["is_admin"]:
                 roles = ["admin", *roles]           # (the main contest is run by the site admins)
             counts = per_user.get(int(u["id"]))
-            if not (set(roles) & {"reviewer", "judge"}) and not counts:
+            if not (set(roles) & set(RATING_ROLES)) and not counts:
                 continue
             c = counts or {"assigned": 0, "seen": 0, "rated": 0}
             people.append({"id": int(u["id"]), "email": u["email"], "roles": roles, **c, "total": sum(c.values())})
