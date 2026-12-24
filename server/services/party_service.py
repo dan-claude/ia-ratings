@@ -178,8 +178,38 @@ class PartyService:
             raise ValueError("roles must be a list of role names")
         roles = MembershipRepository.check_roles(value)
         if not roles:
-            raise ValueError("Give at least one role (host, reviewer or judge)")
+            raise ValueError("Give at least one role (host, reviewer, participant or judge)")
         return roles
+
+    def judging_on(self, party_id: int) -> bool:
+        return bool(self.registry.get(party_id).settings.get()["judging_enabled"])
+
+    def _no_judges_without_judging(self, party_id: int, roles: list[str]) -> None:
+        if "judge" in roles and not self.judging_on(party_id):
+            raise ValueError("This party has no judging round, so nobody can be a judge in it. Switch judging on in Settings first.")
+
+    def judges_who_would_go(self, party_id: int) -> dict:
+        """Who holds the judge role here: `leaving` (it is their only role, so they would leave the party) and `keeping` (they
+        keep another role and only lose this one), as email addresses."""
+        leaving, keeping = [], []
+        for m in self.memberships.members(party_id):
+            if "judge" not in m["roles"]:
+                continue
+            (keeping if set(m["roles"]) - {"judge"} else leaving).append(m["email"])
+        return {"leaving": leaving, "keeping": keeping}
+
+    def drop_judge_role(self, party_id: int) -> dict:
+        """Judging has been switched off: take the judge role from everyone here (someone with no other role leaves the party).
+        Their ratings stay. Returns what judges_who_would_go reported."""
+        gone = self.judges_who_would_go(party_id)
+        for m in self.memberships.members(party_id):
+            if "judge" in m["roles"]:
+                rest = [r for r in m["roles"] if r != "judge"]
+                if rest:
+                    self.memberships.set_roles(party_id, m["id"], rest)
+                else:
+                    self.memberships.remove_all(party_id, m["id"])
+        return gone
 
     def members(self, party_id: int) -> dict:
         row = self._watch_party(party_id)
@@ -193,6 +223,7 @@ class PartyService:
         row = self._watch_party(party_id)
         email = self._email(email)
         roles = self._roles(roles)
+        self._no_judges_without_judging(party_id, roles)
         existing = self.users.get_by_email(email)
         already = bool(existing) and self.memberships.is_member(party_id, int(existing["id"]))
         if not already and self.memberships.count_people(party_id) >= row["member_cap"]:
@@ -221,6 +252,8 @@ class PartyService:
     def set_member_roles(self, party_id: int, user_id: int, roles, by_site_admin: bool) -> dict:
         self._member(party_id, user_id)
         roles = self._roles(roles)
+        if "judge" not in self.memberships.roles(party_id, user_id):       # (keeping a role someone already holds is not new)
+            self._no_judges_without_judging(party_id, roles)
         self._keep_a_host(party_id, user_id, roles, by_site_admin)
         self.memberships.set_roles(party_id, user_id, roles)
         return {"user_id": user_id, "roles": self.memberships.roles(party_id, user_id)}

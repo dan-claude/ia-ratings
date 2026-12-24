@@ -211,13 +211,24 @@ def settings_put():
     contest's reviews per film and judging round can't be changed). A watch party's judging round can't be switched off
     once it has finalists (409 `finalists_exist`: clear them first) or while films are being judged."""
     data = request.get_json(silent=True)
+    confirmed = isinstance(data, dict) and data.pop("confirm_remove_judges", False) is True          # (not a setting: the host's "yes")
+    switching_off = (isinstance(data, dict) and data.get("judging_enabled") is False and place_id() != MAIN_PARTY_ID
+                     and ctx().settings.get()["judging_enabled"])
     if isinstance(data, dict) and data.get("judging_enabled") is False and ctx().films.count_in_judges_pool() > 0:
         return jsonify({"error": "There are finalists already. Clear them before switching the judging round off.",
                         "code": "finalists_exist"}), 409
+    parties = current_app.services["parties"]
+    if switching_off:
+        who = parties.judges_who_would_go(place_id())
+        if (who["leaving"] or who["keeping"]) and not confirmed:
+            return jsonify({"error": "Switching judging off removes the judge role from everyone who holds it here.",
+                            "code": "judges_would_leave", **who}), 409
     try:
         result = ctx().settings.update(data)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+    if switching_off:
+        parties.drop_judge_role(place_id())
     current_app.logger.info("admin.settings.saved user_id=%s party_id=%s settings=%s", session.get("user_id"), place_id(), result)
     return jsonify(result)
 

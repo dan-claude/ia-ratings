@@ -779,7 +779,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         {tab === 'activity' && <ActivityTab apiJson={apiJson} />}
         {tab === 'settings' && <SettingsTab apiJson={apiJson} onChanged={(st) => setJudgingOn(!!st.judging_enabled)} />}
         {tab === 'parties' && siteView && <WatchPartiesTab apiJson={apiJson} />}
-        {tab === 'people' && !siteView && <PartyPeople apiJson={apiJson} meId={meId} />}
+        {tab === 'people' && !siteView && <PartyPeople key={String(judgingOn)} apiJson={apiJson} meId={meId} judgingOn={judgingOn !== false} />}
 
         {/* ── Results: the films and every rating as tables ── */}
         {tab === 'results' && <ResultsTab apiJson={apiJson} />}

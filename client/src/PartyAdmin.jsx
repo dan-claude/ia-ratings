@@ -201,9 +201,10 @@ function describeEmailLink(e) {
   return `emailed link sent ${when}, not used yet`
 }
 
-export function PartyPeople({ apiJson, meId }) {
+export function PartyPeople({ apiJson, meId, judgingOn = true }) {
   const { party, name, closed } = usePlace()
   const base = `/api/parties/${party}/members`
+  const roleKeys = Object.keys(ROLE_LABEL).filter((r) => judgingOn || r !== 'judge')      // a party without judging has no Judge role to give
   const [data, setData] = useState(null)               // { member_cap, count, members }
   const [emailOn, setEmailOn] = useState(false)
   const [error, setError] = useState('')
@@ -230,7 +231,7 @@ export function PartyPeople({ apiJson, meId }) {
 
   async function add(e) {
     e.preventDefault()
-    const chosen = Object.keys(roles).filter((r) => roles[r])
+    const chosen = roleKeys.filter((r) => roles[r])
     if (!chosen.length) { setMsg('Error: choose at least one role'); return }
     setBusy('add'); setMsg('')
     const { ok, data: d } = await apiJson(base, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ email, roles: chosen, send_email: sendNow }) })
@@ -243,7 +244,7 @@ export function PartyPeople({ apiJson, meId }) {
   }
 
   async function setMemberRoles(u, role, on) {
-    const next = Object.keys(ROLE_LABEL).filter((r) => (r === role ? on : u.roles.includes(r)))
+    const next = roleKeys.filter((r) => (r === role ? on : u.roles.includes(r)))
     if (!next.length) { setMsg(`Error: ${u.email} needs at least one role. Use Remove to take them out.`); return }
     setMsg('')
     const { ok, data: d } = await apiJson(`${base}/${u.id}`, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify({ roles: next }) })
@@ -283,7 +284,7 @@ export function PartyPeople({ apiJson, meId }) {
         <div style={{ fontWeight: 600, marginBottom: 6 }}>Add a person</div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
           <input type="email" required placeholder="email address" value={email} onChange={(e) => setEmail(e.target.value)} style={{ width: 240 }} aria-label="Email address to add" />
-          {Object.keys(ROLE_LABEL).map((r) => (
+          {roleKeys.map((r) => (
             <label key={r} style={{ fontSize: 13 }}>
               <input type="checkbox" checked={roles[r]} onChange={(e) => setRoles({ ...roles, [r]: e.target.checked })} /> {ROLE_LABEL[r]}
             </label>
@@ -312,7 +313,7 @@ export function PartyPeople({ apiJson, meId }) {
               <tr key={u.id}>
                 <td style={{ wordBreak: 'break-all' }}>{u.email}{u.id === meId && <span style={{ color: 'var(--muted)' }}> (you)</span>}</td>
                 <td style={{ whiteSpace: 'nowrap' }}>
-                  {Object.keys(ROLE_LABEL).map((r) => (
+                  {roleKeys.map((r) => (
                     <label key={r} style={{ marginRight: 12 }}>
                       <input type="checkbox" checked={u.roles.includes(r)} disabled={closed} onChange={(e) => setMemberRoles(u, r, e.target.checked)} aria-label={`${ROLE_LABEL[r]} role for ${u.email}`} /> {ROLE_LABEL[r]}
                     </label>

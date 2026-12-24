@@ -622,7 +622,16 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
   useEffect(() => { load() }, [])
   async function save(body) {
     setBusy(true); setMsg('')
-    const { ok, data } = await apiJson('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    let { ok, data } = await apiJson('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    if (!ok && data?.code === 'judges_would_leave') {
+      // Switching judging off removes the judge role: say who is affected and only go on if the host agrees.
+      const lines = []
+      if (data.leaving.length) lines.push(`${data.leaving.length === 1 ? 'This person has' : 'These people have'} no other role and will leave ${name}:\n  ${data.leaving.join('\n  ')}`)
+      if (data.keeping.length) lines.push(`${data.keeping.length === 1 ? 'This person keeps their' : 'These people keep their'} other roles and only lose the judge role:\n  ${data.keeping.join('\n  ')}`)
+      if (window.confirm(`Switching judging off removes the judge role from everyone who has it.\n\n${lines.join('\n\n')}\n\nTheir ratings stay. Switch judging off?`)) {
+        ;({ ok, data } = await apiJson('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, confirm_remove_judges: true }) }))
+      } else { setBusy(false); setMsg('Judging is still on.'); return }
+    }
     setBusy(false)
     if (ok) { take(data); setMsg('Saved.') } else setMsg(`Error: ${data?.error || 'Could not save'}`)
   }
@@ -668,7 +677,7 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
             <div style={hint}>
               With the judging round on, once every film is reviewed you choose finalists and give them to your judges. With it off, {name} is just the reviewing
               round: the films are ranked by the reviewers' average, there are no finalists and no judges' emails. You can switch it off until the first finalist
-              is confirmed (clear the finalists first if you already chose some), and switch it on again any time. Judges you have added are kept.
+              is confirmed (clear the finalists first if you already chose some), and switch it on again any time. Switching it off takes the judge role away from everyone who has it (you are asked first; someone who is only a judge leaves the party, and their ratings stay), and nobody can be made a judge while it is off.
             </div>
             <label style={{ fontSize: 14 }}>
               <input type="checkbox" checked={settings.judging_enabled} disabled={busy} onChange={(e) => save({ judging_enabled: e.target.checked })} />{' '}
