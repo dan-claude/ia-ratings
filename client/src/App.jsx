@@ -2438,6 +2438,7 @@ export default function App() {
           </div>
 
           <aside className="rate-side" aria-label="Your scores">
+            {participantScreen && <div className="rate-title-mini">{film.title}</div>}
             {saved?.kind === 'next' ? (
               <div role="status" className="saved-note" style={{ marginBottom: 14 }}>
                 Saved <strong>{saved.title}</strong> ({saved.total}) · <a href={saved.href}>Change</a>
