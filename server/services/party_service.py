@@ -101,7 +101,7 @@ class PartyService:
         counts = self.parties.counts()
         return [self.describe(r, counts) for r in self.parties.list_all()]
 
-    def create(self, name, event_date=None, host_email=None, member_cap=None, judging_enabled=None) -> dict:
+    def create(self, name, event_date=None, host_email=None, member_cap=None, judging_enabled=None, film_scope=None) -> dict:
         """Add a watch party (open), optionally with its first host. ValueError for bad input; PartyError
         `name_taken`. Nothing is emailed here."""
         name = self._name(name)
@@ -111,6 +111,8 @@ class PartyService:
         email = None if host_email in (None, "") else self._email(host_email)
         if judging_enabled is not None and not isinstance(judging_enabled, bool):
             raise ValueError("judging_enabled must be true or false")
+        if film_scope is not None and film_scope not in ("all", "finalists"):
+            raise ValueError('film_scope must be "all" or "finalists"')
         if self.parties.get_by_name(name):
             raise PartyError("name_taken", "There is a watch party with that name already.")
         try:
@@ -122,6 +124,11 @@ class PartyService:
         if defaults:
             starting = {"reviews_per_film": defaults["site_new_party_reviews_per_film"], "finalist_count": defaults["site_new_party_finalist_count"],
                         "watch_time_enabled": defaults["site_new_party_watch_time"], "judging_enabled": defaults["site_new_party_judging"]}
+        # Films: asked for, else only the main contest's finalists when it has chosen them already, else the site default.
+        scope = film_scope or ("finalists" if self.registry.main.films.count_in_judges_pool() > 0 else defaults.get("site_new_party_films", "all"))
+        starting["film_scope"] = scope
+        if scope == "finalists" and judging_enabled is None:
+            starting["judging_enabled"] = False             # the films were already chosen: no judging round of its own unless asked for
         if judging_enabled is not None:
             starting["judging_enabled"] = judging_enabled
         if starting:
@@ -131,6 +138,15 @@ class PartyService:
             host = self._ensure_account(email)
             self.memberships.add_roles(pid, host, ["host"])
         return {"party": self.describe(self.parties.get(pid)), "host_user_id": host}
+
+    def new_party_defaults(self) -> dict:
+        """What the Create form starts with: the site Defaults, with the films set to the main contest's finalists when it has
+        already chosen them (and judging off for such a party)."""
+        d = self.site_settings.get() if self.site_settings else {}
+        has_finalists = self.registry.main.films.count_in_judges_pool() > 0
+        scope = "finalists" if has_finalists else d.get("site_new_party_films", "all")
+        return {"film_scope": scope, "main_has_finalists": has_finalists, "member_cap": d.get("site_new_party_member_cap", DEFAULT_MEMBER_CAP),
+                "judging_enabled": False if scope == "finalists" else d.get("site_new_party_judging", True)}
 
     def update(self, party_id: int, data: dict) -> dict:
         """Rename, change the date label or the member cap (site admin). ValueError for bad input."""

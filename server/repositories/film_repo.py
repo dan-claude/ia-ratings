@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from typing import Optional
 from ..db import Database
@@ -78,6 +79,27 @@ class FilmRepository:
     def for_party(self, party_id: int) -> "FilmRepository":
         return FilmRepository(self.db, party_id)
 
+    def scope_ids(self):
+        """The films this place is limited to, or None for every film. A watch party can be set to rate only the main
+        contest's finalists ("film_scope": "finalists"): the ids it was handed out with, or (until then) the finalists as they
+        are now. Everything a place shows about films (hand-out, progress, results, its films) reads through this."""
+        if self.party_id is None or self.party_id == 1:
+            return None
+        stored = {r["key"]: r["value"] for r in self.db.fetchall(
+            "SELECT key, value FROM settings WHERE party_id = ? AND key IN ('film_scope', 'scope_film_ids')", (self.party_id,))}
+        if stored.get("film_scope") != '"finalists"':
+            return None
+        if "scope_film_ids" in stored:
+            try:
+                return [int(i) for i in json.loads(stored["scope_film_ids"])]
+            except (ValueError, TypeError):
+                pass
+        return self.main_finalist_ids()
+
+    def main_finalist_ids(self) -> list[int]:
+        """The main contest's finalists right now (film ids)."""
+        return [int(r["film_id"]) for r in self.db.fetchall("SELECT film_id FROM finalists WHERE party_id = 1 ORDER BY film_id")]
+
     def _select(self) -> tuple[str, list]:
         """The SELECT ... FROM part (and its parameters): with the finalist fields when bound to a party."""
         if self.party_id is None:
@@ -85,18 +107,27 @@ class FilmRepository:
         return (f"SELECT {_BASE_COLUMNS}, (fin.film_id IS NOT NULL) AS in_judges_pool, COALESCE(fin.added_by_hand, 0) AS added_by_hand "
                 "FROM films f LEFT JOIN finalists fin ON fin.film_id = f.id AND fin.party_id = ?", [self.party_id])
 
+    def _scoped(self, sql: str, params: list, where: str = "", where_params: tuple = ()) -> tuple[str, list]:
+        """`sql` (a _select) with this place's film limit and an optional extra WHERE condition (and its values)."""
+        ids = self.scope_ids()
+        conds, values = ([where] if where else []), [*params, *where_params]
+        if ids is not None:
+            conds.append(f"f.id IN ({','.join('?' * len(ids)) or 'NULL'})")
+            values += ids
+        return (f"{sql} WHERE {' AND '.join(conds)}" if conds else sql), values
+
     def _party(self) -> int:
         if self.party_id is None:
             raise RuntimeError("This film repository isn't bound to a party: use .for_party(id) for finalists")
         return self.party_id
 
     def get_by_identifier(self, identifier: str) -> Optional[sqlite3.Row]:
-        sql, params = self._select()
-        return self.db.fetchone(f"{sql} WHERE f.ia_identifier = ?", [*params, identifier])
+        sql, params = self._scoped(*self._select(), where="f.ia_identifier = ?", where_params=(identifier,))
+        return self.db.fetchone(sql, params)
 
     def get_by_id(self, film_id: int) -> Optional[sqlite3.Row]:
-        sql, params = self._select()
-        return self.db.fetchone(f"{sql} WHERE f.id = ?", [*params, film_id])
+        sql, params = self._scoped(*self._select(), where="f.id = ?", where_params=(film_id,))
+        return self.db.fetchone(sql, params)
 
     def count(self) -> int:
         row = self.db.fetchone("SELECT COUNT(1) AS n FROM films")
@@ -108,7 +139,7 @@ class FilmRepository:
         return int(row["n"]) if row else 0
 
     def list_all(self) -> list[sqlite3.Row]:
-        sql, params = self._select()
+        sql, params = self._scoped(*self._select())
         return self.db.fetchall(f"{sql} ORDER BY f.id", params)
 
     def set_judges_pool(self, film_ids: list[int], by_hand_ids=()) -> None:

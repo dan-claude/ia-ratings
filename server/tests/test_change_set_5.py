@@ -1,5 +1,5 @@
 """Change set 5: the smaller fixes (A1, C3, C1, B2, A2). Later groups of the change set add their own tests below."""
-from server.tests.helpers import add_member, assign, make_party, make_user, seed_film
+from server.tests.helpers import add_member, assign, login_as, make_party, make_user, seed_film
 
 
 # ---- C3: a person who only belongs to watch parties has no part in the main contest ---------------------------------------------
@@ -511,3 +511,80 @@ def test_a_backup_keeps_a_removed_person_removed(app):
     backup = json.loads(admin.get("/api/admin/db/backup").data)
     assert admin.post("/api/admin/db/restore", json=backup).status_code == 200
     assert app.repos["users"].get_by_email("rev@example.org")["archived_at"]
+
+
+# ---- C2: a party after the finalists exist rates just the finalists ---------------------------------------------------------------------
+
+def _main_finalists(app, n_films=4, finalists=("f1", "f3")):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    for i in range(n_films):
+        seed_film(app, f"f{i}")
+    from server.tests.helpers import set_pool
+    set_pool(app, list(finalists))
+    return admin
+
+
+def test_a_party_made_after_the_finalists_defaults_to_them_with_no_judging(app):
+    admin = _main_finalists(app)
+    assert admin.get("/api/parties").get_json()["defaults"] == {"film_scope": "finalists", "main_has_finalists": True, "member_cap": 100, "judging_enabled": False}
+    pid = admin.post("/api/parties", json={"name": "After the finals", "host_email": "h@example.org"}).get_json()["party"]["id"]
+    s = app.registry.get(pid).settings.get()
+    assert s["film_scope"] == "finalists" and s["judging_enabled"] is False
+    # asked for explicitly, the form wins
+    q = admin.post("/api/parties", json={"name": "Everything", "film_scope": "all"}).get_json()["party"]["id"]
+    assert app.registry.get(q).settings.get()["film_scope"] == "all" and app.registry.get(q).settings.get()["judging_enabled"] is True
+    assert admin.post("/api/parties", json={"name": "Odd", "film_scope": "some"}).status_code == 400
+
+
+def test_a_party_before_any_finalists_rates_everything_unless_the_site_default_says_otherwise(app):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    assert admin.get("/api/parties").get_json()["defaults"]["film_scope"] == "all"
+    admin.put("/api/admin/site-settings", json={"site_new_party_films": "finalists"})
+    pid = admin.post("/api/parties", json={"name": "Finalists later"}).get_json()["party"]["id"]
+    assert app.registry.get(pid).settings.get()["film_scope"] == "finalists"
+
+
+def test_a_finalists_only_party_hands_out_and_shows_only_those_films_as_they_were_at_hand_out(app):
+    from server.tests.helpers import set_pool
+    admin = _main_finalists(app, n_films=4, finalists=("f1", "f3"))
+    pid = admin.post("/api/parties", json={"name": "Finals night", "host_email": "h@example.org"}).get_json()["party"]["id"]
+    host = login_as(app, app.repos["users"].get_by_email("h@example.org")["id"])
+    guests = [add_member(app, pid, f"g{i}@example.org", ("participant",)) for i in range(2)]
+    host.put(f"/api/parties/{pid}/admin/settings", json={"reviews_per_film": "everyone"})
+    assert [f["identifier"] for f in host.get(f"/api/parties/{pid}/admin/progress").get_json()["films"]] == ["f1", "f3"]     # (live until the hand-out)
+    assert host.post(f"/api/parties/{pid}/admin/distribute").get_json()["assignments"] == 4                              # 2 films x 2 people
+    set_pool(app, ["f0", "f2"])                                                                                              # the main contest changes its mind
+    assert [f["identifier"] for f in host.get(f"/api/parties/{pid}/admin/progress").get_json()["films"]] == ["f1", "f3"]    # ... the party keeps its films
+    held = {f["identifier"] for f in guests[0][0].get(f"/api/parties/{pid}/me/films").get_json()["films"]}
+    assert held == {"f1", "f3"}
+    assert guests[0][0].get(f"/api/parties/{pid}/films/f0").status_code == 404
+    # the main contest is unaffected, and resetting the hand-out follows the main contest's finalists again
+    assert len(admin.get("/api/admin/progress").get_json()["films"]) == 4
+    host.post(f"/api/parties/{pid}/admin/distribute/reset", json={"confirm": "RESET"})
+    assert [f["identifier"] for f in host.get(f"/api/parties/{pid}/admin/progress").get_json()["films"]] == ["f0", "f2"]
+
+
+def test_a_finalists_only_party_cannot_be_handed_out_before_the_main_contest_has_finalists(app):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    seed_film(app, "f0")
+    pid = admin.post("/api/parties", json={"name": "Too early", "film_scope": "finalists", "host_email": "h@example.org"}).get_json()["party"]["id"]
+    host = login_as(app, app.repos["users"].get_by_email("h@example.org")["id"])
+    add_member(app, pid, "g@example.org", ("participant",))
+    host.put(f"/api/parties/{pid}/admin/settings", json={"reviews_per_film": 1})
+    r = host.post(f"/api/parties/{pid}/admin/distribute")
+    assert r.status_code == 409 and r.get_json()["code"] == "no_finalists_yet"
+
+
+def test_the_films_choice_is_for_parties_and_fixed_once_handed_out(app):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    assert admin.put("/api/admin/settings", json={"film_scope": "finalists"}).status_code == 400            # the main contest rates every film
+    pid, host, _ = make_party(app)
+    seed_film(app, "f0")
+    add_member(app, pid, "g@example.org", ("reviewer",))
+    host.put(f"/api/parties/{pid}/admin/settings", json={"reviews_per_film": 1})
+    assert host.put(f"/api/parties/{pid}/admin/settings", json={"film_scope": "finalists"}).status_code == 200
+    assert host.put(f"/api/parties/{pid}/admin/settings", json={"film_scope": "all"}).status_code == 200
+    host.post(f"/api/parties/{pid}/admin/distribute")
+    r = host.put(f"/api/parties/{pid}/admin/settings", json={"film_scope": "finalists"})
+    assert r.status_code == 409 and r.get_json()["code"] == "handed_out"
+    assert host.put(f"/api/parties/{pid}/admin/settings", json={"film_scope": "all"}).status_code == 200      # (the same value is harmless)

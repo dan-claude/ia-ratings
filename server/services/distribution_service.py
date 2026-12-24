@@ -60,6 +60,14 @@ class DistributionService:
         if self.assignments.count() > 0:
             raise DistributionError("already_distributed",
                                     "Films have already been handed out. Reset the distribution first to run it again.")
+        if self.settings.film_scope() == "finalists":
+            # Only the main contest's finalists, as they are right now: remember exactly which films, so the place keeps them
+            # even if the main contest's finalists change later.
+            chosen = self.films.main_finalist_ids()
+            if not chosen:
+                raise DistributionError("no_finalists_yet", "This party rates only the main contest's finalists, and the main contest has not "
+                                                            "chosen its finalists yet. Wait for them, or change the party's films to all films.")
+            self.settings.set_scope_film_ids(chosen)
         films = self.films.list_all()
         if not films:
             raise DistributionError("no_films", "There are no films to hand out. Import the spreadsheet first.")
@@ -138,6 +146,7 @@ class DistributionService:
     def reset(self) -> dict:
         deleted = self.assignments.reset_all()
         self.settings.set_reviews_needed(None)
+        self.settings.set_scope_film_ids(None)          # a place that rates the finalists follows the main contest's list again
         return deleted
 
     # -- hand assignment -----------------------------------------------------

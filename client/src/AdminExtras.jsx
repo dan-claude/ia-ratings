@@ -1,7 +1,7 @@
 // Admin pieces that stand on their own: the Overview page and the controls for the actions
 // that can't be undone. They get `apiJson` (fetch + JSON) from the app.
 import { useEffect, useRef, useState } from 'react'
-import { usePlace } from './place.js'
+import { hashFor, usePlace } from './place.js'
 
 const STAGE_BADGE = {
   done: { label: 'done', style: { background: 'var(--ok-bg)', color: 'var(--ok)', border: '1px solid var(--ok-border)' } },
@@ -156,6 +156,8 @@ export function OverviewTab({ apiJson, judgingOn = true }) {
         })}
       </div>
 
+      {isMain && <AllPlaces apiJson={apiJson} />}
+
       {attention.length > 0 && (
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '10px 14px', marginTop: 14 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Needs attention</div>
@@ -186,6 +188,34 @@ export function OverviewTab({ apiJson, judgingOn = true }) {
         </div>
       )}
       <button onClick={load} style={{ marginTop: 12, fontSize: 12 }}>↻ Update</button>
+    </div>
+  )
+}
+
+// The site admin's Overview: every contest on the site at a glance, each one opening as its host would see it.
+function AllPlaces({ apiJson }) {
+  const [places, setPlaces] = useState(null)
+  useEffect(() => { apiJson('/api/parties').then(({ ok, data }) => { if (ok) setPlaces(data.parties) }) }, [])
+  if (!places || places.length < 2) return null
+  return (
+    <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '10px 14px', marginTop: 14 }}>
+      <div style={{ fontWeight: 600, marginBottom: 4 }}>All places</div>
+      <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 6 }}>The main contest and every watch party. Opening one shows its pages as its host sees them.</div>
+      <div style={{ overflowX: 'auto' }}>
+        <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13 }}>
+          <thead><tr><th>place</th><th>host</th><th>people</th><th>films handed out</th><th>ratings</th><th></th></tr></thead>
+          <tbody>
+            {places.map((p) => (
+              <tr key={p.id}>
+                <td>{p.name}{p.status === 'closed' && <span style={{ color: 'var(--muted)' }}> (closed)</span>}{p.event_date && <div style={{ fontSize: 12, color: 'var(--muted)' }}>{p.event_date}</div>}</td>
+                <td style={{ wordBreak: 'break-all' }}>{p.is_main ? <span style={{ color: 'var(--muted)' }}>site admins</span> : (p.hosts.length ? p.hosts.join(', ') : <span style={{ color: 'var(--warn)' }}>no host yet</span>)}</td>
+                <td>{p.people}</td><td>{p.assignments}</td><td>{p.ratings}</td>
+                <td><a href={hashFor(p.id, '#/admin')}>{p.is_main ? 'Admin' : 'Open'}</a></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }
@@ -685,6 +715,22 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
           </>
         )}
       </div>
+
+      {!isMain && (
+        <div style={box}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>Films</div>
+          <div style={hint}>
+            Which films {name} rates. <em>Only the main contest's finalists</em> uses the films the main contest chose, exactly as they are when you hand the films out (a later change
+            there does not move this party). It can be changed until the films are handed out; after that reset the hand-out first.
+          </div>
+          <label style={{ fontSize: 14, display: 'block' }}>
+            <input type="radio" name="film-scope" checked={settings.film_scope !== 'finalists'} disabled={busy} onChange={() => save({ film_scope: 'all' })} /> All the films
+          </label>
+          <label style={{ fontSize: 14, display: 'block' }}>
+            <input type="radio" name="film-scope" checked={settings.film_scope === 'finalists'} disabled={busy} onChange={() => save({ film_scope: 'finalists' })} /> Only the main contest's finalists
+          </label>
+        </div>
+      )}
 
       {!isMain && (
         <div style={box}>

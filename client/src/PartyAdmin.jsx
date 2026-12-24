@@ -53,31 +53,33 @@ export function WatchPartiesTab({ apiJson }) {
   const [parties, setParties] = useState(null)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
-  const [form, setForm] = useState({ name: '', event_date: '', host_email: '', member_cap: '100', judging_enabled: true })
+  const [form, setForm] = useState({ name: '', event_date: '', host_email: '', member_cap: '100', judging_enabled: true, film_scope: 'all' })
   const [editing, setEditing] = useState(null)            // { id, name, event_date, member_cap }
   const [deleting, setDeleting] = useState(null)          // { id, typed }
 
   async function load() {
     const { ok, data } = await apiJson('/api/parties')
-    if (ok) setParties(data.parties); else setMsg(`Error: ${data?.error || 'Could not load the watch parties'}`)
+    if (!ok) { setMsg(`Error: ${data?.error || 'Could not load the watch parties'}`); return }
+    setParties(data.parties)
+    const d = data.defaults
+    if (d) {                                   // the form starts from the Defaults in Settings (and the main contest's finalists, if it has them)
+      start.current = { ...start.current, member_cap: String(d.member_cap), judging_enabled: !!d.judging_enabled, film_scope: d.film_scope }
+      setMainHasFinalists(!!d.main_has_finalists)
+      if (!defaultsApplied) { setForm((f) => ({ ...f, ...start.current, name: f.name, event_date: f.event_date, host_email: f.host_email })); setDefaultsApplied(true) }
+    }
   }
   // The form starts from the Defaults in Settings (people allowed, judging round); changing a default changes only this starting point.
-  const start = useRef({ name: '', event_date: '', host_email: '', member_cap: '100', judging_enabled: true })
-  useEffect(() => {
-    load()
-    apiJson('/api/admin/site-settings').then(({ ok, data }) => {
-      if (!ok) return
-      start.current = { ...start.current, member_cap: String(data.site_new_party_member_cap), judging_enabled: !!data.site_new_party_judging }
-      setForm((f) => ({ ...f, member_cap: start.current.member_cap, judging_enabled: start.current.judging_enabled }))
-    })
-  }, [])
+  const start = useRef({ name: '', event_date: '', host_email: '', member_cap: '100', judging_enabled: true, film_scope: 'all' })
+  const [mainHasFinalists, setMainHasFinalists] = useState(false)
+  const [defaultsApplied, setDefaultsApplied] = useState(false)
+  useEffect(() => { load() }, [])
 
   async function create(e) {
     e.preventDefault()
     setBusy(true); setMsg('')
     const body = {
       name: form.name, event_date: form.event_date || undefined, host_email: form.host_email || undefined,
-      member_cap: Number(form.member_cap), judging_enabled: form.judging_enabled,
+      member_cap: Number(form.member_cap), judging_enabled: form.judging_enabled, film_scope: form.film_scope,
     }
     const { ok, data } = await apiJson('/api/parties', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) })
     setBusy(false)
@@ -123,6 +125,17 @@ export function WatchPartiesTab({ apiJson }) {
             <input type="checkbox" checked={form.judging_enabled} onChange={(e) => setForm({ ...form, judging_enabled: e.target.checked })} /> Has a judging round
           </label>
           <button className="btn-primary" type="submit" disabled={busy || !form.name.trim()}>{busy ? 'Creating…' : 'Create party'}</button>
+        </div>
+        <div role="radiogroup" aria-label="Films" style={{ marginTop: 8, fontSize: 13 }}>
+          <div style={{ fontWeight: 600, marginBottom: 2 }}>Films</div>
+          <label style={{ display: 'block', margin: '3px 0' }}>
+            <input type="radio" name="film-scope" checked={form.film_scope === 'all'} onChange={() => setForm({ ...form, film_scope: 'all', judging_enabled: start.current.film_scope === 'all' ? start.current.judging_enabled : true })} /> All the films
+          </label>
+          <label style={{ display: 'block', margin: '3px 0' }}>
+            <input type="radio" name="film-scope" checked={form.film_scope === 'finalists'} onChange={() => setForm({ ...form, film_scope: 'finalists', judging_enabled: false })} />{' '}
+            Only the main contest's finalists
+            <span style={{ color: 'var(--muted-2)' }}> {mainHasFinalists ? '(chosen already: they are the films handed out, as they are when you press Hand out; no judging round of its own unless you tick it)' : '(not chosen yet: the party can be handed out once they are)'}</span>
+          </label>
         </div>
         <div style={{ fontSize: 12, color: 'var(--muted-2)', marginTop: 6 }}>
           The host adds their own reviewers and judges. A watch party uses the same films as the main contest, and its people, films handed out, finalists

@@ -234,7 +234,7 @@ def test_sorting_by_round_puts_the_highest_total_first_inside_each_round(app, da
 
 # The main contest's settings: what a fresh database holds (two reviewers per film and the judging round are fixed there).
 MAIN_SETTINGS = {"finalist_count": 20, "watch_time_enabled": True, "reviews_per_film": 2, "judging_enabled": True,
-                 "participants_start_with_film": False}
+                 "participants_start_with_film": False, "film_scope": "all"}
 
 
 def test_the_finalist_count_is_a_setting_that_defaults_to_20(app, data):

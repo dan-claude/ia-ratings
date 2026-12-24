@@ -216,10 +216,10 @@ def settings_put():
     contest's reviews per film and judging round can't be changed). A watch party's judging round can't be switched off
     once it has finalists (409 `finalists_exist`: clear them first) or while films are being judged."""
     data = request.get_json(silent=True)
-    if (isinstance(data, dict) and "reviews_per_film" in data and data["reviews_per_film"] != ctx().settings.get()["reviews_per_film"]
-            and ctx().assignments.count() > 0):
-        return jsonify({"error": "The films are handed out already. Use \"Hand out to more reviewers\" to raise the number, or reset the hand-out.",
-                        "code": "handed_out"}), 409
+    if (isinstance(data, dict) and ctx().assignments.count() > 0 and any(
+            k in data and data[k] != ctx().settings.get()[k] for k in ("reviews_per_film", "film_scope"))):
+        return jsonify({"error": "The films are handed out already, so this can't be changed. To raise the reviewers per film use \"Hand out to more "
+                                 "reviewers\"; for anything else reset the hand-out first.", "code": "handed_out"}), 409
     confirmed = isinstance(data, dict) and data.pop("confirm_remove_judges", False) is True          # (not a setting: the host's "yes")
     switching_off = (isinstance(data, dict) and data.get("judging_enabled") is False and place_id() != MAIN_PARTY_ID
                      and ctx().settings.get()["judging_enabled"])
