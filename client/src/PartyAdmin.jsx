@@ -1,5 +1,5 @@
 // Watch parties: the switcher and banner, the site admin's list of parties, and a host's People page.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MAIN, hashFor, usePlace } from './place.js'
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
@@ -61,7 +61,16 @@ export function WatchPartiesTab({ apiJson }) {
     const { ok, data } = await apiJson('/api/parties')
     if (ok) setParties(data.parties); else setMsg(`Error: ${data?.error || 'Could not load the watch parties'}`)
   }
-  useEffect(() => { load() }, [])
+  // The form starts from the Defaults in Settings (people allowed, judging round); changing a default changes only this starting point.
+  const start = useRef({ name: '', event_date: '', host_email: '', member_cap: '100', judging_enabled: true })
+  useEffect(() => {
+    load()
+    apiJson('/api/admin/site-settings').then(({ ok, data }) => {
+      if (!ok) return
+      start.current = { ...start.current, member_cap: String(data.site_new_party_member_cap), judging_enabled: !!data.site_new_party_judging }
+      setForm((f) => ({ ...f, member_cap: start.current.member_cap, judging_enabled: start.current.judging_enabled }))
+    })
+  }, [])
 
   async function create(e) {
     e.preventDefault()
@@ -74,7 +83,7 @@ export function WatchPartiesTab({ apiJson }) {
     setBusy(false)
     if (!ok) { setMsg(`Error: ${data?.error || 'Could not create the party'}`); return }
     setMsg(`Created “${data.party.name}”.${data.party.hosts.length ? ` ${data.party.hosts[0]} is its host. Nothing was emailed: open the party's People page to email them a sign-in link.` : ' It has no host yet: open it and add one on its People page.'}`)
-    setForm({ name: '', event_date: '', host_email: '', member_cap: '100', judging_enabled: true })
+    setForm({ ...start.current })
     await load()
   }
 
@@ -196,6 +205,13 @@ const NOTIFICATION_LABEL = { reviewers_ready: 'Films ready', all_reviewed: 'All 
 function describeEmailLink(e) {
   if (!e) return ''
   const when = new Date(e.sent_at).toLocaleDateString()
+  if (e.reusable) {
+    const until = e.expires_at ? new Date(e.expires_at).toLocaleDateString() : ''
+    const uses = `used ${e.use_count} time${e.use_count === 1 ? '' : 's'}`
+    if (e.state === 'cancelled') return `emailed reusable link replaced by a newer one (sent ${when}, ${uses})`
+    if (e.state === 'expired') return `emailed reusable link expired ${until} (sent ${when}, ${uses})`
+    return `emailed reusable link, works until ${until} (sent ${when}, ${e.use_count ? uses : 'not used yet'})`
+  }
   if (e.state === 'used') return `emailed link used (sent ${when})`
   if (e.state === 'expired') return `emailed link expired unused (sent ${when})`
   return `emailed link sent ${when}, not used yet`
@@ -210,14 +226,21 @@ export function PartyPeople({ apiJson, meId, judgingOn = true }) {
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
   const [email, setEmail] = useState('')
-  const [roles, setRoles] = useState({ host: false, reviewer: true, judge: false })
+  const [roles, setRoles] = useState({ host: false, reviewer: true, participant: false, judge: false })
+  const firstRoleSet = useRef(false)
   const [sendNow, setSendNow] = useState(false)
   const [busy, setBusy] = useState('')                  // '' | 'add' | a user id
 
   async function load() {
     setError('')
     const [m, n] = await Promise.all([apiJson(base), apiJson('/api/admin/notifications')])
-    if (m.ok) setData(m.data); else setError(m.data?.error || 'Could not load the people')
+    if (m.ok) {
+      setData(m.data)
+      if (!firstRoleSet.current && m.data.defaults?.first_role) {            // the Add person form starts from the Defaults in Settings
+        firstRoleSet.current = true
+        setRoles({ host: false, reviewer: false, participant: false, judge: false, [m.data.defaults.first_role]: true })
+      }
+    } else setError(m.data?.error || 'Could not load the people')
     setEmailOn(!!(n.ok && n.data.configured))
   }
   useEffect(() => { load() }, [])

@@ -63,6 +63,13 @@ const NOTIFICATION_LABEL = { reviewers_ready: 'Films ready', all_reviewed: 'All 
 function describeEmailLink(e) {
   if (!e) return ''
   const when = new Date(e.sent_at).toLocaleDateString()
+  if (e.reusable) {
+    const until = e.expires_at ? new Date(e.expires_at).toLocaleDateString() : ''
+    const uses = `used ${e.use_count} time${e.use_count === 1 ? '' : 's'}`
+    if (e.state === 'cancelled') return `emailed reusable link replaced by a newer one (sent ${when}, ${uses})`
+    if (e.state === 'expired') return `emailed reusable link expired ${until} (sent ${when}, ${uses})`
+    return `emailed reusable link, works until ${until} (sent ${when}, ${e.use_count ? uses : 'not used yet'})`
+  }
   if (e.state === 'used') return `emailed link used (sent ${when})`
   if (e.state === 'expired') return `emailed link expired unused (sent ${when})`
   return `emailed link sent ${when}, not used yet`
@@ -407,6 +414,11 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   const [emailInfo, setEmailInfo] = useState(null)   // GET /api/admin/email: { configured, from, missing, link_days }
   const [invMode, setInvMode] = useState('none')    // what happens when a person is added: 'none' (nothing) | 'email' | 'link'
   const [emailBusy, setEmailBusy] = useState('')     // '' | 'test' | a user id while its link is being emailed
+  const [siteSet, setSiteSet] = useState(null)         // the site settings (link choices and Defaults), once loaded
+  const defaultsApplied = useRef(false)
+  const [invLinkType, setInvLinkType] = useState('')   // link type for an emailed invite: '' = as the site setting says
+  const [invLinkDays, setInvLinkDays] = useState('')
+  const [emailChoice, setEmailChoice] = useState({})   // user id -> { type, days } picked for one "Email link"
 
   async function loadTables() {
     setDbLoading(true)
@@ -443,7 +455,19 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     else setUsersError(data?.error || 'Failed to load users')
     const mail = await apiJson('/api/admin/email')
     if (mail.ok) setEmailInfo(mail.data)
+    const st = await apiJson('/api/admin/site-settings')
+    if (st.ok) setSiteSet(st.data)
   }
+
+  // The first time the site settings arrive, the Add person form starts from the Defaults (role ticked, what happens, link life).
+  useEffect(() => {
+    if (!siteSet || defaultsApplied.current) return
+    defaultsApplied.current = true
+    setInvRoles({ admin: false, reviewer: siteSet.site_first_role_main === 'reviewer', judge: siteSet.site_first_role_main === 'judge' })
+    setInvMode({ nothing: 'none', email: 'email', show_link: 'link' }[siteSet.site_add_action] || 'none')
+    setInvExpiry(dateInDays(siteSet.site_reusable_link_days))
+  }, [siteSet])
+  const reusableDays = siteSet?.site_reusable_link_days ?? 7
 
   // Send one person's failed automatic email again.
   async function retryNotification(u, kind) {
@@ -470,12 +494,16 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     setActionMsg(ok ? `Test message sent to ${data.to}. Check that inbox (and spam).` : `Error: ${data?.error || 'Could not send the test message'}`)
   }
 
-  async function emailLink(u) {
+  // `choice` is { type, days } picked for this one send (from the person's Manage panel); none = the site settings decide.
+  async function emailLink(u, choice) {
     setEmailBusy(u.id); setActionMsg(''); setNewLink(null)
-    const { ok, data } = await apiJson(`/api/admin/users/${u.id}/email-link`, { method: 'POST' })
+    const body = choice ? { link_type: choice.type || undefined, link_days: choice.days ? Number(choice.days) : undefined } : {}
+    const { ok, data } = await apiJson(`/api/admin/users/${u.id}/email-link`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     setEmailBusy('')
     setActionMsg(ok
-      ? `A one-time sign-in link was emailed to ${data.to}. It works once and expires ${new Date(data.expires_at).toLocaleDateString()}.`
+      ? (data.reusable
+        ? `A reusable sign-in link was emailed to ${data.to}. It can be used again and again until ${new Date(data.expires_at).toLocaleDateString()}.`
+        : `A one-time sign-in link was emailed to ${data.to}. It works once and expires ${new Date(data.expires_at).toLocaleDateString()}.`)
       : `Error: ${data?.error || 'Could not email the link'}`)
     loadUsers()
   }
@@ -505,7 +533,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(
-        invMode === 'email' ? { email: invEmail, roles, send_email: true }
+        invMode === 'email' ? { email: invEmail, roles, send_email: true, link_type: invLinkType || undefined, link_days: invLinkDays ? Number(invLinkDays) : undefined }
           : invMode === 'link' ? { email: invEmail, roles, show_link: true, expires_at: invExpiry || null }
             : { email: invEmail, roles }),
     })
@@ -514,7 +542,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     setInvEmail('')
     if (invMode === 'email') {
       setActionMsg(data.email.sent
-        ? `Added ${data.user.email} and emailed them a sign-in link. It works once and expires ${new Date(data.email.expires_at).toLocaleDateString()}.`
+        ? `Added ${data.user.email} and emailed them a sign-in link. ${data.email.reusable ? 'It can be used again and again until' : 'It works once and expires'} ${new Date(data.email.expires_at).toLocaleDateString()}.`
         : `Error: ${data.user.email} was added, but the email could not be sent: ${data.email.error} Use "Email link" in the list to try again.`)
     } else if (invMode === 'link') {
       setNewLink({ email: data.user.email, url: fullLinkUrl(data.link), expires_at: data.link.expires_at })
@@ -524,7 +552,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     loadUsers()
   }
 
-  function expiryFor(u) { return rowExpiry[u.id] ?? dateInDays(7) }
+  function expiryFor(u) { return rowExpiry[u.id] ?? dateInDays(reusableDays) }
 
   async function issueLink(u) {
     setActionMsg(''); setNewLink(null); setCopied(false)
@@ -734,6 +762,10 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
 
   // Load the job status once, then poll while a job is running.
   useEffect(() => { if (siteView) loadJobStatus() }, [])
+  // The import's "look up titles and running times" box starts from the Defaults in Settings.
+  useEffect(() => {
+    if (siteView) apiJson('/api/admin/site-settings').then(({ ok, data }) => { if (ok) setImpLookup(!!data.site_import_lookup) })
+  }, [])
   useEffect(() => {
     if (jobStatus?.state !== 'running') return
     const id = setInterval(loadJobStatus, 1500)
@@ -1033,8 +1065,19 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                 </label>
                 <label style={{ display: 'block', margin: '3px 0' }} title={emailInfo?.configured ? undefined : 'Email is not set up (see above)'}>
                   <input type="radio" name="after-adding" checked={invMode === 'email'} disabled={!emailInfo?.configured} onChange={() => setInvMode('email')} />{' '}
-                  Email them a one-time link now
-                  <span style={{ color: 'var(--muted-2)' }}> (works once, {emailInfo?.link_days ?? 7} days)</span>
+                  Email them a sign-in link now
+                  <span style={{ color: 'var(--muted-2)' }}> ({(invLinkType || siteSet?.site_email_link_type || 'one_time') === 'reusable' && !invRoles.admin ? 'reusable' : 'works once'}, {invLinkDays || siteSet?.site_email_link_days || emailInfo?.link_days || 7} days)</span>
+                  {invMode === 'email' && (
+                    <span style={{ marginLeft: 8 }}>
+                      <select value={invLinkType} onChange={(e) => setInvLinkType(e.target.value)} aria-label="Link type" disabled={invRoles.admin}>
+                        <option value="">as in Settings</option><option value="one_time">one-time</option><option value="reusable">reusable</option>
+                      </select>{' '}
+                      <select value={invLinkDays} onChange={(e) => setInvLinkDays(e.target.value)} aria-label="Link life in days">
+                        <option value="">as in Settings</option>{[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{n} day{n === 1 ? '' : 's'}</option>)}
+                      </select>
+                      {invRoles.admin && <span style={{ fontSize: 12, color: 'var(--muted-2)' }}> administrators always get one-time links</span>}
+                    </span>
+                  )}
                 </label>
                 <label style={{ display: 'block', margin: '3px 0' }}>
                   <input type="radio" name="after-adding" checked={invMode === 'link'} onChange={() => setInvMode('link')} />{' '}
@@ -1120,12 +1163,25 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: openUser === u.id ? 4 : 0 }}>
                             <span style={{ color: u.link?.state === 'active' ? 'var(--ok)' : 'var(--warn)' }}>{describeLink(u.link)}</span>
                             <button style={{ fontSize: 12 }} onClick={() => setOpenUser(openUser === u.id ? null : u.id)} aria-expanded={openUser === u.id}>{openUser === u.id ? 'Close' : 'Manage'}</button>
-                            <button style={{ fontSize: 12 }} onClick={() => emailLink(u)} disabled={!emailInfo?.configured || emailBusy === u.id}
-                              title={emailInfo?.configured ? 'Email this person a new one-time sign-in link (their existing link and logins are not affected)' : 'Email is not set up'}>
+                            <button style={{ fontSize: 12 }} onClick={() => emailLink(u, null)} disabled={!emailInfo?.configured || emailBusy === u.id}
+                              title={emailInfo?.configured ? 'Email this person a new sign-in link, as the Settings say (their existing link and logins are not affected)' : 'Email is not set up'}>
                               {emailBusy === u.id ? 'Sending…' : 'Email link'}
                             </button>
                           </div>
                           {u.email_link && <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: openUser === u.id ? 4 : 0 }}>{describeEmailLink(u.email_link)}</div>}
+                          {openUser === u.id && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
+                            <span style={{ fontSize: 12 }}>Email a link that is</span>
+                            <select value={emailChoice[u.id]?.type || ''} disabled={u.is_admin} aria-label={`Link type for ${u.email}`}
+                              onChange={(e) => setEmailChoice({ ...emailChoice, [u.id]: { ...emailChoice[u.id], type: e.target.value } })}>
+                              <option value="">as in Settings</option><option value="one_time">one-time</option><option value="reusable">reusable</option>
+                            </select>
+                            <select value={emailChoice[u.id]?.days || ''} aria-label={`Link life for ${u.email}`}
+                              onChange={(e) => setEmailChoice({ ...emailChoice, [u.id]: { ...emailChoice[u.id], days: e.target.value } })}>
+                              <option value="">as in Settings</option>{[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{n} day{n === 1 ? '' : 's'}</option>)}
+                            </select>
+                            <button style={{ fontSize: 12 }} disabled={!emailInfo?.configured || emailBusy === u.id} onClick={() => emailLink(u, emailChoice[u.id] || {})}>Email it</button>
+                            {u.is_admin && <span style={{ fontSize: 12, color: 'var(--muted-2)' }}>administrators always get one-time links</span>}
+                          </div>}
                           {openUser === u.id && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                             <input
                               type="date" value={expiryFor(u)} min={dateInDays(1)}

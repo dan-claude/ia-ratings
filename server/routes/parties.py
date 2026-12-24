@@ -152,6 +152,7 @@ def list_members(party_id: int):
         m["email_link"] = None if not e else {"state": e["state"], "sent_at": to_iso(e["sent_at"]), "reusable": e["reusable"],
                                               "use_count": e["use_count"], "expires_at": to_iso(e["expires_at"])}
         m["emails"] = sent.get(m["id"], [])
+    data["defaults"] = {"first_role": current_app.services["site_settings"].get()["site_first_role_party"]}     # what the Add person form ticks first
     return jsonify(data)
 
 

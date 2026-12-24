@@ -711,7 +711,130 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
           Show the time left to reviewers and judges
         </label>
       </div>
+
+      {isMain && <SiteSettingsCards apiJson={apiJson} />}
     </div>
+  )
+}
+
+// Settings (site admin): how emailed sign-in links work, and the Defaults that new watch parties, new people and imports start from.
+// A change affects only what is made or sent afterwards.
+const DAY_CHOICES = [1, 2, 3, 4, 5, 6, 7]
+
+function SiteSettingsCards({ apiJson }) {
+  const [saved, setSaved] = useState(null)       // what the server holds
+  const [draft, setDraft] = useState(null)       // what the page shows
+  const [msg, setMsg] = useState({})             // card -> message
+  const [busy, setBusy] = useState('')
+  async function load() {
+    const { ok, data } = await apiJson('/api/admin/site-settings')
+    if (ok) { setSaved(data); setDraft(data) } else setMsg({ links: `Error: ${data?.error || 'Could not load the site settings'}` })
+  }
+  useEffect(() => { load() }, [])
+  if (!draft) return msg.links ? <div style={{ fontSize: 13, color: 'var(--danger)' }}>{msg.links}</div> : null
+  const set = (key, value) => setDraft({ ...draft, [key]: value })
+  async function saveCard(card, keys) {
+    const body = {}
+    keys.forEach((k) => { if (draft[k] !== saved[k]) body[k] = draft[k] })
+    if (!Object.keys(body).length) { setMsg({ ...msg, [card]: 'Nothing to save.' }); return }
+    setBusy(card); setMsg({ ...msg, [card]: '' })
+    const { ok, data } = await apiJson('/api/admin/site-settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    setBusy('')
+    if (ok) { setSaved(data); setDraft(data); setMsg({ ...msg, [card]: 'Saved.' }) } else setMsg({ ...msg, [card]: `Error: ${data?.error || 'Could not save'}` })
+  }
+  const box = { border: '1px solid var(--border)', borderRadius: 8, padding: 12 }
+  const hint = { fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }
+  const row = { margin: '6px 0', fontSize: 14 }
+  const LINK_KEYS = ['site_email_link_type', 'site_email_link_days', 'site_reusable_link_days']
+  const DEFAULT_KEYS = ['site_new_party_reviews_per_film', 'site_new_party_judging', 'site_new_party_member_cap', 'site_new_party_finalist_count',
+    'site_new_party_watch_time', 'site_first_role_main', 'site_first_role_party', 'site_add_action', 'site_import_lookup']
+  const dirty = (keys) => keys.some((k) => draft[k] !== saved[k])
+  const reviews = draft.site_new_party_reviews_per_film
+  const saveRow = (card, keys, what) => (
+    <div style={{ marginTop: 10 }}>
+      <button className="btn-primary" onClick={() => saveCard(card, keys)} disabled={busy === card || !dirty(keys)}>{busy === card ? 'Saving…' : `Save ${what}`}</button>
+      {msg[card] && <span style={{ marginLeft: 10, fontSize: 13, color: msg[card].startsWith('Error') ? 'var(--danger)' : 'var(--ok)' }}>{msg[card]}</span>}
+    </div>
+  )
+  return (
+    <>
+      <div style={box}>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>Sign-in links</div>
+        <div style={hint}>
+          How the links people are emailed work. A <em>one-time</em> link works once; a <em>reusable</em> one can be used again and again until it expires, so people who review
+          in batches don't need a new link each time (a forwarded or stolen email then works for those days, not once). <strong>Administrators always get one-time links</strong>,
+          whatever you choose here. Links never last more than 7 days. A change applies to links sent afterwards.
+        </div>
+        <div style={row}>
+          <label>Emailed links are{' '}
+            <select value={draft.site_email_link_type} onChange={(e) => set('site_email_link_type', e.target.value)}>
+              <option value="one_time">one-time (works once)</option><option value="reusable">reusable (until they expire)</option>
+            </select>
+          </label>
+        </div>
+        <div style={row}>
+          <label>An emailed link stays valid for{' '}
+            <select value={draft.site_email_link_days} onChange={(e) => set('site_email_link_days', Number(e.target.value))}>
+              {DAY_CHOICES.map((n) => <option key={n} value={n}>{n} day{n === 1 ? '' : 's'}</option>)}
+            </select>
+          </label>
+          <span style={{ fontSize: 12, color: 'var(--muted-2)' }}> (this covers the "films are ready" emails and "Email me a link" too)</span>
+        </div>
+        <div style={row}>
+          <label>A link you make by hand (People → Manage → New link) starts at{' '}
+            <select value={draft.site_reusable_link_days} onChange={(e) => set('site_reusable_link_days', Number(e.target.value))}>
+              {DAY_CHOICES.map((n) => <option key={n} value={n}>{n} day{n === 1 ? '' : 's'}</option>)}
+            </select>
+          </label>
+          <span style={{ fontSize: 12, color: 'var(--muted-2)' }}> (you can still pick any date per person)</span>
+        </div>
+        {saveRow('links', LINK_KEYS, 'the link settings')}
+      </div>
+
+      <div style={box}>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>Defaults</div>
+        <div style={hint}>The starting values that new things copy. Changing one never alters anything that already exists: it only changes what you are offered, or what a new party starts with.</div>
+
+        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 8 }}>New watch parties start with</div>
+        <div style={row}>
+          <label>Reviewers per film{' '}
+            <select value={reviews === 'everyone' ? 'everyone' : 'number'} onChange={(e) => set('site_new_party_reviews_per_film', e.target.value === 'everyone' ? 'everyone' : 2)}>
+              <option value="number">a number</option><option value="everyone">everyone</option>
+            </select>
+          </label>{' '}
+          {reviews !== 'everyone' && <input type="number" min="1" max="100" value={reviews} onChange={(e) => set('site_new_party_reviews_per_film', Number(e.target.value))} style={{ width: 70 }} aria-label="Default reviewers per film" />}
+        </div>
+        <div style={row}><label><input type="checkbox" checked={draft.site_new_party_judging} onChange={(e) => set('site_new_party_judging', e.target.checked)} /> A judging round</label></div>
+        <div style={row}><label>People allowed{' '}<input type="number" min="1" max="1000" value={draft.site_new_party_member_cap} onChange={(e) => set('site_new_party_member_cap', Number(e.target.value))} style={{ width: 80 }} aria-label="Default people allowed" /></label></div>
+        <div style={row}><label>Number of finalists{' '}<input type="number" min="1" max="1000" value={draft.site_new_party_finalist_count} onChange={(e) => set('site_new_party_finalist_count', Number(e.target.value))} style={{ width: 80 }} aria-label="Default number of finalists" /></label></div>
+        <div style={row}><label><input type="checkbox" checked={draft.site_new_party_watch_time} onChange={(e) => set('site_new_party_watch_time', e.target.checked)} /> Show the watch time left</label></div>
+
+        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 12 }}>Adding a person</div>
+        <div style={row}>
+          <label>In the main contest, tick first{' '}
+            <select value={draft.site_first_role_main} onChange={(e) => set('site_first_role_main', e.target.value)}><option value="reviewer">Reviewer</option><option value="judge">Judge</option></select>
+          </label>
+        </div>
+        <div style={row}>
+          <label>In a watch party, tick first{' '}
+            <select value={draft.site_first_role_party} onChange={(e) => set('site_first_role_party', e.target.value)}>
+              <option value="reviewer">Reviewer</option><option value="participant">Participant</option><option value="judge">Judge</option><option value="host">Host</option>
+            </select>
+          </label>
+        </div>
+        <div style={row}>
+          <label>What happens when you add someone{' '}
+            <select value={draft.site_add_action} onChange={(e) => set('site_add_action', e.target.value)}>
+              <option value="nothing">just add the account</option><option value="email">email them a sign-in link</option><option value="show_link">show me a link to pass on</option>
+            </select>
+          </label>
+        </div>
+
+        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 12 }}>Importing films</div>
+        <div style={row}><label><input type="checkbox" checked={draft.site_import_lookup} onChange={(e) => set('site_import_lookup', e.target.checked)} /> Look up missing titles and running times after an import</label></div>
+        {saveRow('defaults', DEFAULT_KEYS, 'the defaults')}
+      </div>
+    </>
   )
 }
 
@@ -726,6 +849,7 @@ const ACTION_WORDS = {
   party_reopened: 'Reopened a party', party_deleted: 'Deleted a party', member_added: 'Added a member', member_roles_set: 'Changed a member\'s roles',
   member_removed: 'Removed a member', emails_sent: 'Sent emails', settings_changed: 'Changed settings', films_handed_out: 'Handed out the films',
   hand_out_reset: 'Reset the hand-out', film_assigned: 'Gave someone a film', film_unassigned: 'Took a film off someone', finalists_confirmed: 'Confirmed the finalists',
+  site_settings_changed: 'Changed the site settings', film_check_started: 'Checked the films with archive.org', films_handed_out_to_more: 'Handed the films out to more reviewers',
   finalists_edited: 'Edited the finalists', finalists_given_to_judges: 'Gave the finalists to the judges', finalists_cleared: 'Cleared the finalists',
 }
 const describeAction = (a) => ACTION_WORDS[a] || a.replace(/_/g, ' ')
