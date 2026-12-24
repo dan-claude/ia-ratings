@@ -75,13 +75,16 @@ jobs:
   # Production deploy: only a push to main, only after both jobs above passed, so a failing test
   # run blocks the deploy. Railway builds the Dockerfile from the uploaded files and its own health
   # check (railway.toml) decides whether the new deployment replaces the running one. Every deploy
-  # upgrades the live database in place (see CLAUDE.md, Database). Needs the repository secret
-  # RAILWAY_TOKEN: a *project* token from Railway (Project -> Settings -> Tokens), production environment.
+  # upgrades the live database in place (see CLAUDE.md, Database). The job runs in the GitHub Environment `production`:
+  # it waits there for a required reviewer's approval, only `main` may deploy to it, and the secret RAILWAY_TOKEN (a *project*
+  # token from Railway: Project -> Settings -> Tokens, production environment) is stored in that environment.
   deploy:
     name: Deploy to Railway
     needs: [test, build-client]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'internetarchivecanada/ia-ratings'
     runs-on: ubuntu-latest
+    # Waits for approval (Settings -> Environments -> production -> Required reviewers) and reads RAILWAY_TOKEN from there.
+    environment: production
     # One deploy at a time; a newer push waits for the running one instead of cancelling it half-way.
     concurrency:
       group: deploy-production
@@ -92,7 +95,7 @@ jobs:
       - name: Check the deploy token is set
         run: |
           if [ -z "$RAILWAY_TOKEN" ]; then
-            echo "::error::The repository secret RAILWAY_TOKEN is not set (Settings -> Secrets and variables -> Actions). Create a project token in Railway (Project -> Settings -> Tokens) and add it."
+            echo "::error::The secret RAILWAY_TOKEN is not set in the production environment (GitHub: Settings -> Environments -> production -> Environment secrets). Create a project token in Railway (Project -> Settings -> Tokens) and add it there."
             exit 1
           fi
 
