@@ -71,3 +71,69 @@ def test_switching_judging_off_with_no_judges_needs_no_confirmation(app):
     pid, host, _ = make_party(app)
     add_member(app, pid, "r@example.org", ("reviewer",))
     assert _off(host, pid).status_code == 200
+
+
+# ---- A2: a film archive.org can't play is explained, scoring stays allowed ----------------------------------------------------
+
+from server.services.ia_service import classify_item
+
+
+def test_classify_item_reads_what_archive_org_says():
+    video = {"files": [{"name": "film.mp4", "length": "60"}], "metadata": {"title": "x"}}
+    assert classify_item(video) == "ok"
+    assert classify_item({}) == "missing" and classify_item(None) == "missing"
+    assert classify_item({"is_dark": True, "files": video["files"]}) == "dark"
+    assert classify_item({**video, "metadata": {"access-restricted-item": "true"}}) == "restricted"
+    assert classify_item({"files": [{"name": "notes.txt"}], "metadata": {}}) == "no_video"
+
+
+class FakeArchive:
+    def __init__(self, verdicts):
+        self.verdicts = verdicts
+
+    def check_items(self, identifiers, progress=None, **_):
+        return {i: self.verdicts.get(i, "ok") for i in identifiers}
+
+
+def test_the_check_stores_a_verdict_per_film_and_the_rating_screen_explains_a_bad_one(app):
+    admin, _ = make_user(app, "admin@example.org", ["admin"])
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    good, bad = seed_film(app, "good", "Good film"), seed_film(app, "gone", "Gone film")
+    assign(app, rid, good)
+    assign(app, rid, bad)
+    app.services["import"].ia = FakeArchive({"gone": "dark"})
+    r = admin.post("/api/admin/films/check", json={})
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "started": True, "films": 2}
+    app.services["jobs"].wait(5)
+    result = admin.get("/api/admin/films/check").get_json()
+    assert result["counts"] == {"ok": 1, "dark": 1}
+    assert [(p["identifier"], p["status"]) for p in result["problems"]] == [("gone", "dark")]
+    shown = rev.get("/api/films/gone").get_json()
+    assert shown["archiveStatus"] == "dark" and "hidden" in shown["archiveProblem"]
+    fine = rev.get("/api/films/good").get_json()
+    assert fine["archiveStatus"] == "ok" and fine["archiveProblem"] is None
+    scored = rev.post("/api/films/gone/ratings", json={"scores": {"aesthetic": 5, "sound": 5, "appeal": 5}, "comment": ""})
+    assert scored.status_code == 200                                                          # scoring a film that won't play is allowed
+
+
+def test_the_check_is_for_site_admins_and_a_film_never_checked_has_no_problem(app):
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    assign(app, rid, seed_film(app, "f1"))
+    assert rev.post("/api/admin/films/check", json={}).status_code == 403
+    assert rev.get("/api/admin/films/check").status_code == 403
+    film = rev.get("/api/films/f1").get_json()
+    assert film["archiveStatus"] is None and film["archiveProblem"] is None
+
+
+def test_skipping_a_film_shows_another_one_unless_it_is_the_only_one_left(app):
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    assign(app, rid, seed_film(app, "a"))
+    assign(app, rid, seed_film(app, "b"))
+    first = rev.get("/api/films/next").get_json()["identifier"]
+    other = "b" if first == "a" else "a"
+    for _ in range(5):                                                                          # (the choice among unopened films is random)
+        assert rev.get(f"/api/films/next?skip={first}&round=reviewers").get_json()["identifier"] == other
+        first, other = other, first                                                             # (each skipped film has been opened)
+    solo, sid = make_user(app, "solo@example.org", ["reviewer"])
+    assign(app, sid, seed_film(app, "only"))
+    assert solo.get("/api/films/next?skip=only&round=reviewers").get_json()["identifier"] == "only"

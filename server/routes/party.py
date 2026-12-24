@@ -41,7 +41,8 @@ def _with_mention(film_payload: dict) -> dict:
 @member
 def next_film():
     try:
-        return jsonify(_with_mention(ctx().rating.get_next_film(g.user_id)))
+        # ?skip=<identifier>&round=<round>: the film they just moved past without rating (see RatingService.get_next_film)
+        return jsonify(_with_mention(ctx().rating.get_next_film(g.user_id, request.args.get("skip"), request.args.get("round"))))
     except NothingToRate as e:
         # Not an error as such: the person has no films, or has finished them all.
         return jsonify({"error": str(e), "code": e.code}), 404

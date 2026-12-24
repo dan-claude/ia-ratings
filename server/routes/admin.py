@@ -629,6 +629,28 @@ def look_up_lengths():
     return jsonify({"ok": True, **result})
 
 
+@admin_bp.post("/api/admin/films/check")
+@site
+@audited("film_check_started")
+def check_films():
+    """Ask archive.org whether each film can be played (`{"only_unchecked": true}` for just the ones never checked), in
+    the background (status on `GET /api/admin/jobs/status`, `kind: "check"`). The verdict is kept on each film. 409 while
+    another background job runs."""
+    data = request.get_json(silent=True) or {}
+    result = current_app.services["import"].start_archive_check(bool(data.get("only_unchecked")))
+    if result["films"] and not result["started"]:
+        return jsonify({"error": "Wait for the running background job to finish first"}), 409
+    return jsonify({"ok": True, **result})
+
+
+@admin_bp.get("/api/admin/films/check")
+@site
+def film_check_result():
+    """What the last check found: `counts` per verdict (`ok`, `missing`, `dark`, `restricted`, `no_video`, `unreachable`,
+    `unchecked`), `last_checked_at` and `problems` (every film that can't be played, with its verdict)."""
+    return jsonify(current_app.repos["films"].archive_summary())
+
+
 # Everything that announces something the distribution made: forgotten when the database is emptied.
 _ALL_NOTIFICATIONS = ("reviewers_ready", "all_reviewed", "judges_ready", "judges_done")
 

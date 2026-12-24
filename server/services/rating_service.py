@@ -8,6 +8,7 @@ from ..repositories.film_repo import FilmRepository
 from ..repositories.membership_repo import PartyMembers
 from ..repositories.rating_repo import RatingRepository
 from .csv_utils import csv_safe
+from .ia_service import ARCHIVE_PROBLEMS
 
 
 class NothingToRate(Exception):
@@ -82,6 +83,10 @@ class RatingService:
             "status": status,
             "round": round,
             "locked": self._locked(round),     # true: shown but can't be rated or changed (reviewing is closed)
+            # What archive.org said when the admin last checked the film: null (never checked) or "ok" mean nothing is known to
+            # be wrong; otherwise `archiveProblem` says in words why the player will not show it (scoring stays allowed).
+            "archiveStatus": film["archive_status"],
+            "archiveProblem": ARCHIVE_PROBLEMS.get(film["archive_status"]),
         }
         if status == "rated":
             payload["rating"] = self.ratings.get_for_user_film(user_id, int(film["id"]), round)
@@ -113,8 +118,10 @@ class RatingService:
         lengths = self.assignments.unrated_lengths(user_id, reviewing_open=not self._reviewing_closed())
         return {"enabled": True, "seconds_left": sum(n for n in lengths if n), "unknown_films": sum(1 for n in lengths if not n)}
 
-    def get_next_film(self, user_id: int) -> dict:
-        """The film to rate next (opening it marks it `seen`). Raises NothingToRate when none."""
+    def get_next_film(self, user_id: int, skip: Optional[str] = None, skip_round: Optional[str] = None) -> dict:
+        """The film to rate next (opening it marks it `seen`). Raises NothingToRate when none. `skip` (an identifier, with its
+        round) is a film the person just moved past without rating: it is not chosen again right away unless it is all
+        they have left."""
         if not self._can_rate(user_id):
             raise NothingToRate("no_role", "Your account doesn't have a reviewing role yet. Ask an admin to give you one.")
         if self.films.count() == 0:
@@ -122,7 +129,9 @@ class RatingService:
         if self.assignments.count_for_user(user_id) == 0:
             raise NothingToRate("no_assignments", "No films have been assigned to you yet.")
         closed = self._reviewing_closed()
-        nxt = self.assignments.next_for_user(user_id, reviewing_open=not closed)
+        skipped = self.films.get_by_identifier(skip) if skip else None
+        nxt = self.assignments.next_for_user(user_id, reviewing_open=not closed,
+                                             skip=(int(skipped["id"]), skip_round) if skipped and skip_round in ROUNDS else None)
         if not nxt:
             if closed and self.assignments.count_unrated_reviewing(user_id) > 0:
                 raise NothingToRate("reviewing_closed", "Reviewing is closed: the finalists have been chosen, so the "

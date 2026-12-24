@@ -52,6 +52,36 @@ def longest_video_length(metadata: dict) -> Optional[int]:
     return best
 
 
+# What archive.org says about a film (stored in films.archive_status). Anything but "ok" means the player will not show it.
+#   ok           the item exists and lists a video file
+#   missing      archive.org has no such item (removed, or the identifier is wrong)
+#   dark         the item is hidden ("dark") on archive.org
+#   restricted   only signed-in or borrowing users may watch it
+#   no_video     the item exists but lists no video file
+#   unreachable  archive.org could not be asked (not a verdict on the film: check again later)
+ARCHIVE_PROBLEMS = {
+    "missing": "archive.org says this film is not there any more (it may have been removed, or the link in the spreadsheet may be wrong).",
+    "dark": "archive.org has hidden this film (it may be under review or taken down), so it cannot be played here.",
+    "restricted": "archive.org only lets signed-in or borrowing visitors watch this film, so it cannot be played here.",
+    "no_video": "archive.org lists no video file for this film, so there is nothing to play.",
+}
+
+
+def classify_item(metadata) -> str:
+    """The verdict (see ARCHIVE_PROBLEMS) for what archive.org's metadata API returned for one item."""
+    if not isinstance(metadata, dict) or not metadata:
+        return "missing"                                   # an unknown item comes back as an empty answer
+    if metadata.get("is_dark"):
+        return "dark"
+    meta = metadata.get("metadata") if isinstance(metadata.get("metadata"), dict) else {}
+    if str(meta.get("access-restricted-item", "")).lower() in ("true", "1", "yes"):
+        return "restricted"
+    files = [f for f in (metadata.get("files") or []) if isinstance(f, dict)]
+    if not any(str(f.get("name") or "").lower().endswith(VIDEO_EXTENSIONS) for f in files):
+        return "no_video"
+    return "ok"
+
+
 class InternetArchiveService:
     """Reads film titles and running times from archive.org (the spreadsheet has neither)."""
 
@@ -103,6 +133,39 @@ class InternetArchiveService:
         except Exception as e:
             logger.warning("fetch_length failed for %s: %s", identifier, e)
             return None
+
+    def check_item(self, identifier: str) -> str:
+        """Ask archive.org whether the film can be played: one of `ok`, `missing`, `dark`, `restricted`, `no_video`, or
+        `unreachable` when archive.org could not be asked (so it says nothing about the film)."""
+        try:
+            r = requests.get(f"https://archive.org/metadata/{identifier}", timeout=20)
+            if r.status_code == 404:
+                return "missing"
+            r.raise_for_status()
+            return classify_item(r.json())
+        except Exception as e:
+            logger.warning("check_item failed for %s: %s", identifier, e)
+            return "unreachable"
+
+    def check_items(
+        self,
+        identifiers: list[str],
+        workers: int = 10,
+        progress: Optional[Callable[[str, int, Optional[int]], None]] = None,
+    ) -> dict[str, str]:
+        """Check many films concurrently: {identifier: verdict}."""
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        verdicts: dict[str, str] = {}
+        total = len(identifiers)
+        if progress:
+            progress("check", 0, total)
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = {executor.submit(self.check_item, ident): ident for ident in identifiers}
+            for done, future in enumerate(as_completed(futures), 1):
+                verdicts[futures[future]] = future.result()
+                if progress:
+                    progress("check", done, total)
+        return verdicts
 
     def fetch_lengths(
         self,

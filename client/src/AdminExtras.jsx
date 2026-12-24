@@ -1,6 +1,6 @@
 // Admin pieces that stand on their own: the Overview page and the controls for the actions
 // that can't be undone. They get `apiJson` (fetch + JSON) from the app.
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { usePlace } from './place.js'
 
 const STAGE_BADGE = {
@@ -787,6 +787,72 @@ export function ActivityTab({ apiJson }) {
         {entries ? <span>{entries.length} of {total}</span> : null}
         {retention ? <span>Entries are kept for about {Math.round(retention / 30)} months. Links, passwords and comments are never recorded.</span> : null}
       </div>
+    </div>
+  )
+}
+
+
+// ---------------------------------------------------------------------------
+// Films: which films can archive.org actually play?
+// ---------------------------------------------------------------------------
+
+const CHECK_WORDS = {
+  missing: 'not on archive.org (removed, or the link is wrong)',
+  dark: 'hidden by archive.org',
+  restricted: 'only for signed-in or borrowing visitors',
+  no_video: 'no video file',
+  unreachable: "archive.org couldn't be asked: check again",
+}
+
+export function FilmCheck({ apiJson, jobStatus, onStart }) {
+  const [result, setResult] = useState(null)
+  const [msg, setMsg] = useState('')
+  const running = jobStatus?.state === 'running'
+  async function load() { const { ok, data } = await apiJson('/api/admin/films/check'); if (ok) setResult(data) }
+  useEffect(() => { load() }, [])
+  // when a check we started finishes, show what it found
+  const watching = useRef(false)
+  useEffect(() => {
+    if (running && jobStatus.kind === 'check') watching.current = true
+    else if (!running && watching.current) { watching.current = false; load() }
+  }, [running])
+  async function start(onlyUnchecked) {
+    setMsg('')
+    const { ok, data } = await apiJson('/api/admin/films/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ only_unchecked: onlyUnchecked }) })
+    if (!ok) setMsg(`Error: ${data?.error || 'Could not start the check'}`)
+    await onStart()
+  }
+  if (!result) return null
+  const c = result.counts || {}
+  const total = Object.values(c).reduce((a, b) => a + b, 0)
+  const unchecked = c.unchecked || 0
+  return (
+    <div style={{ fontSize: 14, border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <strong>Can archive.org play the films?</strong>
+        <button onClick={() => start(false)} disabled={running} title="Asks archive.org about every film">Check the films with archive.org</button>
+        {unchecked > 0 && unchecked < total && <button onClick={() => start(true)} disabled={running}>Check only the {unchecked} not checked yet</button>}
+      </div>
+      {msg && <div style={{ fontSize: 13, color: msgColor(msg), marginTop: 6 }}>{msg}</div>}
+      {result.last_checked_at ? (
+        <div style={{ marginTop: 6, fontSize: 13, color: 'var(--muted)' }}>
+          Last checked {new Date(`${result.last_checked_at.replace(' ', 'T')}Z`).toLocaleString()}: <strong>{c.ok || 0}</strong> of {total} can be played
+          {result.problems.length ? <>, <strong>{result.problems.length}</strong> cannot.</> : '.'}{unchecked > 0 && ` ${unchecked} not checked yet.`}
+        </div>
+      ) : <div style={{ marginTop: 6, fontSize: 13, color: 'var(--muted)' }}>Not checked yet. Reviewers see a clear message instead of an empty player for any film on this list, and can still score it.</div>}
+      {result.problems.length > 0 && (
+        <table className="grid-table" style={{ marginTop: 8, fontSize: 13, tableLayout: 'auto' }}>
+          <thead><tr><th>film</th><th>what archive.org says</th></tr></thead>
+          <tbody>
+            {result.problems.map((p) => (
+              <tr key={p.identifier}>
+                <td><a href={`https://archive.org/details/${encodeURIComponent(p.identifier)}`} target="_blank" rel="noreferrer">{p.title || p.identifier}</a> <span style={{ color: 'var(--muted)' }}>({p.identifier})</span></td>
+                <td>{CHECK_WORDS[p.status] || p.status}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   )
 }

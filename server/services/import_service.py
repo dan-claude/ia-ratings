@@ -278,6 +278,16 @@ class ImportService:
         ids = [i for i in identifiers if i in known]          # only the ones whose length isn't known yet
         return self.films.update_lengths(self.ia.fetch_lengths(ids, progress=progress)) if ids else 0
 
+    def start_archive_check(self, only_unchecked: bool = False) -> dict:
+        """Ask archive.org about every film (or only the ones never checked), in the background (one job at a time); the
+        verdicts are stored on the films so the rating screen can explain a film that won't play."""
+        ids = self.films.identifiers_for_check(only_unchecked)
+        if not ids:
+            return {"started": False, "films": 0}
+        started = self.jobs.start_job(
+            "check", lambda progress: self.films.set_archive_status(self.ia.check_items(ids, progress=progress)))
+        return {"started": started, "films": len(ids)}
+
     def start_length_lookup(self) -> dict:
         """Look up the running time of every film that has none, in the background (one job at a time)."""
         ids = self.films.identifiers_without_length()

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { ActivityTab, BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetAllControl, ResetDistributionControl, RestoreReport, SettingsTab } from './AdminExtras.jsx'
+import { ActivityTab, BackupEmailCard, ClearPoolControl, DangerCard, FilmCheck, NotificationPanel, OverviewTab, ResetAllControl, ResetDistributionControl, RestoreReport, SettingsTab } from './AdminExtras.jsx'
 import { JudgingResultsTab, ResultsTab } from './AdminResults.jsx'
 import { FinalistsChooser, JudgingProgress } from './AdminFinalists.jsx'
 import { PartyPeople, PlaceBanner, PlaceSwitcher, WatchPartiesTab } from './PartyAdmin.jsx'
@@ -75,6 +75,11 @@ function describeEmailLink(e) {
 function describeJob(st) {
   if (!st) return ''
   const lengths = st.kind === 'lengths' || st.phase === 'lengths'        // looking up film running times, not titles
+  if (st.kind === 'check') {
+    if (st.state === 'running') return st.total ? `Checking the films with archive.org… ${st.done} of ${st.total}` : 'Checking the films with archive.org…'
+    if (st.state === 'done') return `Check finished ${new Date(st.finished_at * 1000).toLocaleString()} (${st.processed} films checked).`
+    if (st.state === 'error') return `The last check failed: ${st.error}`
+  }
   if (st.state === 'running') {
     const what = lengths ? 'film lengths' : 'film titles'
     return st.total ? `Looking up ${what} on archive.org… ${st.done} of ${st.total}` : `Looking up ${what} on archive.org…`
@@ -801,6 +806,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                   <span style={{ fontSize: 12, color: 'var(--muted-2)' }}>Used for the "time left" figure reviewers and judges see (see Settings).</span>
                 </div>
               )}
+              {jobStatus && jobStatus.film_count > 0 && <FilmCheck apiJson={apiJson} jobStatus={jobStatus} onStart={loadJobStatus} />}
               {jobStatus && jobStatus.state !== 'idle' && (
                 <div role="status" style={{ fontSize: 13, color: jobStatus.state === 'error' ? 'var(--danger)' : running ? 'var(--muted)' : 'var(--ok)' }}>
                   {running && <progress style={{ width: 320, display: 'block', marginBottom: 6 }} {...(jobStatus.total ? { value: jobStatus.done, max: jobStatus.total } : {})} aria-label="Background job progress" />}
@@ -1954,12 +1960,13 @@ export default function App() {
     setCategories(ok && Array.isArray(data) ? data : [])
   }
 
-  async function loadNextFilm() {
+  // `skip`: the film the person just moved past without rating (the server picks another one if there is one)
+  async function loadNextFilm(skip) {
     if (me) loadedFor.current = `${me.id}|rate`
     setError('')
     setNotice(null)
     setSubmitError('')
-    const { ok, data } = await apiJson('/api/films/next')
+    const { ok, data } = await apiJson(skip ? `/api/films/next?skip=${encodeURIComponent(skip.identifier)}&round=${skip.round}` : '/api/films/next')
     if (ok) {
       // Film, scores and comment change together, in one render: the old film and its
       // scores stay on screen until the next film has loaded (no flash of cleared scores).
@@ -2249,7 +2256,17 @@ export default function App() {
             </h3>
             {film.creator ? <p className="film-by">by {film.creator}</p> : null}
 
-            {film.embedUrl ? (
+            {film.archiveProblem ? (
+              <div className="player-missing" role="status">
+                <strong>This film can't be played here.</strong>
+                <p>{film.archiveProblem}</p>
+                <p>You can still score it from the description below{route.view === 'rate' ? ', or skip it and come back later' : ''}. An administrator can see which films have this problem.</p>
+                <div className="player-missing-actions">
+                  <a href={film.archiveUrl} target="_blank" rel="noreferrer">Open it on archive.org</a>
+                  {route.view === 'rate' && !submitting && <button type="button" onClick={() => loadNextFilm({ identifier: film.identifier, round: film.round })}>Skip this film for now</button>}
+                </div>
+              </div>
+            ) : film.embedUrl ? (
               <iframe className="player" src={film.embedUrl} allowFullScreen title={film.title}
                 sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
                 allow="fullscreen; autoplay; picture-in-picture" referrerPolicy="strict-origin-when-cross-origin" />

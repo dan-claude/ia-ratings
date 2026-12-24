@@ -4,7 +4,7 @@ from ..db import Database
 
 # Film fields the spreadsheet import can fill in.
 _IMPORT_FIELDS = ["title", "creator", "description", "public_domain_works", "ai_disclosure"]
-_BASE_COLUMNS = "f.id, f.ia_identifier, f.title, f.creator, f.description, f.public_domain_works, f.ai_disclosure"
+_BASE_COLUMNS = "f.id, f.ia_identifier, f.title, f.creator, f.description, f.public_domain_works, f.ai_disclosure, f.archive_status, f.archive_checked_at"
 
 
 class FilmRepository:
@@ -234,6 +234,35 @@ class FilmRepository:
         """Identifiers of the films whose running time isn't known."""
         return [r["ia_identifier"] for r in self.db.fetchall(
             "SELECT ia_identifier FROM films WHERE duration_seconds IS NULL ORDER BY id")]
+
+    def identifiers_for_check(self, only_unchecked: bool = False) -> list[str]:
+        """Identifiers of the films to check against archive.org: all of them, or only those never checked or last
+        unreachable."""
+        where = " WHERE archive_status IS NULL OR archive_status = 'unreachable'" if only_unchecked else ""
+        return [r["ia_identifier"] for r in self.db.fetchall(f"SELECT ia_identifier FROM films{where} ORDER BY id")]
+
+    def set_archive_status(self, verdicts: dict[str, str]) -> int:
+        """Store the verdicts of a check (by identifier) with the time; returns how many films were updated."""
+        n = 0
+        conn = self.db.connect()
+        try:
+            with conn:
+                for ident, status in verdicts.items():
+                    n += conn.execute("UPDATE films SET archive_status = ?, archive_checked_at = datetime('now') WHERE ia_identifier = ?",
+                                      (status, ident)).rowcount
+        finally:
+            conn.close()
+        return n
+
+    def archive_summary(self) -> dict:
+        """How the last check went: counts per verdict, how many films were never checked, and the films with a problem."""
+        counts = {r["s"] or "unchecked": int(r["n"]) for r in self.db.fetchall(
+            "SELECT archive_status AS s, COUNT(1) AS n FROM films GROUP BY archive_status")}
+        problems = [dict(r) for r in self.db.fetchall(
+            "SELECT ia_identifier AS identifier, title, archive_status AS status, archive_checked_at AS checked_at FROM films "
+            "WHERE archive_status IS NOT NULL AND archive_status != 'ok' ORDER BY archive_status, title, id")]
+        last = self.db.fetchone("SELECT MAX(archive_checked_at) AS t FROM films")
+        return {"counts": counts, "problems": problems, "last_checked_at": last["t"] if last else None}
 
     def count_with_length(self) -> int:
         row = self.db.fetchone("SELECT COUNT(1) AS n FROM films WHERE duration_seconds IS NOT NULL")
