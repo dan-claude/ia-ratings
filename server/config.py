@@ -59,6 +59,13 @@ class Settings:
     # How often (seconds) the timer looks for emailed backups that are due.
     backup_check_seconds: int = field(default_factory=lambda: max(5, _env_int("BACKUP_CHECK_SECONDS", 300)))
 
+    # Administrators sign in with an emailed one-time link, not a reusable one, whenever email is set up (a stolen reusable link
+    # would be full control for weeks). "1" turns that rule off: a way back in if email is down (see CLAUDE.md, Auth and roles).
+    allow_admin_reusable_links: bool = field(default_factory=lambda: os.environ.get("ALLOW_ADMIN_REUSABLE_LINKS", "0").strip().lower() in ("1", "true", "yes", "on"))
+    # Destructive admin actions need a sign-in from the last 15 minutes (when email is set up, so a fresh link can be sent).
+    # "0" turns it off.
+    require_fresh_login: bool = field(default_factory=lambda: os.environ.get("REQUIRE_FRESH_LOGIN", "1").strip().lower() not in ("0", "false", "no", "off"))
+
     # How many reverse proxies sit in front of the app (Railway: 1). Only then is the
     # X-Forwarded-For header trusted, so the login rate limit sees each client's own
     # address instead of the proxy's. Leave 0 when clients connect directly: otherwise

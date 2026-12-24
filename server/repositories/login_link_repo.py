@@ -71,10 +71,20 @@ class LoginLinkRepository:
         )
         return int(row["user_id"]) if row else None
 
+    def mark_used(self, token: str) -> None:
+        """Note that the link was used to sign in (when, and how many times), so an admin can see whether it is being used."""
+        conn = self.db.connect()
+        try:
+            with conn:
+                conn.execute("UPDATE login_links SET last_used_at = datetime('now'), use_count = use_count + 1 WHERE token_hash = ?", (_hash(token),))
+        finally:
+            conn.close()
+
     def active_links(self) -> dict[int, dict]:
         """user_id -> {"expires_at", "expired"} for every user with a non-cancelled link."""
         rows = self.db.fetchall(
-            "SELECT user_id, expires_at, expires_at <= datetime('now') AS expired "
+            "SELECT user_id, expires_at, expires_at <= datetime('now') AS expired, last_used_at, use_count "
             "FROM login_links WHERE revoked_at IS NULL"
         )
-        return {int(r["user_id"]): {"expires_at": r["expires_at"], "expired": bool(r["expired"])} for r in rows}
+        return {int(r["user_id"]): {"expires_at": r["expires_at"], "expired": bool(r["expired"]),
+                                    "last_used_at": r["last_used_at"], "use_count": int(r["use_count"] or 0)} for r in rows}

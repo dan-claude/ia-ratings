@@ -7,7 +7,7 @@ from ..db import Database
 
 # Internal tables that must never be dumped, browsed or backed up (live logins and links, the record of
 # automatic emails, and the emailed-backup settings with their derived keys).
-HIDDEN_TABLES = {"user_sessions", "login_links", "email_login_tokens", "notifications", "admin_backup_settings"}
+HIDDEN_TABLES = {"user_sessions", "login_links", "email_login_tokens", "notifications", "admin_backup_settings", "audit_log"}
 
 # BACKUP_FORMAT_VERSION (2) is the layout after the "major changes" rewrite; backups of the old app (1)
 # can't be restored. Backups from any schema version this code can upgrade from can.

@@ -706,3 +706,78 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
     </div>
   )
 }
+
+// Data -> Activity: who did what and when (sign-ins and every privileged action). The site admin sees the whole site, a watch
+// party's host sees that party. Searchable, filterable by action, and downloadable.
+const ACTION_WORDS = {
+  signin: 'Signed in', signin_failed: 'Sign-in refused', signin_refused: 'Sign-in not allowed', user_invited: 'Added a person', link_emailed: 'Emailed a link',
+  login_link_issued: 'Made a reusable link', login_link_expiry_changed: 'Changed a link\'s expiry', login_link_cancelled: 'Cancelled a link',
+  roles_set: 'Changed roles', database_restored: 'Restored a backup', films_emptied: 'Emptied the films', reset_all: 'Deleted all assignments and ratings',
+  films_imported: 'Imported films', film_lengths_lookup_started: 'Started the running-time lookup', backup_email_settings: 'Changed emailed backups',
+  backup_email_sent_now: 'Emailed a backup now', party_created: 'Created a party', party_updated: 'Changed a party', party_closed: 'Closed a party',
+  party_reopened: 'Reopened a party', party_deleted: 'Deleted a party', member_added: 'Added a member', member_roles_set: 'Changed a member\'s roles',
+  member_removed: 'Removed a member', emails_sent: 'Sent emails', settings_changed: 'Changed settings', films_handed_out: 'Handed out the films',
+  hand_out_reset: 'Reset the hand-out', film_assigned: 'Gave someone a film', film_unassigned: 'Took a film off someone', finalists_confirmed: 'Confirmed the finalists',
+  finalists_edited: 'Edited the finalists', finalists_given_to_judges: 'Gave the finalists to the judges', finalists_cleared: 'Cleared the finalists',
+}
+const describeAction = (a) => ACTION_WORDS[a] || a.replace(/_/g, ' ')
+const describeDetail = (d) => (d ? Object.entries(d).filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => `${k.replace(/_/g, ' ')}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ') : '')
+
+export function ActivityTab({ apiJson }) {
+  const { api } = usePlace()
+  const LIMIT = 50
+  const [form, setForm] = useState({ q: '', action: '' })
+  const [applied, setApplied] = useState({ q: '', action: '' })
+  const [entries, setEntries] = useState(null)
+  const [total, setTotal] = useState(0)
+  const [actions, setActions] = useState([])
+  const [retention, setRetention] = useState(null)
+  const [error, setError] = useState('')
+  const qs = (o, extra = '') => `q=${encodeURIComponent(o.q)}&action=${encodeURIComponent(o.action)}${extra}`
+  async function load(filters, offset) {
+    const { ok, data } = await apiJson(`/api/admin/activity?${qs(filters, `&limit=${LIMIT}&offset=${offset}`)}`)
+    if (!ok) { setError(data?.error || 'Could not load the activity'); return }
+    setError('')
+    setTotal(data.total); setActions(data.actions); setRetention(data.retention_days)
+    setEntries((cur) => (offset === 0 || !cur ? data.entries : [...cur, ...data.entries]))
+  }
+  useEffect(() => { setEntries(null); load(applied, 0) }, [applied])
+  return (
+    <div>
+      <form onSubmit={(e) => { e.preventDefault(); setApplied({ ...form }) }} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 12 }}>
+        <input value={form.q} onChange={(e) => setForm({ ...form, q: e.target.value })} placeholder="Search person, action or detail" aria-label="Search" style={{ minWidth: 240 }} />
+        <select value={form.action} onChange={(e) => { const next = { ...form, action: e.target.value }; setForm(next); setApplied(next) }} aria-label="Action">
+          <option value="">All actions</option>
+          {actions.map((a) => <option key={a} value={a}>{describeAction(a)}</option>)}
+        </select>
+        <button type="submit">Search</button>
+        <a href={api(`/api/admin/activity.csv?${qs(applied)}`)} style={{ marginLeft: 'auto', fontSize: 13 }}>Download CSV</a>
+      </form>
+      {error ? <p role="alert" style={{ color: 'var(--danger)' }}>{error}</p> : null}
+      {entries === null ? <p style={{ color: 'var(--muted)' }}>Loading…</p> : entries.length === 0 ? <p style={{ color: 'var(--muted)' }}>Nothing recorded{applied.q || applied.action ? ' for that search' : ' yet'}.</p> : (
+        <div style={{ overflowX: 'auto' }}>
+          <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13 }}>
+            <thead><tr><th>When</th><th>Who</th><th>What</th><th>About</th><th>Details</th><th>From</th></tr></thead>
+            <tbody>
+              {entries.map((e) => (
+                <tr key={e.id}>
+                  <td style={{ whiteSpace: 'nowrap' }}>{new Date(e.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</td>
+                  <td>{e.actor || <span style={{ color: 'var(--muted)' }}>unknown</span>}</td>
+                  <td><strong>{describeAction(e.action)}</strong></td>
+                  <td>{e.target || ''}</td>
+                  <td style={{ color: 'var(--muted-2)', maxWidth: 320, wordBreak: 'break-word' }}>{describeDetail(e.detail)}</td>
+                  <td style={{ color: 'var(--muted)', whiteSpace: 'nowrap' }} title={e.agent || ''}>{e.ip || ''}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', marginTop: 10, fontSize: 13, color: 'var(--muted)' }}>
+        {entries && entries.length < total ? <button onClick={() => load(applied, entries.length)}>Show more</button> : null}
+        {entries ? <span>{entries.length} of {total}</span> : null}
+        {retention ? <span>Entries are kept for about {Math.round(retention / 30)} months. Links, passwords and comments are never recorded.</span> : null}
+      </div>
+    </div>
+  )
+}

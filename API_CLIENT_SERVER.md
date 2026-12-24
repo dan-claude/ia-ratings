@@ -5,7 +5,7 @@ and the server (Flask). A change is invalid if the implementation diverges from
 this contract without updating this file.
 
 Last verified against the code: 2026-12-23 (every route in `server/routes/`, up to and including honorable mentions;
-database schema version 11).
+database schema version 12).
 
 ## Conventions (Binding)
 
@@ -188,6 +188,11 @@ Rate-limited per client address to **10 per minute and 50 per hour** (over the l
 for an **emailed one-time link that has already been used** (or was replaced by a newer one). The token may be
 an admin-issued reusable link or an emailed one-time link: the server tries the first kind, then the second;
 a one-time link is used up by the request that succeeds.
+
+401 `{ "error": "Administrators sign in with a one-time link sent by email. ...", "code": "admin_needs_email_link" }`
+— a **reusable** link that belongs to an administrator, while email is set up (the app's `ALLOW_ADMIN_REUSABLE_LINKS=1` lifts this). The
+person asks for an emailed link instead (`POST /api/auth/request-link`). Every sign-in, refused sign-in and failure is recorded in the
+audit trail (see `GET /api/admin/activity`); a reusable link's `last_used_at` and `use_count` are updated.
 
 ### GET /api/auth/options — public
 What the signed-out page may offer. `{ "email_link": true }` when emailing a sign-in link can work
@@ -416,7 +421,26 @@ in that round; 409 `reviewing_closed` for a locked reviewing pick.
 Remove the caller's pick in that round. 200 `{ "ok": true, "round", "removed": bool }`. 400 for a missing or bad `round`;
 403 and 409 as above.
 
-#### GET /api/admin/honorable-mentions?round=reviewers|judges — host
+#### Activity (the audit trail)
+Who did what and when. Written by the server for sign-ins and every privileged action; never writable through the API. Never holds a link,
+token, password or comment.
+
+#### GET /api/admin/activity — host
+`?q=` (person, action, target or detail; `%` and `_` literal), `?action=` (exact), `?limit=` 1 to 200 (default 50), `?offset=`. Newest first.
+On the main contest's address (a site admin) it covers **the whole site**; on `/api/parties/<id>/admin/activity` (that party's host, or a
+site admin) it covers **that party's rows**. Opening it deletes rows older than the retention period.
+```json
+{ "total": 41, "retention_days": 400, "actions": ["member_added", "signin", "user_invited"],
+  "entries": [ { "id": 41, "at": "2026-12-23T20:26:01Z", "actor": "admin@example.org", "party_id": null,
+                 "action": "user_invited", "target": "new@example.org",
+                 "detail": { "roles": ["reviewer"], "email_sent": false, "reusable_link": true },
+                 "ip": "203.0.113.7", "agent": "Mozilla/5.0 ..." } ] }
+```
+
+#### GET /api/admin/activity.csv — host
+Every matching row (same filters): `when_utc, who, action, target, detail, place, address, browser`, text cells made safe for spreadsheets.
+
+### GET /api/admin/honorable-mentions?round=reviewers|judges — host
 Everyone's picks in one round (required), for the **Honorable mentions** tab of Reviewing → Results and Rankings
 (`reviewers`) and Judging → Results and Rankings (`judges`). Only people who hold that role in the place are counted.
 ```json
@@ -763,6 +787,12 @@ Clears the pool and the judges' pool assignments, so it can be chosen again, and
 (reviewing scores can be changed again). 200
 `{ "ok": true, "removed_assignments": 20 }`; 409 `judges_have_rated` once any judge has rated a pool
 film (use the distribution reset to start over). The judges' "films to judge" emails are forgotten too.
+
+**A recent sign-in is needed** for `POST /api/admin/db/reset-all`, `POST /api/admin/db/empty`, `POST /api/admin/db/restore`,
+`DELETE /api/parties/<id>`, `PUT /api/admin/users/<id>/roles` and `POST /api/admin/users/<id>/login-link`: when email is set up and the person
+signed in more than 15 minutes ago the answer is 401 `{ "code": "reauth_required" }` and nothing is done (ask for a new sign-in link, open it,
+repeat). `POST /api/admin/users/<id>/login-link` and `POST /api/admin/users` with `show_link` for an administrator answer 409
+`admin_needs_email_link` while email is set up.
 
 ### POST /api/admin/db/reset-all — admin
 **Destructive.** Step 1 of emptying the films. Deletes every assignment, rating (with its scores and comment), finalist and

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetAllControl, ResetDistributionControl, RestoreReport, SettingsTab } from './AdminExtras.jsx'
+import { ActivityTab, BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetAllControl, ResetDistributionControl, RestoreReport, SettingsTab } from './AdminExtras.jsx'
 import { JudgingResultsTab, ResultsTab } from './AdminResults.jsx'
 import { FinalistsChooser, JudgingProgress } from './AdminFinalists.jsx'
 import { PartyPeople, PlaceBanner, PlaceSwitcher, WatchPartiesTab } from './PartyAdmin.jsx'
@@ -52,7 +52,8 @@ function fullLinkUrl(link) {
 function describeLink(link) {
   if (!link) return 'no link'
   const when = new Date(link.expires_at).toLocaleDateString()
-  return link.state === 'expired' ? `expired ${when}` : `active until ${when}`
+  const used = link.use_count > 0 && link.last_used_at ? `, used ${link.use_count} time${link.use_count === 1 ? '' : 's'} (last ${new Date(link.last_used_at).toLocaleDateString()})` : ', never used'
+  return (link.state === 'expired' ? `expired ${when}` : `active until ${when}`) + used
 }
 
 // The last one-time link that was emailed to a person: waiting for its first use, used, or expired.
@@ -296,8 +297,8 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     if (siteView) return
     apiJson('/api/admin/settings').then(({ ok, data }) => { if (ok) setJudgingOn(!!data.judging_enabled) })
   }, [])
-  const siteTabs = ['overview', 'films', 'people', 'settings', 'progress', 'results', 'judging', 'judging-results', 'data', 'parties']
-  const hostTabs = ['overview', 'people', 'settings', 'progress', 'results', ...(judgingOn ? ['judging', 'judging-results'] : []), 'data']
+  const siteTabs = ['overview', 'films', 'people', 'settings', 'progress', 'results', 'judging', 'judging-results', 'data', 'activity', 'parties']
+  const hostTabs = ['overview', 'people', 'settings', 'progress', 'results', ...(judgingOn ? ['judging', 'judging-results'] : []), 'data', 'activity']
   const tab = (siteView ? siteTabs : hostTabs).includes(page) ? page : 'overview'
 
   // Background job state (the title lookup after an import; status comes from the server, so it survives a page reload)
@@ -348,7 +349,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   const [openUser, setOpenUser] = useState(null)         // id of the person whose link controls are open
   const [invEmail, setInvEmail] = useState('')
   const [invRoles, setInvRoles] = useState({ admin: false, reviewer: true, judge: false })
-  const [invExpiry, setInvExpiry] = useState(dateInDays(30))
+  const [invExpiry, setInvExpiry] = useState(dateInDays(7))
   const [invBusy, setInvBusy] = useState(false)
   const [newLink, setNewLink] = useState(null)      // { email, url, expires_at } — shown once, never stored
   const [rowExpiry, setRowExpiry] = useState({})    // user id -> date text for that row's link controls
@@ -473,7 +474,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     loadUsers()
   }
 
-  function expiryFor(u) { return rowExpiry[u.id] ?? dateInDays(30) }
+  function expiryFor(u) { return rowExpiry[u.id] ?? dateInDays(7) }
 
   async function issueLink(u) {
     setActionMsg(''); setNewLink(null); setCopied(false)
@@ -714,6 +715,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     ['judging', 'Progress and Pooling', 'Judging'],
     ['judging-results', 'Results and Rankings', null],
     ['data', 'Exports and safety', 'Data'],
+    ['activity', 'Activity', null],
   ]
   // A watch party's host gets the same pages, cut down to their party (no films, accounts, backups or database).
   const HOST_NAV = [
@@ -724,6 +726,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     ['results', 'Results and Rankings', null],
     ...(judgingOn ? [['judging', 'Progress and Pooling', 'Judging'], ['judging-results', 'Results and Rankings', null]] : []),
     ['data', 'Exports', 'Data'],
+    ['activity', 'Activity', null],
   ]
   const NAV = siteView ? SITE_NAV : HOST_NAV
   const PAGE_INTRO = {
@@ -736,6 +739,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     results: ['Reviewing: Results and Rankings', "The films ranked by the reviewers' average, and every reviewing score and comment, as tables you can search, sort and download."],
     judging: ['Judging: Progress and Pooling', 'Get the finalists to the judges and see how far they have got.'],
     'judging-results': ['Judging: Results and Rankings', "The finalists ranked by the judges' average, and every judge's scores and comments."],
+    activity: siteView ? ['Activity', 'Who did what, and when: sign-ins and every privileged action on the whole site.'] : ['Activity', `Who did what in ${place.name}, and when.`],
     data: siteView ? ['Exports and safety', "Downloads, backups, and the actions that can't be undone."]
       : ['Exports', `Downloads for ${place.name}, and the actions that can't be undone.`],
   }
@@ -770,6 +774,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         {tab === 'judging-results' && <JudgingResultsTab apiJson={apiJson} />}
 
         {/* ── Settings ── */}
+        {tab === 'activity' && <ActivityTab apiJson={apiJson} />}
         {tab === 'settings' && <SettingsTab apiJson={apiJson} onChanged={(st) => setJudgingOn(!!st.judging_enabled)} />}
         {tab === 'parties' && siteView && <WatchPartiesTab apiJson={apiJson} />}
         {tab === 'people' && !siteView && <PartyPeople apiJson={apiJson} meId={meId} />}
@@ -1547,6 +1552,27 @@ function HonorableStar({ film, info, closedParty, onChange }) {
   )
 }
 
+// Shown when a destructive admin action was refused because the person signed in too long ago: offers to email a fresh
+// one-time link (opening it signs them in again, and the action can then be repeated).
+function ReauthBanner({ email, onClose }) {
+  const [state, setState] = useState('idle')      // idle | sending | sent | error
+  async function send() {
+    setState('sending')
+    try {
+      const res = await fetch('/api/auth/request-link', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) })
+      setState(res.ok ? 'sent' : 'error')
+    } catch { setState('error') }
+  }
+  return (
+    <div role="alert" className="banner" style={{ borderColor: 'var(--warn-strong-border)', background: 'var(--warn-bg)', marginTop: 14 }}>
+      <span><b>This needs a recent sign-in.</b> For safety, powerful actions are only allowed within 15 minutes of signing in.
+        {state === 'sent' ? ' A new sign-in link is on its way to your email: open it, then repeat the action.' : state === 'error' ? ' The email could not be sent. Try again in a minute.' : ''}</span>
+      {state !== 'sent' ? <button onClick={send} disabled={state === 'sending'}>{state === 'sending' ? 'Sending…' : 'Email me a sign-in link'}</button> : null}
+      <button onClick={onClose} style={{ marginLeft: 'auto' }}>Dismiss</button>
+    </div>
+  )
+}
+
 // The card the signed-out pages sit in.
 function SignedOutShell({ children }) {
   return (
@@ -1597,7 +1623,7 @@ function ThemeToggle() {
 //   #/admin[/page]   the admin pages (admins only): overview, films, people, settings, progress, results, judging, judging-results, data
 // ---------------------------------------------------------------------------
 
-const ADMIN_PAGES = ['overview', 'films', 'people', 'settings', 'progress', 'results', 'judging', 'judging-results', 'data', 'parties']
+const ADMIN_PAGES = ['overview', 'films', 'people', 'settings', 'progress', 'results', 'judging', 'judging-results', 'data', 'activity', 'parties']
 
 // `#/p/<id>/...` is the same page in a watch party; without it the page is in the main contest. `party` is always a number;
 // `explicit` says whether the address named a place.
@@ -1772,6 +1798,7 @@ const NOTICE_CODES = ['no_role', 'no_films', 'no_assignments', 'all_rated', 'rev
 
 export default function App() {
   const [me, setMe] = useState(null)
+  const [reauth, setReauth] = useState(false)       // a destructive action was refused: it needs a recent sign-in
   const [meLoaded, setMeLoaded] = useState(false)
 
   // A magic link opens /signin#<secret>. The secret is kept out of the address bar and history
@@ -1831,6 +1858,7 @@ export default function App() {
       const t = await res.text().catch(() => '')
       data = t ? { message: t } : null
     }
+    if (res.status === 401 && data?.code === 'reauth_required') setReauth(true)
     return { ok: res.ok, status: res.status, data }
   }
 
@@ -2154,6 +2182,7 @@ export default function App() {
       </div></div>
 
       <div className="frame">
+      {reauth ? <ReauthBanner email={me.email} onClose={() => setReauth(false)} /> : null}
       <PlaceBanner name={placeName} isMain={isMain} closed={closed} actingAsAdmin={!isMain && isSiteAdmin && !roles.includes('host')} />
       {!placeKnown ? (
         <div role="alert" style={{ marginTop: 14, padding: '12px 14px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8, maxWidth: 620 }}>

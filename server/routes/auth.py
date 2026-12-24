@@ -22,6 +22,18 @@ REQUEST_LINK_MESSAGE = (
 )
 
 
+ADMIN_LINK_MESSAGE = ("Administrators sign in with a one-time link sent by email. Use \"Email me a link\" on the sign-in page "
+                      "(or ask another administrator to send you one).")
+
+
+def admin_needs_email_link(user) -> bool:
+    """Is a reusable sign-in link refused for this account? Yes for an administrator whenever email is set up (a one-time link can
+    be sent instead). Not in the local dev entrypoint, and not when ALLOW_ADMIN_REUSABLE_LINKS=1 (a way back in if email is down)."""
+    if not user or not user["is_admin"] or current_app.config.get("DEV_MODE") or current_app.config.get("ALLOW_ADMIN_REUSABLE_LINKS"):
+        return False
+    return bool(current_app.services["email_links"].status(dev_url())["configured"])
+
+
 def dev_url():
     """The browser's own address, used for emailed links only in the local dev entrypoint with no
     PUBLIC_URL; never in production (a forged Host header must not steer a link)."""
@@ -98,12 +110,23 @@ def signin():
         request.headers.get("X-Forwarded-For", "-"),
     )
     token = data.get("token")
+    audit = current_app.services["audit"]
+    via = "reusable_link"
     uid = current_app.services["links"].redeem(token)               # an admin-issued link (reusable) ...
     if uid is None:
         uid = current_app.services["email_links"].redeem(token)     # ... or an emailed one (used up by this)
+        via = "emailed_link"
     if uid is None:
+        audit.record_failed_signin()
         # One message for unknown, cancelled and expired links: don't tell a guesser which.
         return jsonify({"error": "This sign-in link is not valid any more. Ask an administrator for a new one."}), 401
+    user = current_app.repos["users"].get_by_id(uid)
+    if via == "reusable_link" and admin_needs_email_link(user):
+        audit.record("signin_refused", actor_id=uid, actor_email=user["email"], detail={"why": "administrators use emailed one-time links"})
+        return jsonify({"error": ADMIN_LINK_MESSAGE, "code": "admin_needs_email_link"}), 401
+    if via == "reusable_link":
+        current_app.services["links"].touch(token)                  # when it was last used, and how many times
     # L4: a fresh session after successful auth prevents session fixation.
     start_session(uid)
+    audit.record("signin", actor_id=uid, actor_email=user["email"] if user else None, detail={"via": via})
     return jsonify({"ok": True})

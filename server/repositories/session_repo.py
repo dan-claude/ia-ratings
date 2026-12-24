@@ -47,6 +47,11 @@ class SessionRepository:
         )
         return row is not None
 
+    def age_seconds(self, sid: str):
+        """How long ago this login started (seconds), or None if there is no such session."""
+        row = self.db.fetchone("SELECT CAST((julianday('now') - julianday(created_at)) * 86400 AS INTEGER) AS age FROM user_sessions WHERE sid_hash = ?", (_hash(sid),))
+        return int(row["age"]) if row else None
+
     def delete(self, sid: str) -> None:
         conn = self.db.connect()
         try:

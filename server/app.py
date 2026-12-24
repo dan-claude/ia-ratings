@@ -37,6 +37,7 @@ from server.db import Database, LegacyDatabaseError, move_legacy_aside
 from server.logging_config import configure_logging
 
 from server.repositories.assignment_repo import AssignmentRepository
+from server.repositories.audit_repo import AuditRepository
 from server.repositories.backup_settings_repo import BackupSettingsRepository
 from server.repositories.settings_repo import SettingsRepository
 from server.repositories.film_repo import FilmRepository
@@ -52,6 +53,7 @@ from server.repositories.user_repo import UserRepository
 
 from server.services.ia_service import InternetArchiveService
 from server.services.backup_email_service import BackupEmailService, BackupScheduler
+from server.services.audit_service import AuditService, RETENTION_DAYS as AUDIT_RETENTION_DAYS
 from server.services.settings_service import SettingsService
 from server.services.party_context import PartyRegistry
 from server.services.party_service import PartyService
@@ -157,6 +159,8 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     # Only send the cookie over HTTPS in production (not on localhost dev).
     app.config["SESSION_COOKIE_SECURE"] = not dev
     app.config["DEV_MODE"] = dev
+    app.config["ALLOW_ADMIN_REUSABLE_LINKS"] = settings.allow_admin_reusable_links
+    app.config["REQUIRE_FRESH_LOGIN"] = settings.require_fresh_login
     app.config["MAX_CONTENT_LENGTH"] = MAX_BODY_BYTES
     if settings.trusted_proxy_hops:
         # Trust exactly that many proxy hops for the client address and scheme.
@@ -195,6 +199,8 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     registry = PartyRegistry(parties, memberships, users, films, assignments, ratings, settings_repo, mentions)
     main = registry.main
     party_service = PartyService(parties, memberships, users, registry)
+    audit = AuditService(AuditRepository(db))
+    audit.repo.purge(AUDIT_RETENTION_DAYS)          # old rows go at start-up (and when the Activity page is opened)
     links = LoginLinkService(users, login_links, sessions)
     if settings.resend_api_key and valid_sender(settings.email_from):
         mailer = ResendMailer(settings.resend_api_key, settings.email_from)
@@ -245,6 +251,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         "notifications": notifications,
         "backup_email": backup_email,
         "parties": party_service,
+        "audit": audit,
         "settings": main.settings,
         "distribution": main.distribution,
         "ranking": main.ranking,

@@ -8,7 +8,7 @@ from typing import Any, Iterable, Optional
 # v1-v9 were deleted): `_SCHEMA` below is version 1 and must never change, because production
 # databases were created from it. Every later change is a step in `_MIGRATIONS`, applied in
 # order to a database at the previous version (a new database gets the baseline and then all steps).
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # Tables the old (pre-rewrite) app created and the new schema does not have.
 # Finding one means the file is from the old app.
@@ -439,7 +439,30 @@ CREATE TABLE honorable_mentions (
 CREATE INDEX idx_honorable_mentions_film ON honorable_mentions(party_id, round, film_id);
 """
 
-_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6, 7: _MIGRATION_7, 8: _MIGRATION_8, 9: _MIGRATION_9, 10: _migration_10, 11: _MIGRATION_11}
+# Version 12: an audit trail and the use of sign-in links (security audit M5 and M2). Only adds things: nothing existing is touched.
+#   audit_log   who did what and when, for sign-ins and every privileged action (internal: never in backups or the DB browser,
+#               and a restore leaves it alone; `actor_email` is kept next to `actor_id` because a restore replaces user ids)
+#   login_links gains last_used_at and use_count, so an admin can see whether a reusable link is being used
+_MIGRATION_12 = """
+CREATE TABLE audit_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT NOT NULL DEFAULT (datetime('now')),
+  actor_id INTEGER,
+  actor_email TEXT,
+  party_id INTEGER,
+  action TEXT NOT NULL,
+  target TEXT,
+  detail TEXT,
+  ip TEXT,
+  agent TEXT
+);
+CREATE INDEX idx_audit_log_at ON audit_log(at);
+CREATE INDEX idx_audit_log_party ON audit_log(party_id, at);
+ALTER TABLE login_links ADD COLUMN last_used_at TEXT;
+ALTER TABLE login_links ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0;
+"""
+
+_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6, 7: _MIGRATION_7, 8: _MIGRATION_8, 9: _MIGRATION_9, 10: _migration_10, 11: _MIGRATION_11, 12: _MIGRATION_12}
 
 
 class Database:

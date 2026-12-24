@@ -19,7 +19,7 @@ a member who isn't its host gets 403 on host routes, and a closed place refuses 
 """
 from functools import wraps
 
-from flask import current_app, g, jsonify, request
+from flask import current_app, g, jsonify, request, session
 
 from .auth_session import current_user_id
 from .repositories.party_repo import MAIN_PARTY_ID
@@ -93,6 +93,25 @@ signed_in = _marked(SIGNED_IN)
 member = _marked(MEMBER)
 host = _marked(HOST)
 site = _marked(SITE)
+
+
+def fresh_login(minutes: int = 15):
+    """For destructive or powerful admin actions: the person must have signed in within the last `minutes`. Put it under the
+    access decorator. When it isn't satisfied the answer is 401 `reauth_required`, and the page offers to email a fresh link.
+    It applies only when email is set up (otherwise a fresh link couldn't be sent), is off in the local dev entrypoint, and
+    can be turned off with REQUIRE_FRESH_LOGIN=0."""
+    def decorator(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            if (not current_app.config.get("DEV_MODE") and current_app.config.get("REQUIRE_FRESH_LOGIN", True)
+                    and current_app.services["email_links"].status(None)["configured"]):
+                age = current_app.repos["sessions"].age_seconds(session.get("sid") or "")
+                if age is None or age > minutes * 60:
+                    return _refuse(401, "For safety, this needs a recent sign-in. Ask for a new sign-in link and open it, then try again.",
+                                   code="reauth_required")
+            return fn(*args, **kwargs)
+        return wrapper
+    return decorator
 
 
 def route_classes(app) -> dict[str, str | None]:
