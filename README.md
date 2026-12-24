@@ -22,7 +22,7 @@ Production runs on Railway at <https://ia-ratings.org>.
 
 ## Features
 
-- **Watch parties.** Besides the main contest, the site admin can create any number of *watch parties* (Admin → Set up → Watch parties): small contests that use the same films, each run by its own **host**, who adds their own reviewers and judges by email, chooses how many reviewers each film gets (or *everyone*), hands the films out, picks finalists (or switches the judging round off) and sees the party's own results and CSVs. A party's people, ratings, finalists and emails are separate from the main contest and from every other party; the same person can be in several places and switches between them from the top bar, and the same film is rated once in each, never combined. A host sees only their own party, can only email one-time sign-in links (never a reusable one), and a closed party is read-only. See `CLAUDE.md` (Watch parties) for how it is built and `API_CLIENT_SERVER.md` for the routes.
+- **Watch parties.** Besides the main contest, the site admin can create any number of *watch parties* (Admin → Set up → Watch parties): small contests that use the same films, each run by its own **host**, who adds their own reviewers and judges by email, chooses how many reviewers each film gets (or *everyone*), hands the films out, picks finalists (or switches the judging round off) and sees the party's own results and CSVs. A party's people, ratings, finalists and emails are separate from the main contest and from every other party; the same person can be in several places and switches between them from the top bar, and the same film is rated once in each, never combined. A host sees only their own party, emails sign-in links as the site settings say (one-time or reusable for 1 to 7 days; a host can't issue a reusable link by hand), and a closed party is read-only. A party can also have **participants** (guests who score from a phone while the film plays on a big screen) and can rate only the main contest's finalists. See `CLAUDE.md` (Watch parties) for how it is built and `API_CLIENT_SERVER.md` for the routes.
 
 - **Assigned films.** `GET /api/films/next` returns the person's next film: one they
   opened but didn't finish, else a random unopened one from the films assigned to
@@ -154,8 +154,8 @@ Comma-separated values*), then open Admin → **Films**.
 1. Choose the file. The page guesses which column holds the archive.org link, the title, the
    creator (the "by" credit), the description, the public-domain works used, the AI disclosure and
    the **Eligible (yes/no)** flag (from the cell contents and header names); change any guess with
-   the dropdowns. Only an explicit **yes** is imported when the Eligible column is mapped; no, blank
-   and unclear rows are skipped and listed, so nothing ineligible reaches the reviewers.
+   the dropdowns. When the Eligible column is mapped, **yes** and a **blank** cell are imported and **no** is
+   skipped; any other answer (for example "maybe") is skipped and listed, so nothing doubtful reaches the reviewers.
 2. Check the summary. Only rows whose link is an `archive.org/details/<id>` item are imported;
    rows with YouTube links, free text or no link are skipped and listed with the reason.
 3. If some films are already in the database you must choose: **skip** them or **update** them
