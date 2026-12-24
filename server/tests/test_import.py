@@ -312,18 +312,17 @@ def test_parse_eligible():
         assert import_service.parse_eligible(v) is None
 
 
-def test_dry_run_skips_ineligible_blank_and_unclear_eligible_rows(app):
+def test_dry_run_imports_yes_and_blank_and_skips_no_and_unclear_eligible_rows(app):
     client = make_admin(app)
     d = post(client, csv_text=FORM_CSV, mapping=FORM_MAP, dry_run=True).get_json()
-    assert d["summary"] == {"rows": 6, "new": 2, "existing": 0, "skipped": 4, "ineligible": 1, "ineligible_in_database": 0}
+    assert d["summary"] == {"rows": 6, "new": 3, "existing": 0, "skipped": 3, "ineligible": 1, "ineligible_in_database": 0}
     reasons = {s["row"]: s["reason"] for s in d["skipped"]}
     assert reasons == {
         4: "Not eligible (Eligible is no)",
-        5: "Eligible is blank or not yes/no",
-        6: "Eligible is blank or not yes/no",
+        6: "Eligible is not yes or no",
         7: "Duplicate of row 2",
     }
-    assert [s["identifier"] for s in d["samples"]] == ["film-a", "film-b"]
+    assert [s["identifier"] for s in d["samples"]] == ["film-a", "film-b", "film-d"]          # (film-d's Eligible cell is blank: in)
     assert d["samples"][0]["creator"] == "Sam B"
     assert app.repos["films"].count() == 0
 
@@ -331,7 +330,7 @@ def test_dry_run_skips_ineligible_blank_and_unclear_eligible_rows(app):
 def test_import_stores_all_the_film_fields_and_ineligible_films_are_not_loaded(app):
     client = make_admin(app)
     r = post(client, csv_text=FORM_CSV, mapping=FORM_MAP, on_existing="skip")
-    assert r.status_code == 200 and r.get_json()["result"]["added"] == 2
+    assert r.status_code == 200 and r.get_json()["result"]["added"] == 3
     a = app.repos["films"].get_by_identifier("film-a")
     assert a["creator"] == "Sam B"
     assert a["description"] == "A dark synth remix.\nSecond line."
@@ -340,9 +339,10 @@ def test_import_stores_all_the_film_fields_and_ineligible_films_are_not_loaded(a
     assert app.repos["films"].for_party(1).get_by_identifier("film-a")["in_judges_pool"] == 0
     b = app.repos["films"].get_by_identifier("film-b")
     assert (b["creator"], b["ai_disclosure"], b["public_domain_works"]) == ("Kim C", None, "Metropolis (1927)")  # blank cell -> none
-    for ident in ("film-c", "film-d", "film-e"):
+    assert app.repos["films"].get_by_identifier("film-d") is not None                  # a blank Eligible cell counts as yes
+    for ident in ("film-c", "film-e"):                                                  # "no" and "maybe" are left out
         assert app.repos["films"].get_by_identifier(ident) is None
-    assert app.repos["films"].count() == 2
+    assert app.repos["films"].count() == 3
 
 
 def test_the_details_reach_the_reviewer(app):

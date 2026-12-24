@@ -16,9 +16,9 @@ mapping = {
 }
 Columns are addressed by index (not header text) so duplicate/blank headers work.
 
-Eligibility: when an `eligible` column is mapped, only rows saying "yes" are imported.
-"no" rows are skipped as not eligible; blank or unclear cells are skipped too (and
-reported) rather than guessed at. Without an `eligible` column every row counts as
+Eligibility: when an `eligible` column is mapped, "yes" and a blank cell both mean
+eligible (nobody said no) and "no" rows are skipped as not eligible; a cell that says
+something else ("maybe") is skipped and reported rather than guessed at. Without an `eligible` column every row counts as
 eligible. A film that is already in the database is never deleted by an import, even
 if its row now says "no" (that is reported as a warning).
 """
@@ -42,7 +42,8 @@ _NO = {"no", "n", "false", "0"}
 
 
 def parse_eligible(value: Optional[str]) -> Optional[bool]:
-    """True for yes, False for no, None for blank or anything else."""
+    """True for yes, False for no, None for blank or anything else (the importer treats a blank cell as yes and anything else
+    it can't read as a reason to skip the row)."""
     v = (value or "").strip().lower().rstrip(".!")
     if v in _YES:
         return True
@@ -180,11 +181,13 @@ class ImportService:
             elif not ident:
                 item["skip"] = "Not an archive.org item link"
             elif mapping.get("eligible") is not None:
-                verdict = parse_eligible(cell(cells, mapping["eligible"]))
+                # yes = in, blank = in (nobody said no), no = out; anything else ("maybe") is left out and reported so a person looks at it
+                raw = cell(cells, mapping["eligible"])
+                verdict = parse_eligible(raw)
                 if verdict is False:
                     item["skip"], item["ineligible"] = "Not eligible (Eligible is no)", True
-                elif verdict is None:
-                    item["skip"] = "Eligible is blank or not yes/no"
+                elif verdict is None and raw.strip():
+                    item["skip"] = "Eligible is not yes or no"
             if not item["skip"] and ident in first_row_for:
                 item["skip"] = f"Duplicate of row {first_row_for[ident]}"
             if item["skip"]:

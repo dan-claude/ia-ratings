@@ -830,7 +830,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 760 }}>
               <p style={{ margin: 0, fontSize: 13, color: 'var(--muted-2)' }}>
                 Add films from a spreadsheet exported as <strong>CSV</strong>.
-                Only rows with an <strong>archive.org</strong> link are imported; other rows (YouTube links, free text, blanks) are skipped. If you map the <strong>Eligible</strong> column, only rows that say <em>yes</em> are imported; <em>no</em>, blank and unclear rows are skipped and listed.
+                Only rows with an <strong>archive.org</strong> link are imported; other rows (YouTube links, free text, blanks) are skipped. If you map the <strong>Eligible</strong> column, rows that say <em>yes</em> or are <em>blank</em> are imported; <em>no</em> rows are skipped, and so are rows whose answer is neither (for example "maybe"), which are listed so you can look at them.
               </p>
 
               {running && <div role="status" style={{ fontSize: 13, color: 'var(--muted)' }}>{describeJob(jobStatus)}</div>}
