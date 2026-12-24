@@ -212,6 +212,10 @@ def settings_put():
     contest's reviews per film and judging round can't be changed). A watch party's judging round can't be switched off
     once it has finalists (409 `finalists_exist`: clear them first) or while films are being judged."""
     data = request.get_json(silent=True)
+    if (isinstance(data, dict) and "reviews_per_film" in data and data["reviews_per_film"] != ctx().settings.get()["reviews_per_film"]
+            and ctx().assignments.count() > 0):
+        return jsonify({"error": "The films are handed out already. Use \"Hand out to more reviewers\" to raise the number, or reset the hand-out.",
+                        "code": "handed_out"}), 409
     confirmed = isinstance(data, dict) and data.pop("confirm_remove_judges", False) is True          # (not a setting: the host's "yes")
     switching_off = (isinstance(data, dict) and data.get("judging_enabled") is False and place_id() != MAIN_PARTY_ID
                      and ctx().settings.get()["judging_enabled"])
@@ -260,6 +264,26 @@ def distribute():
     except DistributionError as exc:
         return jsonify({"error": str(exc), "code": exc.code}), 409
     current_app.logger.warning("admin.distribute user_id=%s result=%s", session.get("user_id"), result)
+    return jsonify({"ok": True, **result})
+
+
+@party_bp.post("/admin/distribute/more")
+@host
+@audited("films_handed_out_to_more", party=True, detail=lambda kw, b, o: {"reviews_per_film": (o or {}).get("reviews_per_film"), "added": (o or {}).get("added")})
+def distribute_more():
+    """Give every film to more reviewers: `{"reviews_per_film": 3}` (a number higher than now) or `"everyone"`. Only until the
+    finalists are chosen. Adds assignments (nobody loses a film, nobody is emailed) and makes that number what every film
+    needs. 400 bad number; 409 `not_distributed` / `finalists_exist` / `not_more` / `too_few_reviewers`."""
+    data = request.get_json(silent=True) or {}
+    try:
+        result = ctx().distribution.top_up(data.get("reviews_per_film"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except DistributionError as exc:
+        return jsonify({"error": str(exc), "code": exc.code}), 409
+    # films need more reviews now, so "every film is reviewed" is news again once they are in
+    current_app.services["notifications"].for_party(place_id()).reset(("all_reviewed",))
+    current_app.logger.warning("admin.distribute.more user_id=%s result=%s", session.get("user_id"), result)
     return jsonify({"ok": True, **result})
 
 

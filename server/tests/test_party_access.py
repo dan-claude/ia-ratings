@@ -82,6 +82,7 @@ PARTY_REQUESTS = {
     "party.progress": ("GET", "/admin/progress", None),
     "party.distribute": ("POST", "/admin/distribute", None),
     "party.distribute_reset": ("POST", "/admin/distribute/reset", {"confirm": "nope"}),
+    "party.distribute_more": ("POST", "/admin/distribute/more", {"reviews_per_film": 99}),
     "party.assign_film": ("POST", "/admin/assignments", {"user_id": 1, "identifier": "f1"}),
     "party.unassign_film": ("DELETE", "/admin/assignments/1/f1", None),
     "party.rankings": ("GET", "/admin/rankings", None),

@@ -122,6 +122,8 @@ function ReviewsTab({ apiJson, onDataChanged }) {
   const [onlyNeeding, setOnlyNeeding] = useState(false)
   const [addChoice, setAddChoice] = useState({})       // film identifier -> user id chosen in its "add" select
   const [panelKey, setPanelKey] = useState(0)          // bumped after handing out, so the emails panel looks again
+  const [moreOpen, setMoreOpen] = useState(false)      // "Hand out to more reviewers" is open
+  const [moreChoice, setMoreChoice] = useState('')     // a number as text, or 'everyone'
 
   async function load() {
     setError('')
@@ -137,6 +139,17 @@ function ReviewsTab({ apiJson, onDataChanged }) {
     setBusy(false); setConfirmDistribute(false)
     if (!ok) { setMsg(`Error: ${d?.error || 'Could not hand out the films'}`); return }
     setMsg(`Handed out ${d.films} films to ${d.reviewers} reviewers (${d.assignments} reviews; each reviewer has ${d.per_reviewer.min === d.per_reviewer.max ? d.per_reviewer.min : `${d.per_reviewer.min}–${d.per_reviewer.max}`} films). Nobody has been emailed yet: use the button below when you are ready.`)
+    setPanelKey((k) => k + 1)
+    await load(); onDataChanged()
+  }
+
+  async function handOutMore(wanted) {
+    setBusy(true); setMsg('')
+    const { ok, data: d } = await apiJson('/api/admin/distribute/more', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews_per_film: wanted }) })
+    setBusy(false)
+    if (!ok) { setMsg(`Error: ${d?.error || 'Could not hand the films out to more reviewers'}`); return }
+    setMoreOpen(false); setMoreChoice('')
+    setMsg(`Every film now goes to ${d.reviews_per_film} reviewers: ${d.added} more reviews were handed out. Nobody has been emailed. People who were already emailed their films are not told about the extra ones: use "Send to everyone again" below if you want to.`)
     setPanelKey((k) => k + 1)
     await load(); onDataChanged()
   }
@@ -196,7 +209,7 @@ function ReviewsTab({ apiJson, onDataChanged }) {
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, maxWidth: 700 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Hand out the films</div>
           <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
-            Gives every film to {o.reviews_per_film} different reviewers, chosen at random and spread evenly. It runs once; to run it again you must reset first.
+            Gives every film to {o.reviews_per_film} different reviewers, chosen at random and spread evenly (change the number under <a href={link('#/admin/settings')}>Settings</a>). It runs once; after that you can hand the films out to more reviewers, or reset to start over.
             Handing out does not email anyone: the reviewers are emailed with a separate button afterwards.
           </div>
           {!confirmDistribute ? (
@@ -212,7 +225,37 @@ function ReviewsTab({ apiJson, onDataChanged }) {
       ) : (
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, maxWidth: 700 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Films have been handed out</div>
-          <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>To start over, use <a href={link('#/admin/data')}>Reset distribution</a> under {place.isMain ? 'Exports and safety' : 'Exports'}.</div>
+          <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>Every film goes to {o.reviews_per_film} reviewers. To start over, use <a href={link('#/admin/data')}>Reset distribution</a> under {place.isMain ? 'Exports and safety' : 'Exports'}.</div>
+          {!data.films.some((f) => f.in_judges_pool) && (() => {
+            const reviewerCount = raters.filter((p) => p.roles.includes('reviewer')).length
+            const options = []
+            for (let n = o.reviews_per_film + 1; n <= reviewerCount; n++) options.push(n)
+            const wanted = moreChoice === 'everyone' ? 'everyone' : Number(moreChoice)
+            return (
+              <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>Hand out to more reviewers</div>
+                <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
+                  Gives every film to more reviewers (nobody loses a film, and nothing already rated changes). You can do this until the finalists are chosen;
+                  new reviewers you have added since are used too. It sends no email.
+                </div>
+                {options.length === 0 ? (
+                  <div style={{ fontSize: 13 }}>Every reviewer already has every film, or there are no more reviewers to give them to. Add reviewers on the People page first.</div>
+                ) : !moreOpen ? (
+                  <button onClick={() => { setMoreOpen(true); setMoreChoice(String(options[0])) }}>Hand out to more reviewers…</button>
+                ) : (
+                  <div style={{ fontSize: 13 }}>
+                    Every film should go to{' '}
+                    <select value={moreChoice} onChange={(e) => setMoreChoice(e.target.value)} aria-label="Reviewers per film">
+                      {options.map((n) => <option key={n} value={String(n)}>{n} reviewers</option>)}
+                      <option value="everyone">everyone ({reviewerCount} reviewers)</option>
+                    </select>{' '}
+                    <button className="btn-primary" onClick={() => handOutMore(wanted)} disabled={busy}>{busy ? 'Working…' : 'Hand out'}</button>{' '}
+                    <button onClick={() => setMoreOpen(false)} disabled={busy}>Cancel</button>
+                  </div>
+                )}
+              </div>
+            )
+          })()}
         </div>
       )}
 

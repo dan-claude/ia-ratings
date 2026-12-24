@@ -137,3 +137,70 @@ def test_skipping_a_film_shows_another_one_unless_it_is_the_only_one_left(app):
     solo, sid = make_user(app, "solo@example.org", ["reviewer"])
     assign(app, sid, seed_film(app, "only"))
     assert solo.get("/api/films/next?skip=only&round=reviewers").get_json()["identifier"] == "only"
+
+
+# ---- B5: reviewers per film in the main contest, and handing out to more reviewers ----------------------------------------------
+
+def _main_with(app, reviewers, films):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    revs = [make_user(app, f"r{i}@example.org", ["reviewer"]) for i in range(reviewers)]
+    for i in range(films):
+        seed_film(app, f"f{i}")
+    return admin, revs
+
+
+def test_the_main_contest_can_choose_reviewers_per_film_before_the_hand_out(app):
+    admin, revs = _main_with(app, 4, 3)
+    assert admin.put("/api/admin/settings", json={"reviews_per_film": 3}).get_json()["reviews_per_film"] == 3
+    assert admin.post("/api/admin/distribute").get_json()["assignments"] == 9
+    assert admin.get("/api/admin/progress").get_json()["overall"]["reviews_per_film"] == 3
+    # once handed out the number is fixed (raise it with "more reviewers"); saying the same number again is harmless
+    assert admin.put("/api/admin/settings", json={"reviews_per_film": 3}).status_code == 200
+    r = admin.put("/api/admin/settings", json={"reviews_per_film": 4})
+    assert r.status_code == 409 and r.get_json()["code"] == "handed_out"
+
+
+def test_handing_out_to_more_reviewers_adds_and_never_removes(app):
+    admin, revs = _main_with(app, 4, 3)
+    admin.post("/api/admin/distribute")                                                        # 2 each: the default
+    before = {(r["user_id"], r["ia_identifier"]) for r in app.repos["assignments"].list_with_people()}
+    r = admin.post("/api/admin/distribute/more", json={"reviews_per_film": 3})
+    assert r.status_code == 200 and r.get_json()["added"] == 3 and r.get_json()["reviews_per_film"] == 3
+    after = [(x["user_id"], x["ia_identifier"]) for x in app.repos["assignments"].list_with_people()]
+    assert before <= set(after) and len(after) == len(set(after)) == 9
+    per_film = {}
+    for _, ident in after:
+        per_film[ident] = per_film.get(ident, 0) + 1
+    assert set(per_film.values()) == {3}
+    progress = admin.get("/api/admin/progress").get_json()["overall"]
+    assert progress["reviews_per_film"] == 3 and progress["fully_reviewed"] == 0
+    assert admin.get("/api/admin/settings").get_json()["reviews_per_film"] == 3
+    assert admin.post("/api/admin/distribute/more", json={"reviews_per_film": "everyone"}).get_json()["reviews_per_film"] == 4
+    assert len(app.repos["assignments"].list_with_people()) == 12
+
+
+def test_more_reviewers_has_to_be_more_and_possible(app):
+    admin, revs = _main_with(app, 3, 2)
+    assert admin.post("/api/admin/distribute/more", json={"reviews_per_film": 3}).get_json()["code"] == "not_distributed"
+    admin.post("/api/admin/distribute")
+    assert admin.post("/api/admin/distribute/more", json={"reviews_per_film": 2}).get_json()["code"] == "not_more"
+    assert admin.post("/api/admin/distribute/more", json={"reviews_per_film": 1}).get_json()["code"] == "not_more"
+    assert admin.post("/api/admin/distribute/more", json={"reviews_per_film": 4}).get_json()["code"] == "too_few_reviewers"
+    assert admin.post("/api/admin/distribute/more", json={"reviews_per_film": "lots"}).status_code == 400
+    assert admin.post("/api/admin/distribute/more", json={}).status_code == 400
+    assert len(app.repos["assignments"].list_with_people()) == 4                                  # nothing changed
+
+
+def test_more_reviewers_is_refused_once_finalists_exist_and_works_in_a_party(app):
+    from server.tests.helpers import set_pool
+    admin, revs = _main_with(app, 3, 2)
+    admin.post("/api/admin/distribute")
+    set_pool(app, ["f0"])
+    assert admin.post("/api/admin/distribute/more", json={"reviews_per_film": 3}).get_json()["code"] == "finalists_exist"
+    pid, host, _ = make_party(app)
+    for i in range(3):
+        add_member(app, pid, f"p{i}@example.org", ("reviewer",))
+    assert host.post(f"/api/parties/{pid}/admin/distribute").status_code == 200
+    assert host.post(f"/api/parties/{pid}/admin/distribute/more", json={"reviews_per_film": 3}).status_code == 200
+    stranger, _ = make_user(app, "stranger@example.org", [])
+    assert stranger.post(f"/api/parties/{pid}/admin/distribute/more", json={"reviews_per_film": 3}).status_code == 404

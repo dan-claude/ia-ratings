@@ -14,8 +14,9 @@ DEFAULTS = {
     "judging_enabled": True,        # does this place have the judging round (finalists) at all
 }
 
-# The main contest is fixed at two reviewers per film, with judging on (it is how the contest has always run).
-MAIN_FIXED = {"reviews_per_film": 2, "judging_enabled": True}
+# The main contest always has the judging round. (Its reviewers per film started out fixed at 2; it is a setting like any
+# other now, 2 by default.)
+MAIN_FIXED = {"judging_enabled": True}
 
 # Not a setting anyone edits: the number of reviews every film needs, worked out when the films were handed out
 # ("everyone" becomes the number of reviewers then). Removed again when the distribution is reset.
@@ -25,7 +26,7 @@ _NEEDED_KEY = "reviews_needed"
 class SettingsService:
     def __init__(self, repo: SettingsRepository, main: bool = False):
         self.repo = repo
-        self.main = main                # True for the main contest, whose reviews per film and judging are fixed
+        self.main = main                # True for the main contest, whose judging round is always on
 
     def get(self) -> dict:
         """Every setting with its value (the default where none was saved)."""
@@ -97,8 +98,6 @@ class SettingsService:
             n = data["reviews_per_film"]
             if n != EVERYONE and (isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_REVIEWS_PER_FILM):
                 raise ValueError(f'reviews_per_film must be a whole number from 1 to {MAX_REVIEWS_PER_FILM}, or "{EVERYONE}"')
-            if self.main and n != MAIN_FIXED["reviews_per_film"]:
-                raise ValueError("The main contest gives every film to 2 reviewers; that can't be changed")
             clean["reviews_per_film"] = n
         if "judging_enabled" in data:
             if not isinstance(data["judging_enabled"], bool):

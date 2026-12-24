@@ -166,14 +166,14 @@ def test_bad_reviews_per_film_are_refused(app, value):
     assert host.get(f"{base(pid)}/admin/settings").get_json()["reviews_per_film"] == 2
 
 
-def test_the_main_contest_stays_at_two_reviewers_with_judging_on(app):
+def test_the_main_contest_always_has_judging_and_starts_at_two_reviewers(app):
     admin, _ = make_user(app, "site@example.org", ["admin"])
     assert admin.put("/api/admin/settings", json={"reviews_per_film": 2, "judging_enabled": True}).status_code == 200
-    for body in ({"reviews_per_film": 3}, {"reviews_per_film": "everyone"}, {"judging_enabled": False}):
-        r = admin.put("/api/admin/settings", json=body)
-        assert r.status_code == 400 and "main contest" in r.get_json()["error"].lower(), body
+    r = admin.put("/api/admin/settings", json={"judging_enabled": False})
+    assert r.status_code == 400 and "main contest" in r.get_json()["error"].lower()
     assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20, "watch_time_enabled": True,
                                                             "reviews_per_film": 2, "judging_enabled": True}
+    # (the number of reviewers per film is a setting like in any other place now: see test_change_set_5.py)
 
 
 def test_each_party_has_its_own_settings(app):

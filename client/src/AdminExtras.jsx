@@ -648,13 +648,12 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
 
       <div style={box}>
         <div style={{ fontWeight: 600, marginBottom: 6 }}>Reviewers per film</div>
-        {isMain ? (
-          <div style={{ fontSize: 14 }}>Every film in the main contest goes to <strong>2 reviewers</strong>. That is fixed.</div>
-        ) : (
+        {(
           <>
             <div style={hint}>
               How many different reviewers each film is given when you hand the films out (Progress and Pooling). Choose <em>everyone</em> to have every reviewer
-              rate every film: the number is fixed at the moment the films are handed out. It can't be changed after that without resetting the distribution.
+              rate every film: the number is fixed at the moment the films are handed out. After that you can't change it here: use <em>Hand out to more reviewers</em> on
+              Progress and Pooling to raise it (until the finalists are chosen), or reset the distribution to start over.
             </div>
             <label style={{ fontSize: 14 }}>Reviewers per film:{' '}
               <select value={reviews === 'everyone' ? 'everyone' : 'number'} onChange={(e) => setReviews(e.target.value === 'everyone' ? 'everyone' : (settings.reviews_per_film === 'everyone' ? '2' : String(settings.reviews_per_film)))}>
