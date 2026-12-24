@@ -204,3 +204,124 @@ def test_more_reviewers_is_refused_once_finalists_exist_and_works_in_a_party(app
     assert host.post(f"/api/parties/{pid}/admin/distribute/more", json={"reviews_per_film": 3}).status_code == 200
     stranger, _ = make_user(app, "stranger@example.org", [])
     assert stranger.post(f"/api/parties/{pid}/admin/distribute/more", json={"reviews_per_film": 3}).status_code == 404
+
+
+# ---- B4: sign-in links one-time or reusable, and the site settings behind them ----------------------------------------------------
+
+import pytest                                                                       # noqa: E402
+
+from server.tests.test_email_links import build, invite, token_from               # noqa: E402
+
+
+@pytest.fixture()
+def mail(monkeypatch, tmp_path):
+    app, fake = build(monkeypatch, tmp_path)
+    admin, _ = make_user(app, "admin@example.org", ["admin"])
+    return app, fake, admin
+
+
+def _signin(app, token):
+    return app.test_client().post("/api/auth/signin", json={"token": token})
+
+
+def test_site_settings_start_as_the_app_has_always_worked_and_validate(mail):
+    app, fake, admin = mail
+    s = admin.get("/api/admin/site-settings").get_json()
+    assert (s["site_email_link_type"], s["site_email_link_days"], s["site_reusable_link_days"]) == ("one_time", 7, 7)
+    assert (s["site_new_party_reviews_per_film"], s["site_new_party_judging"], s["site_new_party_member_cap"]) == (2, True, 100)
+    for bad in ({"site_email_link_days": 8}, {"site_email_link_days": 0}, {"site_email_link_type": "forever"}, {"nope": 1},
+                {"site_new_party_member_cap": "100"}, {"site_import_lookup": "yes"}, {"site_reusable_link_days": True}):
+        assert admin.put("/api/admin/site-settings", json=bad).status_code == 400, bad
+    ok = admin.put("/api/admin/site-settings", json={"site_email_link_type": "reusable", "site_email_link_days": 3}).get_json()
+    assert ok["site_email_link_type"] == "reusable" and ok["site_email_link_days"] == 3 and ok["site_reusable_link_days"] == 7
+    rev, _ = make_user(app, "rev@example.org", ["reviewer"])
+    assert rev.get("/api/admin/site-settings").status_code == 403 and rev.put("/api/admin/site-settings", json={}).status_code == 403
+
+
+def test_a_one_time_link_still_works_once_by_default(mail):
+    app, fake, admin = mail
+    assert invite(admin).status_code == 201
+    token = token_from(fake.calls[-1])
+    assert "works once" in fake.calls[-1]["json"]["text"]
+    assert _signin(app, token).status_code == 200 and _signin(app, token).status_code == 401
+
+
+def test_a_reusable_emailed_link_works_again_until_it_expires_and_says_so(mail):
+    app, fake, admin = mail
+    admin.put("/api/admin/site-settings", json={"site_email_link_type": "reusable", "site_email_link_days": 2})
+    assert invite(admin, "rev@example.org").status_code == 201
+    mail_text = fake.calls[-1]["json"]["text"]
+    assert "as many times as you like" in mail_text and "works once" not in mail_text
+    token = token_from(fake.calls[-1])
+    for _ in range(3):
+        assert _signin(app, token).status_code == 200
+    row = app.db.fetchone("SELECT reusable, use_count, used_at, expires_at FROM email_login_tokens")
+    assert row["reusable"] == 1 and row["use_count"] == 3 and row["used_at"] is None
+    users = {u["email"]: u for u in admin.get("/api/admin/users").get_json()}
+    link = users["rev@example.org"]["email_link"]
+    assert link["reusable"] is True and link["use_count"] == 3 and link["state"] == "pending"
+    app.db.connect().execute("UPDATE email_login_tokens SET expires_at = datetime('now', '-1 minute')").connection.commit()
+    assert _signin(app, token).status_code == 401
+
+
+def test_the_admin_can_choose_for_one_send_and_a_newer_link_ends_the_old_one(mail):
+    app, fake, admin = mail
+    assert invite(admin, "rev@example.org", link_type="reusable", link_days=1).status_code == 201
+    first = token_from(fake.calls[-1])
+    assert _signin(app, first).status_code == 200
+    app.db.connect().execute("UPDATE email_login_tokens SET created_at = datetime('now', '-2 hours')").connection.commit()
+    uid = app.repos["users"].get_by_email("rev@example.org")["id"]
+    assert admin.post(f"/api/admin/users/{uid}/email-link", json={"link_type": "one_time"}).status_code == 200
+    assert _signin(app, first).status_code == 401                                   # replaced by the newer link
+    assert "works once" in fake.calls[-1]["json"]["text"]
+    assert admin.post(f"/api/admin/users/{uid}/email-link", json={"link_days": 9}).status_code == 400
+    assert admin.post(f"/api/admin/users/{uid}/email-link", json={"link_type": "sometimes"}).status_code == 400
+
+
+def test_administrators_always_get_one_time_links(mail):
+    app, fake, admin = mail
+    admin.put("/api/admin/site-settings", json={"site_email_link_type": "reusable"})
+    other, oid = make_user(app, "other-admin@example.org", ["admin"])
+    assert admin.post(f"/api/admin/users/{oid}/email-link", json={"link_type": "reusable"}).status_code == 200
+    token = token_from(fake.calls[-1])
+    assert "works once" in fake.calls[-1]["json"]["text"]
+    assert _signin(app, token).status_code == 200 and _signin(app, token).status_code == 401
+    # a reusable emailed link that exists for someone who has since become an administrator is refused at sign-in
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    assert admin.post(f"/api/admin/users/{rid}/email-link", json={}).status_code == 200
+    reusable_token = token_from(fake.calls[-1])
+    app.repos["users"].set_roles(rid, ["admin", "reviewer"]) if hasattr(app.repos["users"], "set_roles") else None
+    r = _signin(app, reusable_token)
+    assert r.status_code == 401 and r.get_json()["code"] == "admin_needs_email_link"
+
+
+def test_automatic_emails_follow_the_setting_too(mail):
+    app, fake, admin = mail
+    admin.put("/api/admin/site-settings", json={"site_email_link_type": "reusable", "site_email_link_days": 4})
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    prepared = app.services["email_links"].prepare_link(rid, system=True)
+    assert prepared["reusable"] is True
+    row = app.db.fetchone("SELECT reusable FROM email_login_tokens WHERE user_id = ?", (rid,))
+    assert row["reusable"] == 1
+
+
+def test_the_default_life_of_a_link_an_admin_issues_follows_the_setting(mail):
+    app, fake, admin = mail
+    from datetime import datetime, timedelta, timezone
+    admin.put("/api/admin/site-settings", json={"site_reusable_link_days": 2})
+    r = admin.post("/api/admin/users", json={"email": "x@example.org", "roles": ["reviewer"], "show_link": True}).get_json()
+    expires = datetime.strptime(r["link"]["expires_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    assert timedelta(days=1, hours=23) < expires - datetime.now(timezone.utc) < timedelta(days=2, minutes=1)
+
+
+def test_a_new_party_starts_from_the_defaults(app):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    admin.put("/api/admin/site-settings", json={"site_new_party_reviews_per_film": 3, "site_new_party_judging": False,
+                                                "site_new_party_member_cap": 12, "site_new_party_finalist_count": 5, "site_new_party_watch_time": False})
+    pid = admin.post("/api/parties", json={"name": "Defaults party"}).get_json()["party"]["id"]
+    s = app.registry.get(pid).settings.get()
+    assert (s["reviews_per_film"], s["judging_enabled"], s["finalist_count"], s["watch_time_enabled"]) == (3, False, 5, False)
+    assert app.repos["parties"].get(pid)["member_cap"] == 12
+    # what the form asks for wins over the defaults
+    pid2 = admin.post("/api/parties", json={"name": "Asked", "member_cap": 40, "judging_enabled": True}).get_json()["party"]["id"]
+    assert app.repos["parties"].get(pid2)["member_cap"] == 40 and app.registry.get(pid2).settings.get()["judging_enabled"] is True

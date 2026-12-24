@@ -269,11 +269,12 @@ class NotificationService:
         except (EmailNotConfigured, EmailThrottled, LookupError) as exc:
             return self._fail(nid, kind, uid, str(exc))
         try:
+            extra = {"reusable": True} if prepared["reusable"] else {}        # (a builder says "works once" unless told otherwise)
             if kind in PAYLOAD_KINDS:
                 payload = json.loads(row["payload"]) if row["payload"] else None
-                subject, text, html = builder(party_id, user, prepared["link"], prepared["expires_at"], payload)
+                subject, text, html = builder(party_id, user, prepared["link"], prepared["expires_at"], payload, **extra)
             else:
-                subject, text, html = builder(party_id, user, prepared["link"], prepared["expires_at"])
+                subject, text, html = builder(party_id, user, prepared["link"], prepared["expires_at"], **extra)
         except Exception:
             self.email_links.discard(prepared["token"])
             raise

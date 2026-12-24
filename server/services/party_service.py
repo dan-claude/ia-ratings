@@ -33,7 +33,8 @@ class PartyError(Exception):
 
 class PartyService:
     def __init__(self, parties: PartyRepository, memberships: MembershipRepository, users: UserRepository,
-                 registry: PartyRegistry):
+                 registry: PartyRegistry, site_settings=None):
+        self.site_settings = site_settings
         self.parties = parties
         self.memberships = memberships
         self.users = users
@@ -105,7 +106,8 @@ class PartyService:
         `name_taken`. Nothing is emailed here."""
         name = self._name(name)
         date = self._date(event_date)
-        cap = DEFAULT_MEMBER_CAP if member_cap is None else self._cap(member_cap)
+        defaults = self.site_settings.get() if self.site_settings else {}
+        cap = defaults.get("site_new_party_member_cap", DEFAULT_MEMBER_CAP) if member_cap is None else self._cap(member_cap)
         email = None if host_email in (None, "") else self._email(host_email)
         if judging_enabled is not None and not isinstance(judging_enabled, bool):
             raise ValueError("judging_enabled must be true or false")
@@ -115,8 +117,15 @@ class PartyService:
             pid = self.parties.create(name, date, cap)
         except sqlite3.IntegrityError:
             raise PartyError("name_taken", "There is a watch party with that name already.") from None
+        # a new party starts from the Defaults in the site settings (what is asked for here wins)
+        starting = {}
+        if defaults:
+            starting = {"reviews_per_film": defaults["site_new_party_reviews_per_film"], "finalist_count": defaults["site_new_party_finalist_count"],
+                        "watch_time_enabled": defaults["site_new_party_watch_time"], "judging_enabled": defaults["site_new_party_judging"]}
         if judging_enabled is not None:
-            self.registry.get(pid).settings.update({"judging_enabled": judging_enabled})
+            starting["judging_enabled"] = judging_enabled
+        if starting:
+            self.registry.get(pid).settings.update(starting)
         host = None
         if email:
             host = self._ensure_account(email)

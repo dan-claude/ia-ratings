@@ -149,7 +149,8 @@ def list_members(party_id: int):
     sent = current_app.services["notifications"].for_party(party_id).by_user()
     for m in data["members"]:
         e = emailed.get(m["id"])
-        m["email_link"] = None if not e else {"state": e["state"], "sent_at": to_iso(e["sent_at"])}
+        m["email_link"] = None if not e else {"state": e["state"], "sent_at": to_iso(e["sent_at"]), "reusable": e["reusable"],
+                                              "use_count": e["use_count"], "expires_at": to_iso(e["expires_at"])}
         m["emails"] = sent.get(m["id"], [])
     return jsonify(data)
 

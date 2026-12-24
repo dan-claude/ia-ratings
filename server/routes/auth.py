@@ -113,15 +113,17 @@ def signin():
     audit = current_app.services["audit"]
     via = "reusable_link"
     uid = current_app.services["links"].redeem(token)               # an admin-issued link (reusable) ...
+    emailed_reusable = False
     if uid is None:
-        uid = current_app.services["email_links"].redeem(token)     # ... or an emailed one (used up by this)
+        found = current_app.services["email_links"].redeem_detail(token)    # ... or an emailed one (a one-time one is used up by this)
+        uid, emailed_reusable = found if found else (None, False)
         via = "emailed_link"
     if uid is None:
         audit.record_failed_signin()
         # One message for unknown, cancelled and expired links: don't tell a guesser which.
         return jsonify({"error": "This sign-in link is not valid any more. Ask an administrator for a new one."}), 401
     user = current_app.repos["users"].get_by_id(uid)
-    if via == "reusable_link" and admin_needs_email_link(user):
+    if (via == "reusable_link" or emailed_reusable) and admin_needs_email_link(user):
         audit.record("signin_refused", actor_id=uid, actor_email=user["email"], detail={"why": "administrators use emailed one-time links"})
         return jsonify({"error": ADMIN_LINK_MESSAGE, "code": "admin_needs_email_link"}), 401
     if via == "reusable_link":

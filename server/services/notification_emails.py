@@ -28,13 +28,14 @@ def _button(link: str, label: str) -> str:
             f'text-decoration:none;padding:9px 18px;border-radius:6px;font-weight:bold">{escape(label)}</a></p>')
 
 
-def _link_notes(link: str, expires_at: str) -> tuple[str, str]:
+def _link_notes(link: str, expires_at: str, reusable: bool = False) -> tuple[str, str]:
     """The same few sentences about the link, as plain text and as HTML."""
     when = _day(expires_at)
-    text = (f"The link works once and expires on {when} (UTC). Don't forward it: whoever opens it first is signed in "
-            f"as you. To come back later, open {_site(link)} and use \"Email me a link\".")
-    html = (f"<p>The link works once and expires on {escape(when)} (UTC). Don't forward it: whoever opens it first is "
-            f'signed in as you. To come back later, open <a href="{escape(_site(link), quote=True)}">the site</a> and use '
+    works = (f"The link can be used as many times as you like until {when} (UTC), so you can come back to it. Don't forward it: "
+             "anyone who has it can sign in as you." if reusable else
+             f"The link works once and expires on {when} (UTC). Don't forward it: whoever opens it first is signed in as you.")
+    text = f"{works} To come back later, open {_site(link)} and use \"Email me a link\"."
+    html = (f"<p>{escape(works)} To come back later, open <a href=\"{escape(_site(link), quote=True)}\">the site</a> and use "
             f"<strong>Email me a link</strong>.</p>")
     return text, html
 
@@ -121,11 +122,11 @@ class NotificationEmails:
         line = f"This is about the watch party \"{ctx.name}\".{by}"
         return f"{ctx.name}: ", line + "\n\n", f"<p>{escape(line)}</p>"
 
-    def reviewers_ready(self, party_id: int, user, link: str, expires_at: str) -> tuple[str, str, str]:
+    def reviewers_ready(self, party_id: int, user, link: str, expires_at: str, reusable: bool = False) -> tuple[str, str, str]:
         films = self._films(party_id, user, "reviewers")
         prefix, place_text, place_html = self._place(party_id)
         n = _plural(len(films), "film")
-        notes_text, notes_html = _link_notes(link, expires_at)
+        notes_text, notes_html = _link_notes(link, expires_at, reusable)
         intro = f"The films are ready to review. {n} {'has' if len(films) == 1 else 'have'} been assigned to you."
         advice = ("Rate them in any order, over as many sittings as you like. You can reopen any film from My films and "
                   "change your scores until the finalists are chosen.")
@@ -138,12 +139,12 @@ class NotificationEmails:
                 f"<p>If you were not expecting this message, you can ignore it.</p>")
         return prefix + "Your films are ready to review", text, html
 
-    def judges_ready(self, party_id: int, user, link: str, expires_at: str) -> tuple[str, str, str]:
+    def judges_ready(self, party_id: int, user, link: str, expires_at: str, reusable: bool = False) -> tuple[str, str, str]:
         prefix, place_text, place_html = self._place(party_id)
         films = self._films(party_id, user, "judges")
         films.sort(key=lambda f: (f["title"].lower(), f["identifier"]))        # alphabetical: the order would reveal the ranking
         n = _plural(len(films), "film")
-        notes_text, notes_html = _link_notes(link, expires_at)
+        notes_text, notes_html = _link_notes(link, expires_at, reusable)
         intro = f"The judges' round is ready: {n} for you to judge. The reviewers' scores are not shown."
         text = (f"Hello,\n\n{place_text}{intro}\n\nTo start, open this link, then press the Sign in button:\n{link}\n\n"
                 f"{notes_text}\n\nThe films to judge (in alphabetical order):\n{_films_text(films)}\n\n"
@@ -154,13 +155,13 @@ class NotificationEmails:
                 f"<p>If you were not expecting this message, you can ignore it.</p>")
         return prefix + "Films to judge", text, html
 
-    def restored(self, party_id: int, user, link: str, expires_at: str, payload=None) -> tuple[str, str, str]:
+    def restored(self, party_id: int, user, link: str, expires_at: str, payload=None, reusable: bool = False) -> tuple[str, str, str]:
         """After a restore: what happened, how to sign in again, and only what applies to this person."""
         p = payload or {}
         site = _site(link)
         from .restore_report import friendly
         when = friendly(p.get("exported_at"))
-        notes_text, notes_html = _link_notes(link, expires_at)
+        notes_text, notes_html = _link_notes(link, expires_at, reusable)
         signed_out = p.get("signed_out", True)
         intro = (f"The Film Rater was restored from a backup made on {when}. Anything saved after that time is gone."
                  + (" You were signed out." if signed_out else ""))
@@ -216,7 +217,7 @@ class NotificationEmails:
 
     # -- the emails to admins: the tables are in the message itself, nothing is attached ---------------------
 
-    def all_reviewed(self, party_id: int, user, link: str, expires_at: str) -> tuple[str, str, str]:
+    def all_reviewed(self, party_id: int, user, link: str, expires_at: str, reusable: bool = False) -> tuple[str, str, str]:
         ctx = self.registry.get(party_id)
         prefix, place_text, place_html = self._place(party_id)
         results = f"/#{_where(party_id)}/admin/results"
@@ -235,7 +236,7 @@ class NotificationEmails:
             rows, [("#", "right"), ("Film", "left"), *[(k.capitalize(), "right") for k in cats], ("Total", "right"), ("Reviews", "right")],
             cells, self.table_budget)
         site = _site(link)
-        notes_text, notes_html = _link_notes(link, expires_at)
+        notes_text, notes_html = _link_notes(link, expires_at, reusable)
         needed = ctx.distribution.reviews_needed()
         intro = f"Every film has now been rated by {_plural(needed, 'reviewer')}. Highest average total first."
         more_text = more_html = ""
@@ -252,7 +253,7 @@ class NotificationEmails:
                 f"<p>Then open <strong>Results</strong> for the full tables and downloads.</p>{notes_html}{table}{more_html}")
         return prefix + f"All {n} films have their reviews", text, html
 
-    def judges_done(self, party_id: int, user, link: str, expires_at: str) -> tuple[str, str, str]:
+    def judges_done(self, party_id: int, user, link: str, expires_at: str, reusable: bool = False) -> tuple[str, str, str]:
         prefix, place_text, place_html = self._place(party_id)
         data = self.registry.get(party_id).ranking.judge_rankings()
         rows = data["films"]                                                    # ranked by the judges' average
@@ -268,7 +269,7 @@ class NotificationEmails:
             rows, [("#", "right"), ("Film", "left"), *[(k.capitalize(), "right") for k in cats], ("Judges", "right"), ("Reviewers", "right")],
             cells, self.table_budget)
         site = _site(link)
-        notes_text, notes_html = _link_notes(link, expires_at)
+        notes_text, notes_html = _link_notes(link, expires_at, reusable)
         intro = (f"All {_plural(data['judges'], 'judge')} have rated all {_plural(data['pool_size'], 'film')}. "
                  "Highest judges' average first; the reviewers' average total is beside it for comparison.")
         text_rows = "\n".join(
