@@ -163,10 +163,10 @@ def test_an_edit_moves_a_film_in_the_ranking(app):
 def test_reviewers_and_judges_can_ask_and_everyone_else_cannot(app, client):
     assert client.get("/api/me/results").status_code == 401
     assert client.get("/api/me/results.csv").status_code == 401
-    for roles in ([], ["admin"]):
+    for roles, status in (([], 404), (["admin"], 403)):                            # no role: not their place; admin alone: no rating role
         c, _ = make_user(app, f"{'-'.join(roles) or 'none'}@example.com", roles)
-        assert c.get("/api/me/results").status_code == 403, roles
-        assert c.get("/api/me/results.csv").status_code == 403, roles
+        assert c.get("/api/me/results").status_code == status, roles
+        assert c.get("/api/me/results.csv").status_code == status, roles
     for roles in (["reviewer"], ["judge"], ["admin", "reviewer"], ["admin", "judge"]):
         c, _ = make_user(app, f"{'-'.join(roles)}@example.com", roles)
         assert c.get("/api/me/results").status_code == 200, roles

@@ -44,7 +44,7 @@ def test_only_a_film_you_hold_and_only_for_reviewers_and_judges(app):
     assert admin.get(URL).status_code == 403
     assert admin.put(URL, json={"identifier": "f1"}).status_code == 403
     nobody, _ = make_user(app, "n@example.com")
-    assert nobody.put(URL, json={"identifier": "f1"}).status_code == 403
+    assert nobody.put(URL, json={"identifier": "f1"}).status_code == 404       # no role in this place at all
 
 
 def test_picking_needs_no_rating_and_does_not_touch_scores(app):
@@ -168,7 +168,7 @@ def test_picks_are_separate_in_every_place_and_a_host_sees_only_their_own(app):
     assert [r["identifier"] for r in rep["films"]] == ["f2"] and rep["people_total"] == 1
     main_rep = make_user(app, "root@example.com", ["admin"])[0].get("/api/admin/honorable-mentions?round=reviewers").get_json()
     assert [r["identifier"] for r in main_rep["films"]] == ["f1"]
-    assert host.get("/api/admin/honorable-mentions?round=reviewers").status_code == 403         # not the main contest's list
+    assert host.get("/api/admin/honorable-mentions?round=reviewers").status_code == 404         # not the main contest's list
 
 
 def test_a_closed_party_refuses_new_picks(app):

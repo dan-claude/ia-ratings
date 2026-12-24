@@ -55,6 +55,7 @@ from server.services.ia_service import InternetArchiveService
 from server.services.backup_email_service import BackupEmailService, BackupScheduler
 from server.services.audit_service import AuditService, RETENTION_DAYS as AUDIT_RETENTION_DAYS
 from server.services.settings_service import SettingsService
+from server.services.site_settings_service import SiteSettingsService
 from server.services.party_context import PartyRegistry
 from server.services.party_service import PartyService
 from server.services.email_link_service import EmailLinkService
@@ -198,10 +199,11 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
     mentions = HonorableMentionRepository(db, MAIN_PARTY_ID)
     registry = PartyRegistry(parties, memberships, users, films, assignments, ratings, settings_repo, mentions)
     main = registry.main
-    party_service = PartyService(parties, memberships, users, registry)
+    site_settings = SiteSettingsService(settings_repo)
+    party_service = PartyService(parties, memberships, users, registry, site_settings)
     audit = AuditService(AuditRepository(db))
     audit.repo.purge(AUDIT_RETENTION_DAYS)          # old rows go at start-up (and when the Activity page is opened)
-    links = LoginLinkService(users, login_links, sessions)
+    links = LoginLinkService(users, login_links, sessions, site_settings)
     if settings.resend_api_key and valid_sender(settings.email_from):
         mailer = ResendMailer(settings.resend_api_key, settings.email_from)
     elif dev and not settings.resend_api_key:
@@ -210,7 +212,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         mailer = None
         if settings.resend_api_key:
             logger.warning("RESEND_API_KEY is set but EMAIL_FROM is missing or not a valid address: email is off")
-    email_links = EmailLinkService(users, email_tokens, mailer, settings.public_url, settings.email_from)
+    email_links = EmailLinkService(users, email_tokens, mailer, settings.public_url, settings.email_from, site_settings)
     notifications = NotificationService(notification_repo, users, registry, email_links, mailer,
                                         min_interval=settings.email_min_interval)
     emails = NotificationEmails(registry)
@@ -253,6 +255,7 @@ def create_app(settings: "Settings | None" = None, dev: bool = False) -> Flask:
         "parties": party_service,
         "audit": audit,
         "settings": main.settings,
+        "site_settings": site_settings,
         "distribution": main.distribution,
         "ranking": main.ranking,
     }

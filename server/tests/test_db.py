@@ -22,8 +22,8 @@ def tables(db):
 def test_fresh_database_has_exactly_the_baseline_tables(tmp_path):
     db = Database(str(tmp_path / "n.db"))
     assert tables(db) == EXPECTED_TABLES
-    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == SCHEMA_VERSION == 12
-    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == SCHEMA_VERSION == 13
+    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
 
 
 def test_no_seed_data(tmp_path):
@@ -39,7 +39,7 @@ def test_reopening_is_a_no_op(tmp_path):
     Database(path)
     db = Database(path)
     assert tables(db) == EXPECTED_TABLES
-    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 12
+    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 13
 
 
 def test_users_have_the_three_independent_role_flags(tmp_path):
@@ -109,7 +109,7 @@ def test_a_newer_schema_version_is_refused(tmp_path):
     path = str(tmp_path / "n.db")
     db = Database(path)
     conn = db.connect()
-    conn.execute("INSERT INTO schema_migrations (version) VALUES (13)")      # written by newer code
+    conn.execute("INSERT INTO schema_migrations (version) VALUES (14)")      # written by newer code
     conn.commit(); conn.close()
     with pytest.raises(LegacyDatabaseError):
         Database(path)
@@ -128,9 +128,9 @@ def test_a_version_1_database_is_upgraded_in_place_keeping_its_data(tmp_path):
     db = Database(path)
     assert tables(db) == EXPECTED_TABLES
     assert db.fetchone("SELECT email FROM users")["email"] == "keep@example.com"
-    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 12
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 13
     Database(path)                                         # and a second start changes nothing
-    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 12
+    assert db.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 13
 
 
 def test_the_app_refuses_to_start_on_an_old_database(monkeypatch, tmp_path):
@@ -266,3 +266,46 @@ def test_two_moves_in_the_same_second_do_not_collide(tmp_path):
         make_old_database(a)
         move_legacy_aside(a)
     assert len(moved_files(tmp_path)) == 2
+
+
+def test_schema_13_is_added_to_a_schema_12_database_and_keeps_every_row(tmp_path):
+    """Schema 13 rebuilds `memberships` (to allow the participant role) and adds columns; nothing existing changes."""
+    from server.db import _MIGRATIONS, _SCHEMA, _split_statements
+    path = str(tmp_path / "v12.db")
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = OFF")
+    for stmt in _split_statements(_SCHEMA):
+        conn.execute(stmt)
+    conn.execute("INSERT INTO schema_migrations (version) VALUES (1)")
+    for version in range(2, 13):
+        step = _MIGRATIONS[version]
+        if callable(step):
+            step(conn)
+        else:
+            for stmt in _split_statements(step):
+                conn.execute(stmt)
+        conn.execute("INSERT INTO schema_migrations (version) VALUES (?)", (version,))
+    conn.executescript("""
+      INSERT INTO users (id, email, is_admin) VALUES (1, 'a@x.org', 1), (2, 'r@x.org', 0), (3, 'h@x.org', 0);
+      INSERT INTO parties (id, name) VALUES (2, 'Friday');
+      INSERT INTO memberships (party_id, user_id, role) VALUES (1, 2, 'reviewer'), (2, 2, 'judge'), (2, 3, 'host');
+      INSERT INTO films (id, ia_identifier, title, updated_at) VALUES (1, 'f1', 'Film 1', '2026-11-10 10:00:00');
+      INSERT INTO email_login_tokens (token_hash, user_id, expires_at) VALUES ('h', 2, '2999-01-01 00:00:00');
+    """)
+    before = [tuple(r) for r in conn.execute("SELECT party_id, user_id, role, created_at FROM memberships ORDER BY 1, 2, 3")]
+    conn.commit(); conn.close()
+    db = Database(path)
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 13
+    assert [tuple(r) for r in db.fetchall("SELECT party_id, user_id, role, created_at FROM memberships ORDER BY 1, 2, 3")] == before
+    assert db.fetchall("PRAGMA foreign_key_check") == []
+    film = db.fetchone("SELECT archive_status, archive_checked_at FROM films")
+    assert (film["archive_status"], film["archive_checked_at"]) == (None, None)
+    token = db.fetchone("SELECT reusable, use_count, last_used_at FROM email_login_tokens")
+    assert (token["reusable"], token["use_count"], token["last_used_at"]) == (0, 0, None)
+    assert db.fetchone("SELECT archived_at FROM users WHERE id = 2")["archived_at"] is None
+    with db.connect() as c:                                                        # the new role is allowed, an unknown one is not
+        c.execute("INSERT INTO memberships (party_id, user_id, role) VALUES (2, 1, 'participant')")
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("INSERT INTO memberships (party_id, user_id, role) VALUES (2, 1, 'wizard')")
+    assert "idx_memberships_user" in {r["name"] for r in db.fetchall("SELECT name FROM sqlite_master WHERE type = 'index'")}

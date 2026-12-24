@@ -1,7 +1,7 @@
 // Admin pieces that stand on their own: the Overview page and the controls for the actions
 // that can't be undone. They get `apiJson` (fetch + JSON) from the app.
-import { useEffect, useState } from 'react'
-import { usePlace } from './place.js'
+import { useEffect, useRef, useState } from 'react'
+import { hashFor, usePlace } from './place.js'
 
 const STAGE_BADGE = {
   done: { label: 'done', style: { background: 'var(--ok-bg)', color: 'var(--ok)', border: '1px solid var(--ok-border)' } },
@@ -23,14 +23,14 @@ export function OverviewTab({ apiJson, judgingOn = true }) {
     const [prog, people, pool, job, notes, backup] = await Promise.all([
       apiJson('/api/admin/progress'),
       isMain ? apiJson('/api/admin/users') : apiJson(`/api/parties/${party}/members`),
-      judgingOn ? apiJson('/api/admin/judges-pool') : Promise.resolve({ ok: true, data: { exists: false, films: [], judges: [] } }),
+      judgingOn ? apiJson('/api/admin/judges-pool').then((r) => (!r.ok && r.data?.code === 'judging_off' ? { ok: true, data: { exists: false, films: [], judges: [] } } : r)) : Promise.resolve({ ok: true, data: { exists: false, films: [], judges: [] } }),
       isMain ? apiJson('/api/admin/jobs/status') : Promise.resolve({ ok: true, data: null }),
       apiJson('/api/admin/notifications'), isMain ? apiJson('/api/admin/backup-email') : Promise.resolve({ ok: false }),
     ])
     if (prog.ok && people.ok && pool.ok && job.ok) {
       // (the email boxes are extras: the overview still shows if they can't be loaded)
       const users = isMain ? people.data : people.data.members.map((m) => ({
-        id: m.id, email: m.email, roles: m.roles, is_reviewer: m.roles.includes('reviewer'), is_judge: m.roles.includes('judge'),
+        id: m.id, email: m.email, roles: m.roles, is_reviewer: m.roles.includes('reviewer') || m.roles.includes('participant'), is_judge: m.roles.includes('judge'),
         is_admin: false, link: null,
       }))
       setD({ prog: prog.data, users, pool: pool.data, job: job.data, notes: notes.ok ? notes.data : null, backup: backup.ok ? backup.data : null })
@@ -156,6 +156,8 @@ export function OverviewTab({ apiJson, judgingOn = true }) {
         })}
       </div>
 
+      {isMain && <AllPlaces apiJson={apiJson} />}
+
       {attention.length > 0 && (
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '10px 14px', marginTop: 14 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Needs attention</div>
@@ -186,6 +188,34 @@ export function OverviewTab({ apiJson, judgingOn = true }) {
         </div>
       )}
       <button onClick={load} style={{ marginTop: 12, fontSize: 12 }}>↻ Update</button>
+    </div>
+  )
+}
+
+// The site admin's Overview: every contest on the site at a glance, each one opening as its host would see it.
+function AllPlaces({ apiJson }) {
+  const [places, setPlaces] = useState(null)
+  useEffect(() => { apiJson('/api/parties').then(({ ok, data }) => { if (ok) setPlaces(data.parties) }) }, [])
+  if (!places || places.length < 2) return null
+  return (
+    <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: '10px 14px', marginTop: 14 }}>
+      <div style={{ fontWeight: 600, marginBottom: 4 }}>All places</div>
+      <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 6 }}>The main contest and every watch party. Opening one shows its pages as its host sees them.</div>
+      <div style={{ overflowX: 'auto' }}>
+        <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13 }}>
+          <thead><tr><th>place</th><th>host</th><th>people</th><th>films handed out</th><th>ratings</th><th></th></tr></thead>
+          <tbody>
+            {places.map((p) => (
+              <tr key={p.id}>
+                <td>{p.name}{p.status === 'closed' && <span style={{ color: 'var(--muted)' }}> (closed)</span>}{p.event_date && <div style={{ fontSize: 12, color: 'var(--muted)' }}>{p.event_date}</div>}</td>
+                <td style={{ wordBreak: 'break-all' }}>{p.is_main ? <span style={{ color: 'var(--muted)' }}>site admins</span> : (p.hosts.length ? p.hosts.join(', ') : <span style={{ color: 'var(--warn)' }}>no host yet</span>)}</td>
+                <td>{p.people}</td><td>{p.assignments}</td><td>{p.ratings}</td>
+                <td><a href={hashFor(p.id, '#/admin')}>{p.is_main ? 'Admin' : 'Open'}</a></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }
@@ -622,7 +652,16 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
   useEffect(() => { load() }, [])
   async function save(body) {
     setBusy(true); setMsg('')
-    const { ok, data } = await apiJson('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    let { ok, data } = await apiJson('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    if (!ok && data?.code === 'judges_would_leave') {
+      // Switching judging off removes the judge role: say who is affected and only go on if the host agrees.
+      const lines = []
+      if (data.leaving.length) lines.push(`${data.leaving.length === 1 ? 'This person has' : 'These people have'} no other role and will leave ${name}:\n  ${data.leaving.join('\n  ')}`)
+      if (data.keeping.length) lines.push(`${data.keeping.length === 1 ? 'This person keeps their' : 'These people keep their'} other roles and only lose the judge role:\n  ${data.keeping.join('\n  ')}`)
+      if (window.confirm(`Switching judging off removes the judge role from everyone who has it.\n\n${lines.join('\n\n')}\n\nTheir ratings stay. Switch judging off?`)) {
+        ;({ ok, data } = await apiJson('/api/admin/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, confirm_remove_judges: true }) }))
+      } else { setBusy(false); setMsg('Judging is still on.'); return }
+    }
     setBusy(false)
     if (ok) { take(data); setMsg('Saved.') } else setMsg(`Error: ${data?.error || 'Could not save'}`)
   }
@@ -639,13 +678,12 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
 
       <div style={box}>
         <div style={{ fontWeight: 600, marginBottom: 6 }}>Reviewers per film</div>
-        {isMain ? (
-          <div style={{ fontSize: 14 }}>Every film in the main contest goes to <strong>2 reviewers</strong>. That is fixed.</div>
-        ) : (
+        {(
           <>
             <div style={hint}>
               How many different reviewers each film is given when you hand the films out (Progress and Pooling). Choose <em>everyone</em> to have every reviewer
-              rate every film: the number is fixed at the moment the films are handed out. It can't be changed after that without resetting the distribution.
+              rate every film: the number is fixed at the moment the films are handed out. After that you can't change it here: use <em>Hand out to more reviewers</em> on
+              Progress and Pooling to raise it (until the finalists are chosen), or reset the distribution to start over.
             </div>
             <label style={{ fontSize: 14 }}>Reviewers per film:{' '}
               <select value={reviews === 'everyone' ? 'everyone' : 'number'} onChange={(e) => setReviews(e.target.value === 'everyone' ? 'everyone' : (settings.reviews_per_film === 'everyone' ? '2' : String(settings.reviews_per_film)))}>
@@ -668,7 +706,7 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
             <div style={hint}>
               With the judging round on, once every film is reviewed you choose finalists and give them to your judges. With it off, {name} is just the reviewing
               round: the films are ranked by the reviewers' average, there are no finalists and no judges' emails. You can switch it off until the first finalist
-              is confirmed (clear the finalists first if you already chose some), and switch it on again any time. Judges you have added are kept.
+              is confirmed (clear the finalists first if you already chose some), and switch it on again any time. Switching it off takes the judge role away from everyone who has it (you are asked first; someone who is only a judge leaves the party, and their ratings stay), and nobody can be made a judge while it is off.
             </div>
             <label style={{ fontSize: 14 }}>
               <input type="checkbox" checked={settings.judging_enabled} disabled={busy} onChange={(e) => save({ judging_enabled: e.target.checked })} />{' '}
@@ -677,6 +715,36 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
           </>
         )}
       </div>
+
+      {!isMain && (
+        <div style={box}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>Films</div>
+          <div style={hint}>
+            Which films {name} rates. <em>Only the main contest's finalists</em> uses the films the main contest chose, exactly as they are when you hand the films out (a later change
+            there does not move this party). It can be changed until the films are handed out; after that reset the hand-out first.
+          </div>
+          <label style={{ fontSize: 14, display: 'block' }}>
+            <input type="radio" name="film-scope" checked={settings.film_scope !== 'finalists'} disabled={busy} onChange={() => save({ film_scope: 'all' })} /> All the films
+          </label>
+          <label style={{ fontSize: 14, display: 'block' }}>
+            <input type="radio" name="film-scope" checked={settings.film_scope === 'finalists'} disabled={busy} onChange={() => save({ film_scope: 'finalists' })} /> Only the main contest's finalists
+          </label>
+        </div>
+      )}
+
+      {!isMain && (
+        <div style={box}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>Participants' screen</div>
+          <div style={hint}>
+            A <strong>participant</strong> is a guest at {name} who scores each film from their phone while it plays on the big screen. They are handed films, rated and counted exactly like reviewers,
+            but their screen puts the scores first and has a <em>Show the film</em> switch. Choose how that switch starts; each participant can change it for themselves.
+          </div>
+          <label style={{ fontSize: 14 }}>
+            <input type="checkbox" checked={!!settings.participants_start_with_film} disabled={busy} onChange={(e) => save({ participants_start_with_film: e.target.checked })} />{' '}
+            Start with the film shown on participants' screens
+          </label>
+        </div>
+      )}
 
       {settings.judging_enabled && (
         <div style={box}>
@@ -703,7 +771,130 @@ export function SettingsTab({ apiJson, onChanged = () => {} }) {
           Show the time left to reviewers and judges
         </label>
       </div>
+
+      {isMain && <SiteSettingsCards apiJson={apiJson} />}
     </div>
+  )
+}
+
+// Settings (site admin): how emailed sign-in links work, and the Defaults that new watch parties, new people and imports start from.
+// A change affects only what is made or sent afterwards.
+const DAY_CHOICES = [1, 2, 3, 4, 5, 6, 7]
+
+function SiteSettingsCards({ apiJson }) {
+  const [saved, setSaved] = useState(null)       // what the server holds
+  const [draft, setDraft] = useState(null)       // what the page shows
+  const [msg, setMsg] = useState({})             // card -> message
+  const [busy, setBusy] = useState('')
+  async function load() {
+    const { ok, data } = await apiJson('/api/admin/site-settings')
+    if (ok) { setSaved(data); setDraft(data) } else setMsg({ links: `Error: ${data?.error || 'Could not load the site settings'}` })
+  }
+  useEffect(() => { load() }, [])
+  if (!draft) return msg.links ? <div style={{ fontSize: 13, color: 'var(--danger)' }}>{msg.links}</div> : null
+  const set = (key, value) => setDraft({ ...draft, [key]: value })
+  async function saveCard(card, keys) {
+    const body = {}
+    keys.forEach((k) => { if (draft[k] !== saved[k]) body[k] = draft[k] })
+    if (!Object.keys(body).length) { setMsg({ ...msg, [card]: 'Nothing to save.' }); return }
+    setBusy(card); setMsg({ ...msg, [card]: '' })
+    const { ok, data } = await apiJson('/api/admin/site-settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    setBusy('')
+    if (ok) { setSaved(data); setDraft(data); setMsg({ ...msg, [card]: 'Saved.' }) } else setMsg({ ...msg, [card]: `Error: ${data?.error || 'Could not save'}` })
+  }
+  const box = { border: '1px solid var(--border)', borderRadius: 8, padding: 12 }
+  const hint = { fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }
+  const row = { margin: '6px 0', fontSize: 14 }
+  const LINK_KEYS = ['site_email_link_type', 'site_email_link_days', 'site_reusable_link_days']
+  const DEFAULT_KEYS = ['site_new_party_reviews_per_film', 'site_new_party_judging', 'site_new_party_member_cap', 'site_new_party_finalist_count',
+    'site_new_party_watch_time', 'site_first_role_main', 'site_first_role_party', 'site_add_action', 'site_import_lookup']
+  const dirty = (keys) => keys.some((k) => draft[k] !== saved[k])
+  const reviews = draft.site_new_party_reviews_per_film
+  const saveRow = (card, keys, what) => (
+    <div style={{ marginTop: 10 }}>
+      <button className="btn-primary" onClick={() => saveCard(card, keys)} disabled={busy === card || !dirty(keys)}>{busy === card ? 'Saving…' : `Save ${what}`}</button>
+      {msg[card] && <span style={{ marginLeft: 10, fontSize: 13, color: msg[card].startsWith('Error') ? 'var(--danger)' : 'var(--ok)' }}>{msg[card]}</span>}
+    </div>
+  )
+  return (
+    <>
+      <div style={box}>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>Sign-in links</div>
+        <div style={hint}>
+          How the links people are emailed work. A <em>one-time</em> link works once; a <em>reusable</em> one can be used again and again until it expires, so people who review
+          in batches don't need a new link each time (a forwarded or stolen email then works for those days, not once). <strong>Administrators always get one-time links</strong>,
+          whatever you choose here. Links never last more than 7 days. A change applies to links sent afterwards.
+        </div>
+        <div style={row}>
+          <label>Emailed links are{' '}
+            <select value={draft.site_email_link_type} onChange={(e) => set('site_email_link_type', e.target.value)}>
+              <option value="one_time">one-time (works once)</option><option value="reusable">reusable (until they expire)</option>
+            </select>
+          </label>
+        </div>
+        <div style={row}>
+          <label>An emailed link stays valid for{' '}
+            <select value={draft.site_email_link_days} onChange={(e) => set('site_email_link_days', Number(e.target.value))}>
+              {DAY_CHOICES.map((n) => <option key={n} value={n}>{n} day{n === 1 ? '' : 's'}</option>)}
+            </select>
+          </label>
+          <span style={{ fontSize: 12, color: 'var(--muted-2)' }}> (this covers the "films are ready" emails and "Email me a link" too)</span>
+        </div>
+        <div style={row}>
+          <label>A link you make by hand (People → Manage → New link) starts at{' '}
+            <select value={draft.site_reusable_link_days} onChange={(e) => set('site_reusable_link_days', Number(e.target.value))}>
+              {DAY_CHOICES.map((n) => <option key={n} value={n}>{n} day{n === 1 ? '' : 's'}</option>)}
+            </select>
+          </label>
+          <span style={{ fontSize: 12, color: 'var(--muted-2)' }}> (you can still pick any date per person)</span>
+        </div>
+        {saveRow('links', LINK_KEYS, 'the link settings')}
+      </div>
+
+      <div style={box}>
+        <div style={{ fontWeight: 600, marginBottom: 6 }}>Defaults</div>
+        <div style={hint}>The starting values that new things copy. Changing one never alters anything that already exists: it only changes what you are offered, or what a new party starts with.</div>
+
+        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 8 }}>New watch parties start with</div>
+        <div style={row}>
+          <label>Reviewers per film{' '}
+            <select value={reviews === 'everyone' ? 'everyone' : 'number'} onChange={(e) => set('site_new_party_reviews_per_film', e.target.value === 'everyone' ? 'everyone' : 2)}>
+              <option value="number">a number</option><option value="everyone">everyone</option>
+            </select>
+          </label>{' '}
+          {reviews !== 'everyone' && <input type="number" min="1" max="100" value={reviews} onChange={(e) => set('site_new_party_reviews_per_film', Number(e.target.value))} style={{ width: 70 }} aria-label="Default reviewers per film" />}
+        </div>
+        <div style={row}><label><input type="checkbox" checked={draft.site_new_party_judging} onChange={(e) => set('site_new_party_judging', e.target.checked)} /> A judging round</label></div>
+        <div style={row}><label>People allowed{' '}<input type="number" min="1" max="1000" value={draft.site_new_party_member_cap} onChange={(e) => set('site_new_party_member_cap', Number(e.target.value))} style={{ width: 80 }} aria-label="Default people allowed" /></label></div>
+        <div style={row}><label>Number of finalists{' '}<input type="number" min="1" max="1000" value={draft.site_new_party_finalist_count} onChange={(e) => set('site_new_party_finalist_count', Number(e.target.value))} style={{ width: 80 }} aria-label="Default number of finalists" /></label></div>
+        <div style={row}><label><input type="checkbox" checked={draft.site_new_party_watch_time} onChange={(e) => set('site_new_party_watch_time', e.target.checked)} /> Show the watch time left</label></div>
+
+        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 12 }}>Adding a person</div>
+        <div style={row}>
+          <label>In the main contest, tick first{' '}
+            <select value={draft.site_first_role_main} onChange={(e) => set('site_first_role_main', e.target.value)}><option value="reviewer">Reviewer</option><option value="judge">Judge</option></select>
+          </label>
+        </div>
+        <div style={row}>
+          <label>In a watch party, tick first{' '}
+            <select value={draft.site_first_role_party} onChange={(e) => set('site_first_role_party', e.target.value)}>
+              <option value="reviewer">Reviewer</option><option value="participant">Participant</option><option value="judge">Judge</option><option value="host">Host</option>
+            </select>
+          </label>
+        </div>
+        <div style={row}>
+          <label>What happens when you add someone{' '}
+            <select value={draft.site_add_action} onChange={(e) => set('site_add_action', e.target.value)}>
+              <option value="nothing">just add the account</option><option value="email">email them a sign-in link</option><option value="show_link">show me a link to pass on</option>
+            </select>
+          </label>
+        </div>
+
+        <div style={{ fontWeight: 600, fontSize: 13, marginTop: 12 }}>Importing films</div>
+        <div style={row}><label><input type="checkbox" checked={draft.site_import_lookup} onChange={(e) => set('site_import_lookup', e.target.checked)} /> Look up missing titles and running times after an import</label></div>
+        {saveRow('defaults', DEFAULT_KEYS, 'the defaults')}
+      </div>
+    </>
   )
 }
 
@@ -718,6 +909,7 @@ const ACTION_WORDS = {
   party_reopened: 'Reopened a party', party_deleted: 'Deleted a party', member_added: 'Added a member', member_roles_set: 'Changed a member\'s roles',
   member_removed: 'Removed a member', emails_sent: 'Sent emails', settings_changed: 'Changed settings', films_handed_out: 'Handed out the films',
   hand_out_reset: 'Reset the hand-out', film_assigned: 'Gave someone a film', film_unassigned: 'Took a film off someone', finalists_confirmed: 'Confirmed the finalists',
+  site_settings_changed: 'Changed the site settings', film_check_started: 'Checked the films with archive.org', films_handed_out_to_more: 'Handed the films out to more reviewers',
   finalists_edited: 'Edited the finalists', finalists_given_to_judges: 'Gave the finalists to the judges', finalists_cleared: 'Cleared the finalists',
 }
 const describeAction = (a) => ACTION_WORDS[a] || a.replace(/_/g, ' ')
@@ -778,6 +970,72 @@ export function ActivityTab({ apiJson }) {
         {entries ? <span>{entries.length} of {total}</span> : null}
         {retention ? <span>Entries are kept for about {Math.round(retention / 30)} months. Links, passwords and comments are never recorded.</span> : null}
       </div>
+    </div>
+  )
+}
+
+
+// ---------------------------------------------------------------------------
+// Films: which films can archive.org actually play?
+// ---------------------------------------------------------------------------
+
+const CHECK_WORDS = {
+  missing: 'not on archive.org (removed, or the link is wrong)',
+  dark: 'hidden by archive.org',
+  restricted: 'only for signed-in or borrowing visitors',
+  no_video: 'no video file',
+  unreachable: "archive.org couldn't be asked: check again",
+}
+
+export function FilmCheck({ apiJson, jobStatus, onStart }) {
+  const [result, setResult] = useState(null)
+  const [msg, setMsg] = useState('')
+  const running = jobStatus?.state === 'running'
+  async function load() { const { ok, data } = await apiJson('/api/admin/films/check'); if (ok) setResult(data) }
+  useEffect(() => { load() }, [])
+  // when a check we started finishes, show what it found
+  const watching = useRef(false)
+  useEffect(() => {
+    if (running && jobStatus.kind === 'check') watching.current = true
+    else if (!running && watching.current) { watching.current = false; load() }
+  }, [running])
+  async function start(onlyUnchecked) {
+    setMsg('')
+    const { ok, data } = await apiJson('/api/admin/films/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ only_unchecked: onlyUnchecked }) })
+    if (!ok) setMsg(`Error: ${data?.error || 'Could not start the check'}`)
+    await onStart()
+  }
+  if (!result) return null
+  const c = result.counts || {}
+  const total = Object.values(c).reduce((a, b) => a + b, 0)
+  const unchecked = c.unchecked || 0
+  return (
+    <div style={{ fontSize: 14, border: '1px solid var(--border)', borderRadius: 8, padding: 12 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <strong>Can archive.org play the films?</strong>
+        <button onClick={() => start(false)} disabled={running} title="Asks archive.org about every film">Check the films with archive.org</button>
+        {unchecked > 0 && unchecked < total && <button onClick={() => start(true)} disabled={running}>Check only the {unchecked} not checked yet</button>}
+      </div>
+      {msg && <div style={{ fontSize: 13, color: msgColor(msg), marginTop: 6 }}>{msg}</div>}
+      {result.last_checked_at ? (
+        <div style={{ marginTop: 6, fontSize: 13, color: 'var(--muted)' }}>
+          Last checked {new Date(`${result.last_checked_at.replace(' ', 'T')}Z`).toLocaleString()}: <strong>{c.ok || 0}</strong> of {total} can be played
+          {result.problems.length ? <>, <strong>{result.problems.length}</strong> cannot.</> : '.'}{unchecked > 0 && ` ${unchecked} not checked yet.`}
+        </div>
+      ) : <div style={{ marginTop: 6, fontSize: 13, color: 'var(--muted)' }}>Not checked yet. Reviewers see a clear message instead of an empty player for any film on this list, and can still score it.</div>}
+      {result.problems.length > 0 && (
+        <table className="grid-table" style={{ marginTop: 8, fontSize: 13, tableLayout: 'auto' }}>
+          <thead><tr><th>film</th><th>what archive.org says</th></tr></thead>
+          <tbody>
+            {result.problems.map((p) => (
+              <tr key={p.identifier}>
+                <td><a href={`https://archive.org/details/${encodeURIComponent(p.identifier)}`} target="_blank" rel="noreferrer">{p.title || p.identifier}</a> <span style={{ color: 'var(--muted)' }}>({p.identifier})</span></td>
+                <td>{CHECK_WORDS[p.status] || p.status}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   )
 }

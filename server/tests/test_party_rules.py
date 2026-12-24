@@ -166,14 +166,15 @@ def test_bad_reviews_per_film_are_refused(app, value):
     assert host.get(f"{base(pid)}/admin/settings").get_json()["reviews_per_film"] == 2
 
 
-def test_the_main_contest_stays_at_two_reviewers_with_judging_on(app):
+def test_the_main_contest_always_has_judging_and_starts_at_two_reviewers(app):
     admin, _ = make_user(app, "site@example.org", ["admin"])
     assert admin.put("/api/admin/settings", json={"reviews_per_film": 2, "judging_enabled": True}).status_code == 200
-    for body in ({"reviews_per_film": 3}, {"reviews_per_film": "everyone"}, {"judging_enabled": False}):
-        r = admin.put("/api/admin/settings", json=body)
-        assert r.status_code == 400 and "main contest" in r.get_json()["error"].lower(), body
+    r = admin.put("/api/admin/settings", json={"judging_enabled": False})
+    assert r.status_code == 400 and "main contest" in r.get_json()["error"].lower()
     assert admin.get("/api/admin/settings").get_json() == {"finalist_count": 20, "watch_time_enabled": True,
-                                                            "reviews_per_film": 2, "judging_enabled": True}
+                                                            "reviews_per_film": 2, "judging_enabled": True,
+                                                            "participants_start_with_film": False, "film_scope": "all"}
+    # (the number of reviewers per film is a setting like in any other place now: see test_change_set_5.py)
 
 
 def test_each_party_has_its_own_settings(app):
@@ -249,7 +250,7 @@ def test_the_judges_results_of_a_party_count_only_its_judges_on_its_finalists(ap
 
 def judging_off(app, **kw):
     pid, host, revs, jud = party_with(app, **kw)
-    assert host.put(f"{base(pid)}/admin/settings", json={"judging_enabled": False}).get_json()["judging_enabled"] is False
+    assert host.put(f"{base(pid)}/admin/settings", json={"judging_enabled": False, "confirm_remove_judges": True}).get_json()["judging_enabled"] is False
     return pid, host, revs, jud
 
 
@@ -276,7 +277,7 @@ def test_with_judging_off_every_finalist_and_judging_route_says_so(app):
 
 def test_with_judging_off_no_judges_emails_exist_and_my_ranked_films_has_one_block(mailed_party):
     app, fake, pid, host, revs, jud = mailed_party
-    host.put(f"{base(pid)}/admin/settings", json={"judging_enabled": False})
+    host.put(f"{base(pid)}/admin/settings", json={"judging_enabled": False, "confirm_remove_judges": True})
     kinds = host.get(f"{base(pid)}/admin/notifications").get_json()["kinds"]
     assert sorted(kinds) == ["all_reviewed", "restored", "reviewers_ready"]
     for kind in ("judges_ready", "judges_done"):
@@ -285,8 +286,8 @@ def test_with_judging_off_no_judges_emails_exist_and_my_ranked_films_has_one_blo
     host.post(f"{base(pid)}/admin/distribute")
     rate_everything(pid, revs)
     assert [b["round"] for b in revs[0][0].get(f"{base(pid)}/me/results").get_json()["rounds"]] == ["reviewers"]
-    assert jud[0][0].get(f"{base(pid)}/me/films").get_json()["films"] == []            # the judge is kept but holds nothing (D8)
-    assert app.repos["memberships"].roles(pid, jud[0][1]) == ["judge"]
+    assert jud[0][0].get(f"{base(pid)}/me/films").status_code == 404                   # a judge whose only role was judge has left the party
+    assert app.repos["memberships"].roles(pid, jud[0][1]) == []
 
 
 def test_switching_judging_off_is_refused_once_there_are_finalists_and_switching_on_is_always_allowed(app):
@@ -296,7 +297,8 @@ def test_switching_judging_off_is_refused_once_there_are_finalists_and_switching
     assert r.status_code == 409 and r.get_json()["code"] == "finalists_exist"
     assert host.get(f"{base(pid)}/admin/settings").get_json()["judging_enabled"] is True
     host.delete(f"{base(pid)}/admin/judges-pool")                                              # clear them first, as today
-    assert host.put(f"{base(pid)}/admin/settings", json={"judging_enabled": False}).status_code == 200
+    assert host.put(f"{base(pid)}/admin/settings", json={"judging_enabled": False}).status_code == 409   # the judges would leave: asks first
+    assert host.put(f"{base(pid)}/admin/settings", json={"judging_enabled": False, "confirm_remove_judges": True}).status_code == 200
     assert host.put(f"{base(pid)}/admin/settings", json={"judging_enabled": True}).status_code == 200
     assert host.put(f"{base(pid)}/admin/settings", json={"judging_enabled": "no"}).status_code == 400
 

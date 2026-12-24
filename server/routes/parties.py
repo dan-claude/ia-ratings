@@ -44,20 +44,22 @@ def _body() -> dict:
 @site
 def list_parties():
     """Every place (the main contest first) with its people, films handed out and ratings."""
-    return jsonify({"parties": _svc().list_all()})
+    return jsonify({"parties": _svc().list_all(), "defaults": _svc().new_party_defaults()})
 
 
 @parties_bp.post("/api/parties")
 @site
-@audited("party_created", target=lambda kw, b, o: ((o or {}).get("party") or {}).get("name"), detail=lambda kw, b, o: {"host": (b or {}).get("host_email"), "cap": (b or {}).get("member_cap"), "judging": (b or {}).get("judging_enabled")})
+@audited("party_created", target=lambda kw, b, o: ((o or {}).get("party") or {}).get("name"), detail=lambda kw, b, o: {"host": (b or {}).get("host_email"), "cap": (b or {}).get("member_cap"), "judging": (b or {}).get("judging_enabled"), "films": (b or {}).get("film_scope")})
 def create_party():
-    """Add a watch party: `{"name", "event_date"?, "host_email"?, "member_cap"?, "judging_enabled"?}`. The host's account
+    """Add a watch party: `{"name", "event_date"?, "host_email"?, "member_cap"?, "judging_enabled"?, "film_scope"?}`
+    (`film_scope` "all" or "finalists": a party made after the main contest chose its finalists rates only those by default, with no
+    judging round of its own; the starting values come from the Defaults in the site settings). The host's account
     is created if there is none; **nothing is emailed** (use the people routes' email-link to send them a link).
     400 bad input, 409 `name_taken`."""
     data = _body()
     try:
         result = _svc().create(data.get("name"), data.get("event_date"), data.get("host_email"),
-                               data.get("member_cap"), data.get("judging_enabled"))
+                               data.get("member_cap"), data.get("judging_enabled"), data.get("film_scope"))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except PartyError as exc:
@@ -149,8 +151,10 @@ def list_members(party_id: int):
     sent = current_app.services["notifications"].for_party(party_id).by_user()
     for m in data["members"]:
         e = emailed.get(m["id"])
-        m["email_link"] = None if not e else {"state": e["state"], "sent_at": to_iso(e["sent_at"])}
+        m["email_link"] = None if not e else {"state": e["state"], "sent_at": to_iso(e["sent_at"]), "reusable": e["reusable"],
+                                              "use_count": e["use_count"], "expires_at": to_iso(e["expires_at"])}
         m["emails"] = sent.get(m["id"], [])
+    data["defaults"] = {"first_role": current_app.services["site_settings"].get()["site_first_role_party"]}     # what the Add person form ticks first
     return jsonify(data)
 
 

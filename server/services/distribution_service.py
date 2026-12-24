@@ -3,10 +3,10 @@ from typing import Optional
 
 from ..repositories.assignment_repo import ROUNDS, AssignmentRepository
 from ..repositories.film_repo import FilmRepository
-from ..repositories.membership_repo import PartyMembers
+from ..repositories.membership_repo import RATING_ROLES, REVIEWING_ROLES, PartyMembers
 from ..repositories.party_repo import MAIN_PARTY_ID
 from ..repositories.user_repo import UserRepository
-from .settings_service import EVERYONE, SettingsService
+from .settings_service import EVERYONE, MAX_REVIEWS_PER_FILM, SettingsService
 
 # The main contest gives every film to this many different reviewers (a watch party's host chooses its own number,
 # or "everyone": see SettingsService.reviews_per_film).
@@ -40,11 +40,12 @@ class DistributionService:
         """How many reviews make a film "fully reviewed" here: the number fixed when the films were handed out; before
         that, the setting (and for "everyone", how many reviewers there are now, at least 1)."""
         fixed = self.settings.reviews_needed()
-        if fixed is not None and self.assignments.count() > 0:
-            return fixed
+        if self.assignments.count() > 0:
+            # (films handed out before this number was stored were handed to 2 reviewers each, the only way it used to be done)
+            return fixed if fixed is not None else REVIEWS_PER_FILM
         wanted = self.settings.reviews_per_film()
         if wanted == EVERYONE:
-            return max(1, len(self.members.user_ids_with_role("reviewer")))
+            return max(1, len(self.members.user_ids_with_role(*REVIEWING_ROLES)))
         return int(wanted)
 
     # -- distribute / reset --------------------------------------------------
@@ -59,10 +60,18 @@ class DistributionService:
         if self.assignments.count() > 0:
             raise DistributionError("already_distributed",
                                     "Films have already been handed out. Reset the distribution first to run it again.")
+        if self.settings.film_scope() == "finalists":
+            # Only the main contest's finalists, as they are right now: remember exactly which films, so the place keeps them
+            # even if the main contest's finalists change later.
+            chosen = self.films.main_finalist_ids()
+            if not chosen:
+                raise DistributionError("no_finalists_yet", "This party rates only the main contest's finalists, and the main contest has not "
+                                                            "chosen its finalists yet. Wait for them, or change the party's films to all films.")
+            self.settings.set_scope_film_ids(chosen)
         films = self.films.list_all()
         if not films:
             raise DistributionError("no_films", "There are no films to hand out. Import the spreadsheet first.")
-        reviewers = self.members.user_ids_with_role("reviewer")
+        reviewers = self.members.user_ids_with_role(*REVIEWING_ROLES)
         wanted = self.settings.reviews_per_film()
         needed = len(reviewers) if wanted == EVERYONE else int(wanted)
         if not reviewers or len(reviewers) < needed:
@@ -90,9 +99,54 @@ class DistributionService:
             "per_reviewer": {"min": min(load.values()), "max": max(load.values())},
         }
 
+    def top_up(self, wanted) -> dict:
+        """Give every film to more reviewers (a number higher than now, or "everyone"), until the finalists are chosen.
+        Each film goes to the reviewers who don't hold it yet and have the fewest films, ties broken at random. Nothing is
+        taken away and nobody is emailed. Afterwards `wanted` is what every film needs and what the setting says."""
+        if self.assignments.count() == 0:
+            raise DistributionError("not_distributed", "The films haven't been handed out yet. Hand them out first.")
+        if self.films.count_in_judges_pool() > 0:
+            raise DistributionError("finalists_exist", "The finalists have been chosen, so reviewing is closed and no more "
+                                                       "reviewers can be added. Clear the finalists first.")
+        reviewers = self.members.user_ids_with_role(*REVIEWING_ROLES)
+        if wanted != EVERYONE and (isinstance(wanted, bool) or not isinstance(wanted, int) or not 1 <= wanted <= MAX_REVIEWS_PER_FILM):
+            raise ValueError(f'The number of reviewers must be a whole number from 1 to {MAX_REVIEWS_PER_FILM}, or "{EVERYONE}"')
+        needed = len(reviewers) if wanted == EVERYONE else int(wanted)
+        current = self.reviews_needed()
+        if needed < len(reviewers) and needed <= current:
+            raise DistributionError("not_more", f"Every film already goes to {current} reviewers. Choose a higher number.")
+        if needed > len(reviewers):
+            raise DistributionError("too_few_reviewers", f"Every film would need {needed} different reviewers, but only "
+                                                         f"{len(reviewers)} {'has' if len(reviewers) == 1 else 'have'} the reviewer role.")
+        holders: dict[int, set[int]] = {}
+        load = {uid: 0 for uid in reviewers}
+        for r in self.assignments.list_with_people():
+            if r["round"] != "reviewers":
+                continue
+            holders.setdefault(int(r["film_id"]), set()).add(int(r["user_id"]))
+            if int(r["user_id"]) in load:
+                load[int(r["user_id"])] += 1
+        pairs: list[tuple[int, int]] = []
+        order = list(self.films.list_all())
+        self.rng.shuffle(order)
+        for film in order:
+            fid = int(film["id"])
+            missing = needed - len(holders.get(fid, set()))
+            if missing <= 0:
+                continue
+            candidates = sorted((u for u in reviewers if u not in holders.get(fid, set())), key=lambda u: (load[u], self.rng.random()))
+            for uid in candidates[:missing]:
+                pairs.append((uid, fid))
+                load[uid] += 1
+        added = self.assignments.add_many(pairs)
+        self.settings.set_reviews_needed(max(needed, current))
+        self.settings.update({"reviews_per_film": wanted})
+        return {"reviews_per_film": needed, "added": added, "films": len(order), "reviewers": len(reviewers)}
+
     def reset(self) -> dict:
         deleted = self.assignments.reset_all()
         self.settings.set_reviews_needed(None)
+        self.settings.set_scope_film_ids(None)          # a place that rates the finalists follows the main contest's list again
         return deleted
 
     # -- hand assignment -----------------------------------------------------
@@ -107,8 +161,8 @@ class DistributionService:
         if not film:
             raise LookupError("Film not found")
         roles = set(self.members.roles(user_id))
-        if not roles & {"reviewer", "judge"}:
-            raise ValueError("Only reviewers and judges can be given films")
+        if not roles & set(RATING_ROLES):
+            raise ValueError("Only reviewers, participants and judges can be given films")
         # A pool film given to a judge belongs to the judges' round; anything else to the reviewers'.
         round_ = "judges" if film["in_judges_pool"] and "judge" in roles else "reviewers"
         return self.assignments.add(user_id, int(film["id"]), round_)
@@ -160,15 +214,16 @@ class DistributionService:
 
         people = []
         role_names = {m["id"]: m["roles"] for m in self.members.members()}
-        for u in self.users.list_all():
+        for u in self.users.list_all(include_archived=True):             # (a removed person's ratings are still part of the totals)
             roles = role_names.get(int(u["id"]), [])
             if self.members.party_id == MAIN_PARTY_ID and u["is_admin"]:
                 roles = ["admin", *roles]           # (the main contest is run by the site admins)
             counts = per_user.get(int(u["id"]))
-            if not (set(roles) & {"reviewer", "judge"}) and not counts:
+            if not (set(roles) & set(RATING_ROLES)) and not counts:
                 continue
             c = counts or {"assigned": 0, "seen": 0, "rated": 0}
-            people.append({"id": int(u["id"]), "email": u["email"], "roles": roles, **c, "total": sum(c.values())})
+            people.append({"id": int(u["id"]), "email": u["email"], "roles": roles, **c, "total": sum(c.values()),
+                           **({"removed": True} if u["archived_at"] else {})})
 
         return {
             "overall": {

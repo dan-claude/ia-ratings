@@ -5,10 +5,10 @@ from typing import Callable, Optional
 from ..repositories.assignment_repo import ROUNDS, AssignmentRepository
 from ..repositories.film_repo import FilmRepository
 from ..repositories.honorable_mention_repo import HonorableMentionRepository
-from ..repositories.membership_repo import PartyMembers
+from ..repositories.membership_repo import REVIEWING_ROLES, PartyMembers
 from .csv_utils import csv_safe
 
-ROUND_ROLE = {"reviewers": "reviewer", "judges": "judge"}
+ROUND_ROLE = {"reviewers": REVIEWING_ROLES, "judges": ("judge",)}
 
 
 class MentionLocked(Exception):
@@ -94,7 +94,7 @@ class HonorableMentionService:
         """Everyone's picks in a round, ranked by how many people picked each film (equal counts share a rank, alphabetical
         within it), plus the people who haven't picked. Only people who hold the role for the round are counted."""
         self._check_round(round)
-        people = {int(u["id"]): u["email"] for u in self.members.users_with_role(ROUND_ROLE[round])}
+        people = {int(u["id"]): u["email"] for u in self.members.users_with_role(*ROUND_ROLE[round])}
         films: dict[int, dict] = {}
         picked: set[int] = set()
         for r in self.mentions.list_round(round):
@@ -119,7 +119,7 @@ class HonorableMentionService:
     def report_csv(self, round: Optional[str]) -> str:
         """One row per pick: film, creator, the person, the round."""
         self._check_round(round)
-        people = {int(u["id"]) for u in self.members.users_with_role(ROUND_ROLE[round])}
+        people = {int(u["id"]) for u in self.members.users_with_role(*ROUND_ROLE[round])}
         out = StringIO()
         w = csv.writer(out)
         w.writerow(["film", "creator", "identifier", "person", "round"])

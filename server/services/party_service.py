@@ -33,7 +33,8 @@ class PartyError(Exception):
 
 class PartyService:
     def __init__(self, parties: PartyRepository, memberships: MembershipRepository, users: UserRepository,
-                 registry: PartyRegistry):
+                 registry: PartyRegistry, site_settings=None):
+        self.site_settings = site_settings
         self.parties = parties
         self.memberships = memberships
         self.users = users
@@ -100,28 +101,52 @@ class PartyService:
         counts = self.parties.counts()
         return [self.describe(r, counts) for r in self.parties.list_all()]
 
-    def create(self, name, event_date=None, host_email=None, member_cap=None, judging_enabled=None) -> dict:
+    def create(self, name, event_date=None, host_email=None, member_cap=None, judging_enabled=None, film_scope=None) -> dict:
         """Add a watch party (open), optionally with its first host. ValueError for bad input; PartyError
         `name_taken`. Nothing is emailed here."""
         name = self._name(name)
         date = self._date(event_date)
-        cap = DEFAULT_MEMBER_CAP if member_cap is None else self._cap(member_cap)
+        defaults = self.site_settings.get() if self.site_settings else {}
+        cap = defaults.get("site_new_party_member_cap", DEFAULT_MEMBER_CAP) if member_cap is None else self._cap(member_cap)
         email = None if host_email in (None, "") else self._email(host_email)
         if judging_enabled is not None and not isinstance(judging_enabled, bool):
             raise ValueError("judging_enabled must be true or false")
+        if film_scope is not None and film_scope not in ("all", "finalists"):
+            raise ValueError('film_scope must be "all" or "finalists"')
         if self.parties.get_by_name(name):
             raise PartyError("name_taken", "There is a watch party with that name already.")
         try:
             pid = self.parties.create(name, date, cap)
         except sqlite3.IntegrityError:
             raise PartyError("name_taken", "There is a watch party with that name already.") from None
+        # a new party starts from the Defaults in the site settings (what is asked for here wins)
+        starting = {}
+        if defaults:
+            starting = {"reviews_per_film": defaults["site_new_party_reviews_per_film"], "finalist_count": defaults["site_new_party_finalist_count"],
+                        "watch_time_enabled": defaults["site_new_party_watch_time"], "judging_enabled": defaults["site_new_party_judging"]}
+        # Films: asked for, else only the main contest's finalists when it has chosen them already, else the site default.
+        scope = film_scope or ("finalists" if self.registry.main.films.count_in_judges_pool() > 0 else defaults.get("site_new_party_films", "all"))
+        starting["film_scope"] = scope
+        if scope == "finalists" and judging_enabled is None:
+            starting["judging_enabled"] = False             # the films were already chosen: no judging round of its own unless asked for
         if judging_enabled is not None:
-            self.registry.get(pid).settings.update({"judging_enabled": judging_enabled})
+            starting["judging_enabled"] = judging_enabled
+        if starting:
+            self.registry.get(pid).settings.update(starting)
         host = None
         if email:
             host = self._ensure_account(email)
             self.memberships.add_roles(pid, host, ["host"])
         return {"party": self.describe(self.parties.get(pid)), "host_user_id": host}
+
+    def new_party_defaults(self) -> dict:
+        """What the Create form starts with: the site Defaults, with the films set to the main contest's finalists when it has
+        already chosen them (and judging off for such a party)."""
+        d = self.site_settings.get() if self.site_settings else {}
+        has_finalists = self.registry.main.films.count_in_judges_pool() > 0
+        scope = "finalists" if has_finalists else d.get("site_new_party_films", "all")
+        return {"film_scope": scope, "main_has_finalists": has_finalists, "member_cap": d.get("site_new_party_member_cap", DEFAULT_MEMBER_CAP),
+                "judging_enabled": False if scope == "finalists" else d.get("site_new_party_judging", True)}
 
     def update(self, party_id: int, data: dict) -> dict:
         """Rename, change the date label or the member cap (site admin). ValueError for bad input."""
@@ -166,6 +191,8 @@ class PartyService:
         isn't one."""
         row = self.users.get_by_email(email)
         if row:
+            if row["archived_at"]:
+                raise ValueError("That address can't be added here. Ask the site admin.")      # (a removed person: only the site admin brings them back)
             return int(row["id"])
         try:
             return self.users.create_user(email, [])
@@ -178,8 +205,38 @@ class PartyService:
             raise ValueError("roles must be a list of role names")
         roles = MembershipRepository.check_roles(value)
         if not roles:
-            raise ValueError("Give at least one role (host, reviewer or judge)")
+            raise ValueError("Give at least one role (host, reviewer, participant or judge)")
         return roles
+
+    def judging_on(self, party_id: int) -> bool:
+        return bool(self.registry.get(party_id).settings.get()["judging_enabled"])
+
+    def _no_judges_without_judging(self, party_id: int, roles: list[str]) -> None:
+        if "judge" in roles and not self.judging_on(party_id):
+            raise ValueError("This party has no judging round, so nobody can be a judge in it. Switch judging on in Settings first.")
+
+    def judges_who_would_go(self, party_id: int) -> dict:
+        """Who holds the judge role here: `leaving` (it is their only role, so they would leave the party) and `keeping` (they
+        keep another role and only lose this one), as email addresses."""
+        leaving, keeping = [], []
+        for m in self.memberships.members(party_id):
+            if "judge" not in m["roles"]:
+                continue
+            (keeping if set(m["roles"]) - {"judge"} else leaving).append(m["email"])
+        return {"leaving": leaving, "keeping": keeping}
+
+    def drop_judge_role(self, party_id: int) -> dict:
+        """Judging has been switched off: take the judge role from everyone here (someone with no other role leaves the party).
+        Their ratings stay. Returns what judges_who_would_go reported."""
+        gone = self.judges_who_would_go(party_id)
+        for m in self.memberships.members(party_id):
+            if "judge" in m["roles"]:
+                rest = [r for r in m["roles"] if r != "judge"]
+                if rest:
+                    self.memberships.set_roles(party_id, m["id"], rest)
+                else:
+                    self.memberships.remove_all(party_id, m["id"])
+        return gone
 
     def members(self, party_id: int) -> dict:
         row = self._watch_party(party_id)
@@ -193,6 +250,7 @@ class PartyService:
         row = self._watch_party(party_id)
         email = self._email(email)
         roles = self._roles(roles)
+        self._no_judges_without_judging(party_id, roles)
         existing = self.users.get_by_email(email)
         already = bool(existing) and self.memberships.is_member(party_id, int(existing["id"]))
         if not already and self.memberships.count_people(party_id) >= row["member_cap"]:
@@ -221,6 +279,8 @@ class PartyService:
     def set_member_roles(self, party_id: int, user_id: int, roles, by_site_admin: bool) -> dict:
         self._member(party_id, user_id)
         roles = self._roles(roles)
+        if "judge" not in self.memberships.roles(party_id, user_id):       # (keeping a role someone already holds is not new)
+            self._no_judges_without_judging(party_id, roles)
         self._keep_a_host(party_id, user_id, roles, by_site_admin)
         self.memberships.set_roles(party_id, user_id, roles)
         return {"user_id": user_id, "roles": self.memberships.roles(party_id, user_id)}

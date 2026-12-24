@@ -2,6 +2,7 @@ import json
 import re
 import sqlite3
 from datetime import datetime, timezone
+from typing import Optional
 from flask import Blueprint, jsonify, current_app, Response, session, request
 
 from ..access import fresh_login, site
@@ -137,16 +138,40 @@ def db_table(table: str):
 # User admin actions  (roles are changed with PUT .../roles; --make-admin / --revoke-admin in the CLI)
 # ---------------------------------------------------------------------------
 
+@admin_bp.get("/api/admin/site-settings")
+@site
+def site_settings_get():
+    """The site-wide settings: how emailed sign-in links work (`site_email_link_type` one_time | reusable,
+    `site_email_link_days` 1 to 7, `site_reusable_link_days` 1 to 7) and the Defaults that new things start from."""
+    return jsonify(current_app.services["site_settings"].get())
+
+
+@admin_bp.put("/api/admin/site-settings")
+@site
+@audited("site_settings_changed", detail=lambda kw, b, o: {"settings": sorted((b or {}).keys()) if isinstance(b, dict) else None})
+def site_settings_put():
+    """Change some site-wide settings (the rest stay). A change affects only what is made or sent afterwards. 400 for an
+    unknown setting or a bad value."""
+    try:
+        result = current_app.services["site_settings"].update(request.get_json(silent=True))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    current_app.logger.info("admin.site_settings.saved user_id=%s", session.get("user_id"))
+    return jsonify(result)
+
+
 @admin_bp.get("/api/admin/users")
 @site
 def list_users():
-    """Every user with their roles and the state of their sign-in link (none / active / expired)."""
-    users = current_app.services["links"].list_users()
+    """Every user with their roles and the state of their sign-in link (none / active / expired). People who were removed
+    but kept (they have ratings) are left out; `?removed=1` lists only them."""
+    users = current_app.services["links"].list_users(removed=request.args.get("removed") == "1")
     emailed = current_app.repos["email_tokens"].latest_states()
     sent = current_app.services["notifications"].for_party(MAIN_PARTY_ID).by_user()
     for u in users:
         e = emailed.get(u["id"])
-        u["email_link"] = None if not e else {"state": e["state"], "sent_at": to_iso(e["sent_at"])}
+        u["email_link"] = None if not e else {"state": e["state"], "sent_at": to_iso(e["sent_at"]), "reusable": e["reusable"],
+                                              "use_count": e["use_count"], "expires_at": to_iso(e["expires_at"])}
         u["emails"] = sent.get(u["id"], [])          # the automatic emails (films ready, ...) and how each went
     return jsonify(users)
 
@@ -178,34 +203,70 @@ def invite_user():
     if not isinstance(show_link, bool):
         return jsonify({"error": "show_link must be true or false"}), 400
     emails = current_app.services["email_links"]
+    old = current_app.repos["users"].get_by_email(email)
+    restoring = bool(old and old["archived_at"])
+    if restoring and data.get("restore") is not True:
+        return jsonify({"error": "This address belongs to a person who was removed (their ratings were kept). Add them back to bring the same account back.",
+                        "code": "archived_person", "email": old["email"], "archived_at": to_iso(old["archived_at"])}), 409
     if show_link and "admin" in roles and emails.status(dev_url())["configured"] and not current_app.config.get("DEV_MODE") \
             and not current_app.config.get("ALLOW_ADMIN_REUSABLE_LINKS"):
         return jsonify({"error": "Reusable links are not issued for administrators while email is set up: tick \"email a one-time link\" instead.",
                         "code": "admin_needs_email_link"}), 409
+    try:
+        override = link_override(data)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
     if send_email:
         try:
             emails.ensure_ready(dev_url())    # refuse before creating anyone if sending can't work
         except EmailNotConfigured as exc:
             return jsonify({"error": str(exc), "code": "email_not_configured"}), 409
     try:
-        res = current_app.services["links"].invite(
-            email, list(dict.fromkeys(roles)), data.get("expires_at"), issue_link=show_link)
+        if restoring:
+            # the same account comes back, with its ratings; it holds exactly the roles asked for
+            wanted = list(dict.fromkeys(roles))
+            current_app.services["links"].link_expiry_check(data.get("expires_at"), show_link)
+            current_app.repos["users"].unarchive(int(old["id"]))
+            current_app.repos["users"].set_roles(int(old["id"]), wanted)
+            link = current_app.services["links"].reissue(int(old["id"]), data.get("expires_at")) if show_link else None
+            res = {"user_id": int(old["id"]), "email": old["email"], "roles": wanted, "link": link, "restored": True}
+        else:
+            res = current_app.services["links"].invite(
+                email, list(dict.fromkeys(roles)), data.get("expires_at"), issue_link=show_link)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except KeyError as exc:
         return jsonify({"error": exc.args[0]}), 409
     current_app.logger.info("admin.invite user_id=%s invited=%s emailed=%s link=%s", session.get("user_id"), res["user_id"], send_email, show_link)
-    body = {"ok": True, "user": {"id": res["user_id"], "email": res["email"], "roles": res["roles"]}, "link": res["link"]}
+    body = {"ok": True, "user": {"id": res["user_id"], "email": res["email"], "roles": res["roles"]}, "link": res["link"], "restored": bool(res.get("restored"))}
     if send_email:
-        body["email"] = {k: v for k, v in _send_link(res["user_id"], "invite").items() if k != "status"}
+        body["email"] = {k: v for k, v in _send_link(res["user_id"], "invite", override).items() if k != "status"}
     return jsonify(body), 201
 
 
-def _send_link(user_id: int, kind: str) -> dict:
-    """Email a one-time link and describe the outcome: {"sent": true, ...} or {"sent": false, "error"}
-    (plus "status", the HTTP status a route should use for it)."""
+def link_override(data) -> Optional[dict]:
+    """What the admin picked for one send (`link_type`: one_time | reusable, `link_days`: 1 to 7), else None (the site
+    settings decide). ValueError for a bad value."""
+    if not isinstance(data, dict) or (data.get("link_type") is None and data.get("link_days") is None):
+        return None
+    out = {}
+    if data.get("link_type") is not None:
+        if data["link_type"] not in ("one_time", "reusable"):
+            raise ValueError("link_type must be one_time or reusable")
+        out["reusable"] = data["link_type"] == "reusable"
+    if data.get("link_days") is not None:
+        days = data["link_days"]
+        if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 7:
+            raise ValueError("link_days must be a whole number from 1 to 7")
+        out["days"] = days
+    return out
+
+
+def _send_link(user_id: int, kind: str, override: Optional[dict] = None) -> dict:
+    """Email a sign-in link (one-time or reusable, as the site settings or `override` say) and describe the outcome:
+    {"sent": true, ...} or {"sent": false, "error"} (plus "status", the HTTP status a route should use for it)."""
     try:
-        res = current_app.services["email_links"].send_link(user_id, kind, dev_url())
+        res = current_app.services["email_links"].send_link(user_id, kind, dev_url(), override=override)
     except (EmailNotConfigured, EmailThrottled, MailError) as exc:
         current_app.logger.info("admin.email_link.not_sent user_id=%s target=%s", session.get("user_id"), user_id)
         status = 409 if isinstance(exc, EmailNotConfigured) else 429 if isinstance(exc, EmailThrottled) else 502
@@ -214,15 +275,43 @@ def _send_link(user_id: int, kind: str) -> dict:
     return {"sent": True, **res}
 
 
+@admin_bp.delete("/api/admin/users/<int:user_id>")
+@site
+@fresh_login(15)
+@audited("person_removed", target=lambda kw, b, o: who(kw["user_id"]), detail=lambda kw, b, o: {"result": (o or {}).get("result")})
+def remove_person(user_id: int):
+    """Remove a person completely: their sign-ins, links and roles in every place end, and they are never emailed again.
+    With no films held or rated the account is deleted ("deleted"); otherwise it is kept but hidden and unable to sign in,
+    so the results do not change ("archived"; adding the same email address again brings the account back). Body
+    `{"confirm": "<their email address>"}`. Not yourself. 400 bad confirmation, 404 no such person, 409 you can't remove yourself."""
+    users = current_app.repos["users"]
+    row = users.get_by_id(user_id)
+    if not row or row["archived_at"]:
+        return jsonify({"error": "User not found"}), 404
+    if user_id == session.get("user_id"):
+        return jsonify({"error": "You can't remove yourself. Ask another administrator.", "code": "cannot_remove_self"}), 409
+    if (request.get_json(silent=True) or {}).get("confirm") != row["email"]:
+        return jsonify({"error": "Send the person's email address as \"confirm\" to remove them"}), 400
+    result = users.remove_everywhere(user_id)
+    current_app.logger.warning("admin.person.removed user_id=%s target=%s result=%s", session.get("user_id"), user_id, result)
+    return jsonify({"ok": True, "user_id": user_id, "result": result})
+
+
 @admin_bp.post("/api/admin/users/<int:user_id>/email-link")
 @site
 @audited("link_emailed", target=lambda kw, b, o: who(kw["user_id"]))
 def email_link(user_id: int):
-    """Email the person a fresh one-time link (valid 7 days, works once). Doesn't touch their
-    existing link or logins. 404 no such user, 409 email not set up, 429 too soon, 502 not sent."""
+    """Email the person a fresh sign-in link: one-time or reusable and for how many days (1 to 7) as the site
+    settings say, or as `{"link_type", "link_days"}` in the body say for this one send (administrators always get a
+    one-time link). Doesn't touch their existing link or logins. 400 bad choice, 404 no such user, 409 email not set up,
+    429 too soon, 502 not sent."""
     if not current_app.repos["users"].get_by_id(user_id):
         return jsonify({"error": "User not found"}), 404
-    res = _send_link(user_id, "link")
+    try:
+        override = link_override(request.get_json(silent=True))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    res = _send_link(user_id, "link", override)
     if res["sent"]:
         return jsonify({"ok": True, "user_id": user_id, **res})
     return jsonify({"error": res["error"]}), res["status"]
@@ -340,6 +429,7 @@ def cancel_login_link(user_id: int):
     """Cancel the user's link and end their current logins."""
     try:
         current_app.services["links"].cancel(user_id, _own_sid(user_id))
+        current_app.repos["email_tokens"].cancel_for_user(user_id)          # a reusable emailed link is ended too
     except LookupError as exc:
         return jsonify({"error": str(exc)}), 404
     current_app.logger.info("admin.login_link.cancelled user_id=%s target=%s", session.get("user_id"), user_id)
@@ -627,6 +717,28 @@ def look_up_lengths():
     if result["films"] and not result["started"]:
         return jsonify({"error": "Wait for the running background job to finish first"}), 409
     return jsonify({"ok": True, **result})
+
+
+@admin_bp.post("/api/admin/films/check")
+@site
+@audited("film_check_started")
+def check_films():
+    """Ask archive.org whether each film can be played (`{"only_unchecked": true}` for just the ones never checked), in
+    the background (status on `GET /api/admin/jobs/status`, `kind: "check"`). The verdict is kept on each film. 409 while
+    another background job runs."""
+    data = request.get_json(silent=True) or {}
+    result = current_app.services["import"].start_archive_check(bool(data.get("only_unchecked")))
+    if result["films"] and not result["started"]:
+        return jsonify({"error": "Wait for the running background job to finish first"}), 409
+    return jsonify({"ok": True, **result})
+
+
+@admin_bp.get("/api/admin/films/check")
+@site
+def film_check_result():
+    """What the last check found: `counts` per verdict (`ok`, `missing`, `dark`, `restricted`, `no_video`, `unreachable`,
+    `unchecked`), `last_checked_at` and `problems` (every film that can't be played, with its verdict)."""
+    return jsonify(current_app.repos["films"].archive_summary())
 
 
 # Everything that announces something the distribution made: forgotten when the database is emptied.

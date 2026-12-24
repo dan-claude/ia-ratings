@@ -120,23 +120,28 @@ class AssignmentRepository:
         )
         return int(row["n"]) if row else 0
 
-    def next_for_user(self, user_id: int, reviewing_open: bool = True) -> Optional[sqlite3.Row]:
+    def next_for_user(self, user_id: int, reviewing_open: bool = True, skip: Optional[tuple] = None) -> Optional[sqlite3.Row]:
         """The assignment to show next. The reviewers' round comes before the judges' round; within a
         round, one the person opened but did not finish (oldest first), otherwise a random one that
         has not been opened yet. None when nothing is left. With `reviewing_open=False` (the judges'
-        pool has been chosen) the reviewing round is closed, so its unrated films are skipped."""
-        return self.db.fetchone(
-            """
+        pool has been chosen) the reviewing round is closed, so its unrated films are skipped. `skip` is a (film id, round)
+        the person has just moved past: it is left out unless nothing else is left."""
+        sql = """
             SELECT f.id AS film_id, a.status, a.round
             FROM assignments a
             JOIN films f ON f.id = a.film_id
             WHERE a.party_id = ? AND a.user_id = ? AND a.status IN ('assigned', 'seen')
               AND (? OR a.round = 'judges')
+              {extra}
             ORDER BY (a.round = 'judges') ASC, (a.status = 'seen') DESC, a.seen_at ASC, RANDOM()
             LIMIT 1
-            """,
-            (self.party_id, int(user_id), 1 if reviewing_open else 0),
-        )
+            """
+        params = (self.party_id, int(user_id), 1 if reviewing_open else 0)
+        if skip:
+            found = self.db.fetchone(sql.format(extra="AND NOT (a.film_id = ? AND a.round = ?)"), (*params, int(skip[0]), skip[1]))
+            if found:
+                return found
+        return self.db.fetchone(sql.format(extra=""), params)
 
     def mark_seen(self, user_id: int, film_id: int, round: str) -> None:
         """First time a person opens a film in a round: assigned -> seen. Does nothing otherwise."""

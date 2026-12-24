@@ -14,15 +14,16 @@ route and fails if one has no class, so a new route can't be added without decid
 "The place" is the party in the URL (`/api/parties/<id>/...`), or the main contest (party 1) for the old addresses
 (`/api/...`). Someone who doesn't belong to a place gets **404** for it (so they can't tell which watch parties exist),
 a member who isn't its host gets 403 on host routes, and a closed place refuses every change with 409 `party_closed`
-(it can still be read and downloaded). Anyone may open the main contest's member routes: the rating service itself says
-"no role" to someone who holds none, as it always did.
+(it can still be read and downloaded). The main contest is a place like any other: someone who holds no role in it (a person
+who only belongs to watch parties, or has no role anywhere) gets the same 404 for its routes, so a watch-party guest never
+reaches the main contest's films or progress.
 """
 from functools import wraps
 
 from flask import current_app, g, jsonify, request, session
 
 from .auth_session import current_user_id
-from .repositories.party_repo import MAIN_PARTY_ID
+from .repositories.party_repo import MAIN_PARTY_ID  # noqa: F401  (place_id() default)
 
 PUBLIC, SIGNED_IN, MEMBER, HOST, SITE = "public", "signed_in", "member", "host", "site"
 CLASSES = (PUBLIC, SIGNED_IN, MEMBER, HOST, SITE)
@@ -51,7 +52,7 @@ def enter(level: str):
     if not uid:
         return _refuse(401, "Not logged in")
     user = current_app.repos["users"].get_by_id(uid)
-    if not user:
+    if not user or user["archived_at"]:
         return _refuse(401, "Not logged in")
     g.user_id, g.user, g.is_site_admin = uid, user, bool(user["is_admin"])
     if level == SIGNED_IN:
@@ -64,8 +65,8 @@ def enter(level: str):
     if party is None:
         return _refuse(404, "Not found")
     roles = current_app.repos["memberships"].roles(party_id, uid)
-    if not (g.is_site_admin or roles or party_id == MAIN_PARTY_ID):
-        return _refuse(404, "Not found")          # not theirs: indistinguishable from a party that doesn't exist
+    if not (g.is_site_admin or roles):
+        return _refuse(404, "Not found")          # not theirs (the main contest included): indistinguishable from a party that doesn't exist
     if level == HOST and not (g.is_site_admin or "host" in roles):
         return _refuse(403, "Forbidden")
     g.party, g.roles, g.ctx = party, roles, current_app.registry.get(party_id)

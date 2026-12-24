@@ -34,6 +34,10 @@ def _with_mention(film_payload: dict) -> dict:
     """Add what the rating screen needs for the honorable-mention button: is this film the caller's pick in this copy's
     round, what is their pick there, and is it locked."""
     film_payload["honorable_mention"] = ctx().mentions.for_film(g.user_id, film_payload["round"], film_payload["identifier"])
+    # A participant (a watch party's guest who scores what is shown on the big screen) gets a rating-first screen with a
+    # "Show the film" switch for the reviewing round; `showFilm` is the switch's starting state, which the host chooses.
+    film_payload["screen"] = ({"kind": "participant", "showFilm": bool(ctx().settings.get()["participants_start_with_film"])}
+                              if "participant" in g.roles and film_payload["round"] == "reviewers" else {"kind": "standard"})
     return film_payload
 
 
@@ -41,7 +45,8 @@ def _with_mention(film_payload: dict) -> dict:
 @member
 def next_film():
     try:
-        return jsonify(_with_mention(ctx().rating.get_next_film(g.user_id)))
+        # ?skip=<identifier>&round=<round>: the film they just moved past without rating (see RatingService.get_next_film)
+        return jsonify(_with_mention(ctx().rating.get_next_film(g.user_id, request.args.get("skip"), request.args.get("round"))))
     except NothingToRate as e:
         # Not an error as such: the person has no films, or has finished them all.
         return jsonify({"error": str(e), "code": e.code}), 404
@@ -211,13 +216,28 @@ def settings_put():
     contest's reviews per film and judging round can't be changed). A watch party's judging round can't be switched off
     once it has finalists (409 `finalists_exist`: clear them first) or while films are being judged."""
     data = request.get_json(silent=True)
+    if (isinstance(data, dict) and ctx().assignments.count() > 0 and any(
+            k in data and data[k] != ctx().settings.get()[k] for k in ("reviews_per_film", "film_scope"))):
+        return jsonify({"error": "The films are handed out already, so this can't be changed. To raise the reviewers per film use \"Hand out to more "
+                                 "reviewers\"; for anything else reset the hand-out first.", "code": "handed_out"}), 409
+    confirmed = isinstance(data, dict) and data.pop("confirm_remove_judges", False) is True          # (not a setting: the host's "yes")
+    switching_off = (isinstance(data, dict) and data.get("judging_enabled") is False and place_id() != MAIN_PARTY_ID
+                     and ctx().settings.get()["judging_enabled"])
     if isinstance(data, dict) and data.get("judging_enabled") is False and ctx().films.count_in_judges_pool() > 0:
         return jsonify({"error": "There are finalists already. Clear them before switching the judging round off.",
                         "code": "finalists_exist"}), 409
+    parties = current_app.services["parties"]
+    if switching_off:
+        who = parties.judges_who_would_go(place_id())
+        if (who["leaving"] or who["keeping"]) and not confirmed:
+            return jsonify({"error": "Switching judging off removes the judge role from everyone who holds it here.",
+                            "code": "judges_would_leave", **who}), 409
     try:
         result = ctx().settings.update(data)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
+    if switching_off:
+        parties.drop_judge_role(place_id())
     current_app.logger.info("admin.settings.saved user_id=%s party_id=%s settings=%s", session.get("user_id"), place_id(), result)
     return jsonify(result)
 
@@ -248,6 +268,26 @@ def distribute():
     except DistributionError as exc:
         return jsonify({"error": str(exc), "code": exc.code}), 409
     current_app.logger.warning("admin.distribute user_id=%s result=%s", session.get("user_id"), result)
+    return jsonify({"ok": True, **result})
+
+
+@party_bp.post("/admin/distribute/more")
+@host
+@audited("films_handed_out_to_more", party=True, detail=lambda kw, b, o: {"reviews_per_film": (o or {}).get("reviews_per_film"), "added": (o or {}).get("added")})
+def distribute_more():
+    """Give every film to more reviewers: `{"reviews_per_film": 3}` (a number higher than now) or `"everyone"`. Only until the
+    finalists are chosen. Adds assignments (nobody loses a film, nobody is emailed) and makes that number what every film
+    needs. 400 bad number; 409 `not_distributed` / `finalists_exist` / `not_more` / `too_few_reviewers`."""
+    data = request.get_json(silent=True) or {}
+    try:
+        result = ctx().distribution.top_up(data.get("reviews_per_film"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except DistributionError as exc:
+        return jsonify({"error": str(exc), "code": exc.code}), 409
+    # films need more reviews now, so "every film is reviewed" is news again once they are in
+    current_app.services["notifications"].for_party(place_id()).reset(("all_reviewed",))
+    current_app.logger.warning("admin.distribute.more user_id=%s result=%s", session.get("user_id"), result)
     return jsonify({"ok": True, **result})
 
 

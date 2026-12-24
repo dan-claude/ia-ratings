@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { ActivityTab, BackupEmailCard, ClearPoolControl, DangerCard, NotificationPanel, OverviewTab, ResetAllControl, ResetDistributionControl, RestoreReport, SettingsTab } from './AdminExtras.jsx'
+import { ActivityTab, BackupEmailCard, ClearPoolControl, DangerCard, FilmCheck, NotificationPanel, OverviewTab, ResetAllControl, ResetDistributionControl, RestoreReport, SettingsTab } from './AdminExtras.jsx'
 import { JudgingResultsTab, ResultsTab } from './AdminResults.jsx'
 import { FinalistsChooser, JudgingProgress } from './AdminFinalists.jsx'
 import { PartyPeople, PlaceBanner, PlaceSwitcher, WatchPartiesTab } from './PartyAdmin.jsx'
@@ -63,6 +63,13 @@ const NOTIFICATION_LABEL = { reviewers_ready: 'Films ready', all_reviewed: 'All 
 function describeEmailLink(e) {
   if (!e) return ''
   const when = new Date(e.sent_at).toLocaleDateString()
+  if (e.reusable) {
+    const until = e.expires_at ? new Date(e.expires_at).toLocaleDateString() : ''
+    const uses = `used ${e.use_count} time${e.use_count === 1 ? '' : 's'}`
+    if (e.state === 'cancelled') return `emailed reusable link replaced by a newer one (sent ${when}, ${uses})`
+    if (e.state === 'expired') return `emailed reusable link expired ${until} (sent ${when}, ${uses})`
+    return `emailed reusable link, works until ${until} (sent ${when}, ${e.use_count ? uses : 'not used yet'})`
+  }
   if (e.state === 'used') return `emailed link used (sent ${when})`
   if (e.state === 'expired') return `emailed link expired unused (sent ${when})`
   return `emailed link sent ${when}, not used yet`
@@ -75,6 +82,11 @@ function describeEmailLink(e) {
 function describeJob(st) {
   if (!st) return ''
   const lengths = st.kind === 'lengths' || st.phase === 'lengths'        // looking up film running times, not titles
+  if (st.kind === 'check') {
+    if (st.state === 'running') return st.total ? `Checking the films with archive.org… ${st.done} of ${st.total}` : 'Checking the films with archive.org…'
+    if (st.state === 'done') return `Check finished ${new Date(st.finished_at * 1000).toLocaleString()} (${st.processed} films checked).`
+    if (st.state === 'error') return `The last check failed: ${st.error}`
+  }
   if (st.state === 'running') {
     const what = lengths ? 'film lengths' : 'film titles'
     return st.total ? `Looking up ${what} on archive.org… ${st.done} of ${st.total}` : `Looking up ${what} on archive.org…`
@@ -117,6 +129,8 @@ function ReviewsTab({ apiJson, onDataChanged }) {
   const [onlyNeeding, setOnlyNeeding] = useState(false)
   const [addChoice, setAddChoice] = useState({})       // film identifier -> user id chosen in its "add" select
   const [panelKey, setPanelKey] = useState(0)          // bumped after handing out, so the emails panel looks again
+  const [moreOpen, setMoreOpen] = useState(false)      // "Hand out to more reviewers" is open
+  const [moreChoice, setMoreChoice] = useState('')     // a number as text, or 'everyone'
 
   async function load() {
     setError('')
@@ -132,6 +146,17 @@ function ReviewsTab({ apiJson, onDataChanged }) {
     setBusy(false); setConfirmDistribute(false)
     if (!ok) { setMsg(`Error: ${d?.error || 'Could not hand out the films'}`); return }
     setMsg(`Handed out ${d.films} films to ${d.reviewers} reviewers (${d.assignments} reviews; each reviewer has ${d.per_reviewer.min === d.per_reviewer.max ? d.per_reviewer.min : `${d.per_reviewer.min}–${d.per_reviewer.max}`} films). Nobody has been emailed yet: use the button below when you are ready.`)
+    setPanelKey((k) => k + 1)
+    await load(); onDataChanged()
+  }
+
+  async function handOutMore(wanted) {
+    setBusy(true); setMsg('')
+    const { ok, data: d } = await apiJson('/api/admin/distribute/more', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reviews_per_film: wanted }) })
+    setBusy(false)
+    if (!ok) { setMsg(`Error: ${d?.error || 'Could not hand the films out to more reviewers'}`); return }
+    setMoreOpen(false); setMoreChoice('')
+    setMsg(`Every film now goes to ${d.reviews_per_film} reviewers: ${d.added} more reviews were handed out. Nobody has been emailed. People who were already emailed their films are not told about the extra ones: use "Send to everyone again" below if you want to.`)
     setPanelKey((k) => k + 1)
     await load(); onDataChanged()
   }
@@ -160,7 +185,8 @@ function ReviewsTab({ apiJson, onDataChanged }) {
   if (!data) return error ? <div style={{ color: 'var(--danger)' }}>{error}</div> : <p style={{ color: 'var(--muted)' }}>Loading…</p>
 
   const o = data.overall
-  const raters = data.people.filter((p) => p.roles.includes('reviewer') || p.roles.includes('judge'))
+  const isReviewing = (p) => p.roles.includes('reviewer') || p.roles.includes('participant')       // a participant is handed films like a reviewer
+  const raters = data.people.filter((p) => isReviewing(p) || p.roles.includes('judge'))
   const person = data.people.find((p) => p.id === openPerson)
   const personFilms = person
     ? data.films.flatMap((f) => f.assignees.filter((x) => x.user_id === person.id).map((a) => ({ f, a })))
@@ -191,14 +217,14 @@ function ReviewsTab({ apiJson, onDataChanged }) {
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, maxWidth: 700 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Hand out the films</div>
           <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
-            Gives every film to {o.reviews_per_film} different reviewers, chosen at random and spread evenly. It runs once; to run it again you must reset first.
+            Gives every film to {o.reviews_per_film} different reviewers, chosen at random and spread evenly (change the number under <a href={link('#/admin/settings')}>Settings</a>). It runs once; after that you can hand the films out to more reviewers, or reset to start over.
             Handing out does not email anyone: the reviewers are emailed with a separate button afterwards.
           </div>
           {!confirmDistribute ? (
             <button className="btn-primary" onClick={() => setConfirmDistribute(true)} disabled={o.films === 0}>Hand out the films…</button>
           ) : (
             <div>
-              <div style={{ fontSize: 13, marginBottom: 6 }}>Hand out {o.films} films to the {raters.filter((p) => p.roles.includes('reviewer')).length} reviewers now?</div>
+              <div style={{ fontSize: 13, marginBottom: 6 }}>Hand out {o.films} films to the {raters.filter(isReviewing).length} reviewers now?</div>
               <button className="btn-primary" onClick={distribute} disabled={busy}>{busy ? 'Working…' : 'Yes, hand them out'}</button>{' '}
               <button onClick={() => setConfirmDistribute(false)} disabled={busy}>Cancel</button>
             </div>
@@ -207,7 +233,37 @@ function ReviewsTab({ apiJson, onDataChanged }) {
       ) : (
         <div style={{ border: '1px solid var(--border)', borderRadius: 8, padding: 12, maxWidth: 700 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Films have been handed out</div>
-          <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>To start over, use <a href={link('#/admin/data')}>Reset distribution</a> under {place.isMain ? 'Exports and safety' : 'Exports'}.</div>
+          <div style={{ fontSize: 13, color: 'var(--muted-2)' }}>Every film goes to {o.reviews_per_film} reviewers. To start over, use <a href={link('#/admin/data')}>Reset distribution</a> under {place.isMain ? 'Exports and safety' : 'Exports'}.</div>
+          {!data.films.some((f) => f.in_judges_pool) && (() => {
+            const reviewerCount = raters.filter(isReviewing).length
+            const options = []
+            for (let n = o.reviews_per_film + 1; n <= reviewerCount; n++) options.push(n)
+            const wanted = moreChoice === 'everyone' ? 'everyone' : Number(moreChoice)
+            return (
+              <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>Hand out to more reviewers</div>
+                <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 8 }}>
+                  Gives every film to more reviewers (nobody loses a film, and nothing already rated changes). You can do this until the finalists are chosen;
+                  new reviewers you have added since are used too. It sends no email.
+                </div>
+                {options.length === 0 ? (
+                  <div style={{ fontSize: 13 }}>Every reviewer already has every film, or there are no more reviewers to give them to. Add reviewers on the People page first.</div>
+                ) : !moreOpen ? (
+                  <button onClick={() => { setMoreOpen(true); setMoreChoice(String(options[0])) }}>Hand out to more reviewers…</button>
+                ) : (
+                  <div style={{ fontSize: 13 }}>
+                    Every film should go to{' '}
+                    <select value={moreChoice} onChange={(e) => setMoreChoice(e.target.value)} aria-label="Reviewers per film">
+                      {options.map((n) => <option key={n} value={String(n)}>{n} reviewers</option>)}
+                      <option value="everyone">everyone ({reviewerCount} reviewers)</option>
+                    </select>{' '}
+                    <button className="btn-primary" onClick={() => handOutMore(wanted)} disabled={busy}>{busy ? 'Working…' : 'Hand out'}</button>{' '}
+                    <button onClick={() => setMoreOpen(false)} disabled={busy}>Cancel</button>
+                  </div>
+                )}
+              </div>
+            )
+          })()}
         </div>
       )}
 
@@ -292,10 +348,12 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   const { link, api } = place
   const siteView = place.isMain                      // the main contest's pages: the site admin's own (films, accounts, backups, ...)
   // Does this place have a judging round? (The main contest always does; a watch party's host can switch it off.)
-  const [judgingOn, setJudgingOn] = useState(true)
+  // null = a party's answer has not arrived yet (pages that depend on it wait, instead of guessing "on" and asking for finalists
+  // a party without judging refuses)
+  const [judgingOn, setJudgingOn] = useState(siteView ? true : null)
   useEffect(() => {
     if (siteView) return
-    apiJson('/api/admin/settings').then(({ ok, data }) => { if (ok) setJudgingOn(!!data.judging_enabled) })
+    apiJson('/api/admin/settings').then(({ ok, data }) => { setJudgingOn(ok ? !!data.judging_enabled : true) })
   }, [])
   const siteTabs = ['overview', 'films', 'people', 'settings', 'progress', 'results', 'judging', 'judging-results', 'data', 'activity', 'parties']
   const hostTabs = ['overview', 'people', 'settings', 'progress', 'results', ...(judgingOn ? ['judging', 'judging-results'] : []), 'data', 'activity']
@@ -357,6 +415,12 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   const [emailInfo, setEmailInfo] = useState(null)   // GET /api/admin/email: { configured, from, missing, link_days }
   const [invMode, setInvMode] = useState('none')    // what happens when a person is added: 'none' (nothing) | 'email' | 'link'
   const [emailBusy, setEmailBusy] = useState('')     // '' | 'test' | a user id while its link is being emailed
+  const [siteSet, setSiteSet] = useState(null)         // the site settings (link choices and Defaults), once loaded
+  const defaultsApplied = useRef(false)
+  const [invLinkType, setInvLinkType] = useState('')   // link type for an emailed invite: '' = as the site setting says
+  const [invLinkDays, setInvLinkDays] = useState('')
+  const [emailChoice, setEmailChoice] = useState({})   // user id -> { type, days } picked for one "Email link"
+  const [showRemoved, setShowRemoved] = useState(false)  // list the people who were removed (kept because they have ratings) instead
 
   async function loadTables() {
     setDbLoading(true)
@@ -387,13 +451,26 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   async function loadUsers() {
     setUsersLoading(true)
     setUsersError('')
-    const { ok, data } = await apiJson('/api/admin/users')
+    const { ok, data } = await apiJson(showRemoved ? '/api/admin/users?removed=1' : '/api/admin/users')
     setUsersLoading(false)
     if (ok) setUsers(data)
     else setUsersError(data?.error || 'Failed to load users')
     const mail = await apiJson('/api/admin/email')
     if (mail.ok) setEmailInfo(mail.data)
+    const st = await apiJson('/api/admin/site-settings')
+    if (st.ok) setSiteSet(st.data)
   }
+
+  // The first time the site settings arrive, the Add person form starts from the Defaults (role ticked, what happens, link life).
+  useEffect(() => {
+    if (!siteSet || defaultsApplied.current) return
+    defaultsApplied.current = true
+    setInvRoles({ admin: false, reviewer: siteSet.site_first_role_main === 'reviewer', judge: siteSet.site_first_role_main === 'judge' })
+    setInvMode({ nothing: 'none', email: 'email', show_link: 'link' }[siteSet.site_add_action] || 'none')
+    setInvExpiry(dateInDays(siteSet.site_reusable_link_days))
+  }, [siteSet])
+  const reusableDays = siteSet?.site_reusable_link_days ?? 7
+  useEffect(() => { if (users !== null) loadUsers() }, [showRemoved])   // switch between the people and the removed people
 
   // Send one person's failed automatic email again.
   async function retryNotification(u, kind) {
@@ -420,12 +497,16 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     setActionMsg(ok ? `Test message sent to ${data.to}. Check that inbox (and spam).` : `Error: ${data?.error || 'Could not send the test message'}`)
   }
 
-  async function emailLink(u) {
+  // `choice` is { type, days } picked for this one send (from the person's Manage panel); none = the site settings decide.
+  async function emailLink(u, choice) {
     setEmailBusy(u.id); setActionMsg(''); setNewLink(null)
-    const { ok, data } = await apiJson(`/api/admin/users/${u.id}/email-link`, { method: 'POST' })
+    const body = choice ? { link_type: choice.type || undefined, link_days: choice.days ? Number(choice.days) : undefined } : {}
+    const { ok, data } = await apiJson(`/api/admin/users/${u.id}/email-link`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     setEmailBusy('')
     setActionMsg(ok
-      ? `A one-time sign-in link was emailed to ${data.to}. It works once and expires ${new Date(data.expires_at).toLocaleDateString()}.`
+      ? (data.reusable
+        ? `A reusable sign-in link was emailed to ${data.to}. It can be used again and again until ${new Date(data.expires_at).toLocaleDateString()}.`
+        : `A one-time sign-in link was emailed to ${data.to}. It works once and expires ${new Date(data.expires_at).toLocaleDateString()}.`)
       : `Error: ${data?.error || 'Could not email the link'}`)
     loadUsers()
   }
@@ -447,34 +528,39 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     loadUsers()
   }
 
-  async function sendInvite(e) {
-    e.preventDefault()
+  async function sendInvite(e, restore = false) {
+    e?.preventDefault?.()
     setInvBusy(true); setActionMsg(''); setNewLink(null); setCopied(false)
     const roles = Object.keys(invRoles).filter((r) => invRoles[r])
+    const body = invMode === 'email' ? { email: invEmail, roles, send_email: true, link_type: invLinkType || undefined, link_days: invLinkDays ? Number(invLinkDays) : undefined }
+      : invMode === 'link' ? { email: invEmail, roles, show_link: true, expires_at: invExpiry || null }
+        : { email: invEmail, roles }
     const { ok, data } = await apiJson('/api/admin/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        invMode === 'email' ? { email: invEmail, roles, send_email: true }
-          : invMode === 'link' ? { email: invEmail, roles, show_link: true, expires_at: invExpiry || null }
-            : { email: invEmail, roles }),
+      body: JSON.stringify(restore ? { ...body, restore: true } : body),
     })
     setInvBusy(false)
+    if (!ok && data?.code === 'archived_person') {
+      // The address belongs to someone who was removed but kept (they have ratings). Bringing them back is the admin's call.
+      if (window.confirm(`${data.email} was removed on ${new Date(data.archived_at).toLocaleDateString()}. Their ratings were kept.\n\nAdd them back? The same account returns with its ratings and holds only the roles you ticked now.`)) return sendInvite(null, true)
+      return
+    }
     if (!ok) { setActionMsg(`Error: ${data?.error || 'Could not add that person'}`); return }
     setInvEmail('')
     if (invMode === 'email') {
       setActionMsg(data.email.sent
-        ? `Added ${data.user.email} and emailed them a sign-in link. It works once and expires ${new Date(data.email.expires_at).toLocaleDateString()}.`
+        ? `Added ${data.user.email} and emailed them a sign-in link. ${data.email.reusable ? 'It can be used again and again until' : 'It works once and expires'} ${new Date(data.email.expires_at).toLocaleDateString()}.`
         : `Error: ${data.user.email} was added, but the email could not be sent: ${data.email.error} Use "Email link" in the list to try again.`)
     } else if (invMode === 'link') {
       setNewLink({ email: data.user.email, url: fullLinkUrl(data.link), expires_at: data.link.expires_at })
     } else {
-      setActionMsg(`Added ${data.user.email}${data.user.roles.length ? ` (${data.user.roles.join(', ')})` : ''}. Nothing was sent.`)
+      setActionMsg(`${data.restored ? 'Brought back' : 'Added'} ${data.user.email}${data.user.roles.length ? ` (${data.user.roles.join(', ')})` : ''}. Nothing was sent.`)
     }
     loadUsers()
   }
 
-  function expiryFor(u) { return rowExpiry[u.id] ?? dateInDays(7) }
+  function expiryFor(u) { return rowExpiry[u.id] ?? dateInDays(reusableDays) }
 
   async function issueLink(u) {
     setActionMsg(''); setNewLink(null); setCopied(false)
@@ -485,6 +571,16 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     })
     if (!ok) { setActionMsg(`Error: ${data?.error || 'Could not create a link'}`); return }
     setNewLink({ email: u.email, url: fullLinkUrl(data.link), expires_at: data.link.expires_at })
+    loadUsers()
+  }
+
+  async function removePerson(u) {
+    const note = u.roles.length || u.watch_parties ? ` They hold ${[...u.roles, u.watch_parties ? `${u.watch_parties} watch ${u.watch_parties === 1 ? 'party role' : 'party roles'}` : ''].filter(Boolean).join(' and ')}, which end now.` : ''
+    if (!window.confirm(`Remove ${u.email}?\n\nThey are signed out everywhere, their links stop working, they lose every role in every place and are never emailed again.${note}\n\nIf they never held or rated a film the account is deleted. If they did, it is kept (hidden, unable to sign in) so the results do not change, and adding the same address again brings it back.`)) return
+    setActionMsg(''); setNewLink(null)
+    const { ok, data } = await apiJson(`/api/admin/users/${u.id}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: u.email }) })
+    if (!ok) { setActionMsg(`Error: ${data?.error || 'Could not remove that person'}`); return }
+    setActionMsg(data.result === 'deleted' ? `${u.email} was removed and the account deleted.` : `${u.email} was removed. They have ratings, so the account is kept hidden and cannot sign in; adding the address again brings it back.`)
     loadUsers()
   }
 
@@ -684,6 +780,10 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
 
   // Load the job status once, then poll while a job is running.
   useEffect(() => { if (siteView) loadJobStatus() }, [])
+  // The import's "look up titles and running times" box starts from the Defaults in Settings.
+  useEffect(() => {
+    if (siteView) apiJson('/api/admin/site-settings').then(({ ok, data }) => { if (ok) setImpLookup(!!data.site_import_lookup) })
+  }, [])
   useEffect(() => {
     if (jobStatus?.state !== 'running') return
     const id = setInterval(loadJobStatus, 1500)
@@ -764,7 +864,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         )}
 
         {/* ── Overview ── */}
-        {tab === 'overview' && <OverviewTab apiJson={apiJson} judgingOn={judgingOn} />}
+        {tab === 'overview' && judgingOn !== null && <OverviewTab key={String(judgingOn)} apiJson={apiJson} judgingOn={judgingOn} />}
 
         {/* ── Reviews ── */}
         {tab === 'progress' && <><ReviewsTab apiJson={apiJson} onDataChanged={onDataChanged} />{judgingOn && <FinalistsChooser apiJson={apiJson} onDataChanged={onDataChanged} />}</>}
@@ -777,7 +877,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
         {tab === 'activity' && <ActivityTab apiJson={apiJson} />}
         {tab === 'settings' && <SettingsTab apiJson={apiJson} onChanged={(st) => setJudgingOn(!!st.judging_enabled)} />}
         {tab === 'parties' && siteView && <WatchPartiesTab apiJson={apiJson} />}
-        {tab === 'people' && !siteView && <PartyPeople apiJson={apiJson} meId={meId} />}
+        {tab === 'people' && !siteView && <PartyPeople key={String(judgingOn)} apiJson={apiJson} meId={meId} judgingOn={judgingOn !== false} />}
 
         {/* ── Results: the films and every rating as tables ── */}
         {tab === 'results' && <ResultsTab apiJson={apiJson} />}
@@ -799,6 +899,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                   <span style={{ fontSize: 12, color: 'var(--muted-2)' }}>Used for the "time left" figure reviewers and judges see (see Settings).</span>
                 </div>
               )}
+              {jobStatus && jobStatus.film_count > 0 && <FilmCheck apiJson={apiJson} jobStatus={jobStatus} onStart={loadJobStatus} />}
               {jobStatus && jobStatus.state !== 'idle' && (
                 <div role="status" style={{ fontSize: 13, color: jobStatus.state === 'error' ? 'var(--danger)' : running ? 'var(--muted)' : 'var(--ok)' }}>
                   {running && <progress style={{ width: 320, display: 'block', marginBottom: 6 }} {...(jobStatus.total ? { value: jobStatus.done, max: jobStatus.total } : {})} aria-label="Background job progress" />}
@@ -828,7 +929,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 760 }}>
               <p style={{ margin: 0, fontSize: 13, color: 'var(--muted-2)' }}>
                 Add films from a spreadsheet exported as <strong>CSV</strong>.
-                Only rows with an <strong>archive.org</strong> link are imported; other rows (YouTube links, free text, blanks) are skipped. If you map the <strong>Eligible</strong> column, only rows that say <em>yes</em> are imported; <em>no</em>, blank and unclear rows are skipped and listed.
+                Only rows with an <strong>archive.org</strong> link are imported; other rows (YouTube links, free text, blanks) are skipped. If you map the <strong>Eligible</strong> column, rows that say <em>yes</em> or are <em>blank</em> are imported; <em>no</em> rows are skipped, and so are rows whose answer is neither (for example "maybe"), which are listed so you can look at them.
               </p>
 
               {running && <div role="status" style={{ fontSize: 13, color: 'var(--muted)' }}>{describeJob(jobStatus)}</div>}
@@ -982,8 +1083,19 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                 </label>
                 <label style={{ display: 'block', margin: '3px 0' }} title={emailInfo?.configured ? undefined : 'Email is not set up (see above)'}>
                   <input type="radio" name="after-adding" checked={invMode === 'email'} disabled={!emailInfo?.configured} onChange={() => setInvMode('email')} />{' '}
-                  Email them a one-time link now
-                  <span style={{ color: 'var(--muted-2)' }}> (works once, {emailInfo?.link_days ?? 7} days)</span>
+                  Email them a sign-in link now
+                  <span style={{ color: 'var(--muted-2)' }}> ({(invLinkType || siteSet?.site_email_link_type || 'one_time') === 'reusable' && !invRoles.admin ? 'reusable' : 'works once'}, {invLinkDays || siteSet?.site_email_link_days || emailInfo?.link_days || 7} days)</span>
+                  {invMode === 'email' && (
+                    <span style={{ marginLeft: 8 }}>
+                      <select value={invLinkType} onChange={(e) => setInvLinkType(e.target.value)} aria-label="Link type" disabled={invRoles.admin}>
+                        <option value="">as in Settings</option><option value="one_time">one-time</option><option value="reusable">reusable</option>
+                      </select>{' '}
+                      <select value={invLinkDays} onChange={(e) => setInvLinkDays(e.target.value)} aria-label="Link life in days">
+                        <option value="">as in Settings</option>{[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{n} day{n === 1 ? '' : 's'}</option>)}
+                      </select>
+                      {invRoles.admin && <span style={{ fontSize: 12, color: 'var(--muted-2)' }}> administrators always get one-time links</span>}
+                    </span>
+                  )}
                 </label>
                 <label style={{ display: 'block', margin: '3px 0' }}>
                   <input type="radio" name="after-adding" checked={invMode === 'link'} onChange={() => setInvMode('link')} />{' '}
@@ -1012,8 +1124,23 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
             {usersError && <div style={{ color: 'var(--danger)', marginBottom: 8 }}>{usersError}</div>}
             <button onClick={() => { setActionMsg(''); loadUsers() }} disabled={usersLoading} style={{ marginBottom: 10, fontSize: 12 }}>
               {usersLoading ? 'Loading…' : '↻ Update'}
-            </button>
-            {users && (() => {
+            </button>{' '}
+            <button onClick={() => setShowRemoved(!showRemoved)} aria-pressed={showRemoved} style={{ marginBottom: 10, fontSize: 12 }}>{showRemoved ? '← Back to the people' : 'Show removed people'}</button>
+            {showRemoved && users && (
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 6 }}>
+                  People who were removed but kept because they hold or rated films: their ratings are still in the results. They can't sign in and are never emailed.
+                  To bring one back, add their email address again above.
+                </div>
+                {users.length === 0 ? <p style={{ color: 'var(--muted)' }}>Nobody has been removed.</p> : (
+                  <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13 }}>
+                    <thead><tr><th>email</th><th>removed</th></tr></thead>
+                    <tbody>{users.map((u) => <tr key={u.id}><td style={{ wordBreak: 'break-all' }}>{u.email}</td><td>{new Date(u.archived_at).toLocaleDateString()}</td></tr>)}</tbody>
+                  </table>
+                )}
+              </div>
+            )}
+            {users && !showRemoved && (() => {
               const FILTERS = [
                 ['all', 'All', () => true],
                 ['reviewer', 'Reviewers', (u) => u.is_reviewer],
@@ -1069,12 +1196,25 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: openUser === u.id ? 4 : 0 }}>
                             <span style={{ color: u.link?.state === 'active' ? 'var(--ok)' : 'var(--warn)' }}>{describeLink(u.link)}</span>
                             <button style={{ fontSize: 12 }} onClick={() => setOpenUser(openUser === u.id ? null : u.id)} aria-expanded={openUser === u.id}>{openUser === u.id ? 'Close' : 'Manage'}</button>
-                            <button style={{ fontSize: 12 }} onClick={() => emailLink(u)} disabled={!emailInfo?.configured || emailBusy === u.id}
-                              title={emailInfo?.configured ? 'Email this person a new one-time sign-in link (their existing link and logins are not affected)' : 'Email is not set up'}>
+                            <button style={{ fontSize: 12 }} onClick={() => emailLink(u, null)} disabled={!emailInfo?.configured || emailBusy === u.id}
+                              title={emailInfo?.configured ? 'Email this person a new sign-in link, as the Settings say (their existing link and logins are not affected)' : 'Email is not set up'}>
                               {emailBusy === u.id ? 'Sending…' : 'Email link'}
                             </button>
                           </div>
                           {u.email_link && <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: openUser === u.id ? 4 : 0 }}>{describeEmailLink(u.email_link)}</div>}
+                          {openUser === u.id && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 6 }}>
+                            <span style={{ fontSize: 12 }}>Email a link that is</span>
+                            <select value={emailChoice[u.id]?.type || ''} disabled={u.is_admin} aria-label={`Link type for ${u.email}`}
+                              onChange={(e) => setEmailChoice({ ...emailChoice, [u.id]: { ...emailChoice[u.id], type: e.target.value } })}>
+                              <option value="">as in Settings</option><option value="one_time">one-time</option><option value="reusable">reusable</option>
+                            </select>
+                            <select value={emailChoice[u.id]?.days || ''} aria-label={`Link life for ${u.email}`}
+                              onChange={(e) => setEmailChoice({ ...emailChoice, [u.id]: { ...emailChoice[u.id], days: e.target.value } })}>
+                              <option value="">as in Settings</option>{[1, 2, 3, 4, 5, 6, 7].map((n) => <option key={n} value={n}>{n} day{n === 1 ? '' : 's'}</option>)}
+                            </select>
+                            <button style={{ fontSize: 12 }} disabled={!emailInfo?.configured || emailBusy === u.id} onClick={() => emailLink(u, emailChoice[u.id] || {})}>Email it</button>
+                            {u.is_admin && <span style={{ fontSize: 12, color: 'var(--muted-2)' }}>administrators always get one-time links</span>}
+                          </div>}
                           {openUser === u.id && <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                             <input
                               type="date" value={expiryFor(u)} min={dateInDays(1)}
@@ -1084,6 +1224,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                             <button style={{ fontSize: 12 }} onClick={() => issueLink(u)}>New link</button>
                             {u.link && <button style={{ fontSize: 12 }} onClick={() => changeExpiry(u)}>Set expiry</button>}
                             {u.link && <button style={{ fontSize: 12, color: 'var(--danger)' }} onClick={() => cancelLink(u)}>Cancel link</button>}
+                            {u.id !== meId && <button style={{ fontSize: 12, color: 'var(--danger)' }} onClick={() => removePerson(u)} title="Sign them out, end their links and roles, and remove them from every list">Remove person…</button>}
                           </div>}
                         </td>
                         <td style={{ fontSize: 12 }}>
@@ -1742,7 +1883,7 @@ const STATUS_WORDS = { assigned: 'Not opened', seen: 'Opened', rated: 'Rated' }
 
 function MyFilmsScreen({ films, roles, watchTime, honorable }) {
   const { link } = usePlace()
-  const bothRoles = roles.includes('reviewer') && roles.includes('judge')
+  const bothRoles = (roles.includes('reviewer') || roles.includes('participant')) && roles.includes('judge')
   const [filter, setFilter] = useState('all')
   const count = (st) => films.filter((f) => f.status === st).length
   const shown = filter === 'all' ? films : films.filter((f) => f.status === filter)
@@ -1838,8 +1979,24 @@ export default function App() {
   const shownRoles = roles.length || !me?.is_admin ? roles : ['admin']            // a site admin acting in a party holds no role there, but runs it
   const isSiteAdmin = !!me?.is_admin
   const isHost = isMain ? isSiteAdmin : (isSiteAdmin || roles.includes('host'))
-  const canRate = roles.includes('reviewer') || roles.includes('judge')
-  const placeKnown = isMain || !!place                                            // (a party they aren't in is shown as not available)
+  // A participant (a watch party's guest scoring what is on the big screen) gets a rating-first screen; "Show the film" starts as the
+  // host chose (a party setting) and is theirs to switch, remembered on this device.
+  const [showFilmChoice, setShowFilmChoice] = useState(null)         // null = they have not chosen: use the host's starting state
+  useEffect(() => {
+    try { const v = window.localStorage.getItem(`showFilm:${party}`); setShowFilmChoice(v === null ? null : v === '1') } catch { setShowFilmChoice(null) }
+  }, [party])
+  function chooseShowFilm(on) {
+    setShowFilmChoice(on)
+    try { window.localStorage.setItem(`showFilm:${party}`, on ? '1' : '0') } catch { /* private window: the choice just isn't remembered */ }
+  }
+  const participantScreen = film?.screen?.kind === 'participant'
+  const showFilm = !participantScreen || (showFilmChoice ?? !!film.screen.showFilm)
+  const reviewing = roles.includes('reviewer') || roles.includes('participant')
+  const canRate = reviewing || roles.includes('judge')
+  // The main contest is a place like any other: someone who only belongs to watch parties (or to nothing) has no part in it,
+  // and the server answers 404 for its pages.
+  const hasMain = !!me && (me.is_admin || me.is_reviewer || me.is_judge || (me.roles || []).length > 0)
+  const placeKnown = isMain ? hasMain : !!place                                   // (a place they aren't in is shown as not available)
   const atPlaceRoot = window.location.hash.replace(/^#\/?/, '') === (isMain ? '' : `p/${party}`)
   const closed = !isMain && place?.status === 'closed'
   const placeName = isMain ? 'Main contest' : (place?.name || `Watch party ${party}`)
@@ -1949,12 +2106,13 @@ export default function App() {
     setCategories(ok && Array.isArray(data) ? data : [])
   }
 
-  async function loadNextFilm() {
+  // `skip`: the film the person just moved past without rating (the server picks another one if there is one)
+  async function loadNextFilm(skip) {
     if (me) loadedFor.current = `${me.id}|rate`
     setError('')
     setNotice(null)
     setSubmitError('')
-    const { ok, data } = await apiJson('/api/films/next')
+    const { ok, data } = await apiJson(skip ? `/api/films/next?skip=${encodeURIComponent(skip.identifier)}&round=${skip.round}` : '/api/films/next')
     if (ok) {
       // Film, scores and comment change together, in one render: the old film and its
       // scores stay on screen until the next film has loaded (no flash of cleared scores).
@@ -2092,12 +2250,20 @@ export default function App() {
     if (landed === me.id) return
     rememberedParty.current = me.last_party_id
     if (!route.explicit && window.location.pathname !== '/signin' && window.location.hash === '') {
-      const hasMain = me.is_admin || me.is_reviewer || me.is_judge
+      const hasMain = me.is_admin || me.is_reviewer || me.is_judge || (me.roles || []).length > 0
       const target = me.last_party_id && me.last_party_id !== MAIN ? me.last_party_id : (hasMain ? MAIN : (me.places?.[0]?.party_id ?? MAIN))
       if (target !== MAIN) navigate(hashFor(target, ''), { replace: true })
     }
     setLanded(me.id)
   }, [me?.id])
+
+  // Someone with no part in the main contest who opens one of its addresses (an old bookmark, a link without a place) is taken to
+  // the place they do belong to.
+  useEffect(() => {
+    if (!me || landed !== me.id || hasMain || !isMain || window.location.pathname === '/signin') return
+    const target = (me.places || []).find((p) => p.party_id === me.last_party_id) || (me.places || [])[0]
+    if (target) navigate(hashFor(target.party_id, ''), { replace: true })
+  }, [me?.id, landed, party, hasMain])
 
   // The place they are in now is where they land next time.
   useEffect(() => {
@@ -2184,7 +2350,13 @@ export default function App() {
       <div className="frame">
       {reauth ? <ReauthBanner email={me.email} onClose={() => setReauth(false)} /> : null}
       <PlaceBanner name={placeName} isMain={isMain} closed={closed} actingAsAdmin={!isMain && isSiteAdmin && !roles.includes('host')} />
-      {!placeKnown ? (
+      {!placeKnown && isMain && !(me.places || []).length ? (
+        <div role="status" style={{ marginTop: 14, padding: '12px 14px', border: '1px solid var(--info-border)', background: 'var(--info-bg)', borderRadius: 8, maxWidth: 620 }}>
+          <strong>You're signed in, but you haven't been given a part in any contest yet.</strong>
+          <div style={{ marginTop: 6 }}>Ask the person who invited you to give you a role (reviewer, judge or participant). Once they have, come back to this page.</div>
+        </div>
+      ) : null}
+      {!placeKnown && !isMain ? (
         <div role="alert" style={{ marginTop: 14, padding: '12px 14px', border: '1px solid var(--warn-border)', background: 'var(--warn-bg)', borderRadius: 8, maxWidth: 620 }}>
           That watch party isn't available to you. It may have been closed or removed, or your invitation may be for another place.
           {' '}<a href="#/">Go to the main contest</a>
@@ -2221,33 +2393,52 @@ export default function App() {
       {flash && inRateView ? <div role="status" style={{ marginTop: 12, color: 'var(--chip-seen-fg)' }}>{flash}</div> : null}
 
       {film && inRateView ? (
-        <div className="rate">
+        <div className={participantScreen ? 'rate rating-first' : 'rate'}>
           <div className="rate-main" style={{ minWidth: 0 }}>
-            {myFilmList && <RoundProgress rounds={roundsOf(myFilmList)} named={roles.includes('reviewer') && roles.includes('judge')} watchTime={watchTime} />}
+            {myFilmList && <RoundProgress rounds={roundsOf(myFilmList)} named={reviewing && roles.includes('judge')} watchTime={watchTime} />}
             <h3 className="film-title">
               <a href={film.archiveUrl} target="_blank" rel="noreferrer" style={{ color: 'inherit', textDecoration: 'none' }}>{film.title}</a>
-              {roles.includes('reviewer') && roles.includes('judge') && film.round && <span style={{ marginLeft: 12, verticalAlign: 'middle', fontFamily: 'var(--font-body)', letterSpacing: 0 }}><RoundChip judges={film.round === 'judges'} /></span>}
+              {reviewing && roles.includes('judge') && film.round && <span style={{ marginLeft: 12, verticalAlign: 'middle', fontFamily: 'var(--font-body)', letterSpacing: 0 }}><RoundChip judges={film.round === 'judges'} /></span>}
             </h3>
             {film.creator ? <p className="film-by">by {film.creator}</p> : null}
 
-            {film.embedUrl ? (
+            {participantScreen && (
+              <label className="film-switch">
+                <input type="checkbox" role="switch" checked={showFilm} onChange={(e) => chooseShowFilm(e.target.checked)} />
+                <span>Show the film</span>
+                <small>{showFilm ? 'The film plays here as well as on the big screen.' : 'The film is on the big screen. Score it below.'}</small>
+              </label>
+            )}
+
+            {showFilm && film.archiveProblem ? (
+              <div className="player-missing" role="status">
+                <strong>This film can't be played here.</strong>
+                <p>{film.archiveProblem}</p>
+                <p>You can still score it from the description below{route.view === 'rate' ? ', or skip it and come back later' : ''}. An administrator can see which films have this problem.</p>
+                <div className="player-missing-actions">
+                  <a href={film.archiveUrl} target="_blank" rel="noreferrer">Open it on archive.org</a>
+                  {route.view === 'rate' && !submitting && <button type="button" onClick={() => loadNextFilm({ identifier: film.identifier, round: film.round })}>Skip this film for now</button>}
+                </div>
+              </div>
+            ) : showFilm && film.embedUrl ? (
               <iframe className="player" src={film.embedUrl} allowFullScreen title={film.title}
                 sandbox="allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox"
                 allow="fullscreen; autoplay; picture-in-picture" referrerPolicy="strict-origin-when-cross-origin" />
             ) : null}
 
-            {film.description ? (
+            {showFilm && film.description ? (
               <div className="film-section">{linkifyText(film.description)}</div>
             ) : null}
-            {film.publicDomainWorks ? (
+            {showFilm && film.publicDomainWorks ? (
               <div className="film-section"><h4>List of public domain works used</h4>{linkifyText(film.publicDomainWorks)}</div>
             ) : null}
-            {film.aiDisclosure ? (
+            {showFilm && film.aiDisclosure ? (
               <div className="film-section"><h4>AI disclosure</h4>{linkifyText(film.aiDisclosure)}</div>
             ) : null}
           </div>
 
           <aside className="rate-side" aria-label="Your scores">
+            {participantScreen && <div className="rate-title-mini">{film.title}</div>}
             {saved?.kind === 'next' ? (
               <div role="status" className="saved-note" style={{ marginBottom: 14 }}>
                 Saved <strong>{saved.title}</strong> ({saved.total}) · <a href={saved.href}>Change</a>

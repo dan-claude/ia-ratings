@@ -5,7 +5,11 @@ from ..db import Database
 
 # Roles a person can hold *in a place* (the main contest or one watch party). They are independent: holding one never
 # implies another. `host` runs a watch party (the main contest has no hosts: site admins run it).
-PLACE_ROLES = ("host", "reviewer", "judge")
+PLACE_ROLES = ("host", "reviewer", "participant", "judge")
+# Who is handed films in the reviewing round. A participant (a watch party's guest who scores what is on the big screen) is a
+# reviewer with a different screen: films, ratings, rankings and "reviews per film" treat them exactly like a reviewer.
+REVIEWING_ROLES = ("reviewer", "participant")
+RATING_ROLES = ("reviewer", "participant", "judge")
 
 
 class MembershipRepository:
@@ -132,4 +136,4 @@ class PartyMembers:
         return self.repo.count_people(self.party_id)
 
     def can_rate(self, user_id: int) -> bool:
-        return bool(set(self.roles(user_id)) & {"reviewer", "judge"})
+        return bool(set(self.roles(user_id)) & set(RATING_ROLES))

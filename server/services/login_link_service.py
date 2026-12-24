@@ -12,15 +12,15 @@ _DB_FORMAT = "%Y-%m-%d %H:%M:%S"
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
-def parse_expiry(value, now: Optional[datetime] = None) -> str:
+def parse_expiry(value, now: Optional[datetime] = None, default_days: int = DEFAULT_LINK_DAYS) -> str:
     """Turn what the admin chose into a UTC `YYYY-MM-DD HH:MM:SS` string (must be in the future).
 
-    None -> DEFAULT_LINK_DAYS from now. "YYYY-MM-DD" -> the end of that day (UTC).
+    None -> `default_days` (7 unless the site setting says otherwise) from now. "YYYY-MM-DD" -> the end of that day (UTC).
     A full ISO-8601 date-time is converted to UTC (no zone = UTC).
     """
     now = now or datetime.now(timezone.utc)
     if value is None or value == "":
-        dt = now + timedelta(days=DEFAULT_LINK_DAYS)
+        dt = now + timedelta(days=default_days)
     elif isinstance(value, str):
         v = value.strip()
         try:
@@ -51,10 +51,15 @@ class LoginLinkService:
     (so a forwarded or stolen link stops working everywhere).
     """
 
-    def __init__(self, users: UserRepository, links: LoginLinkRepository, sessions: SessionRepository):
+    def __init__(self, users: UserRepository, links: LoginLinkRepository, sessions: SessionRepository, site_settings=None):
+        self.site_settings = site_settings
         self.users = users
         self.links = links
         self.sessions = sessions
+
+    def _default_days(self) -> int:
+        """How long a link an admin issues lasts when no date is chosen: the site setting (1 to 7), else 7."""
+        return self.site_settings.reusable_link_days() if self.site_settings else DEFAULT_LINK_DAYS
 
     @staticmethod
     def link_payload(token: str, expires_at: str) -> dict:
@@ -68,7 +73,7 @@ class LoginLinkService:
         email = normalize_email(email)
         if len(email) > 254 or not _EMAIL_RE.match(email):
             raise ValueError("Enter a valid email address")
-        expiry = parse_expiry(expires_at) if issue_link else None  # validate before creating anything
+        expiry = parse_expiry(expires_at, default_days=self._default_days()) if issue_link else None  # validate before creating anything
         try:
             uid = self.users.create_user(email, roles)
         except sqlite3.IntegrityError:
@@ -78,11 +83,17 @@ class LoginLinkService:
         token = self.links.issue(uid, expiry)
         return {"user_id": uid, "email": email, "roles": list(roles), "link": self.link_payload(token, expiry)}
 
+    @staticmethod
+    def link_expiry_check(expires_at, issue_link: bool) -> None:
+        """Validate a chosen expiry before anything is changed (ValueError if it is not a future date)."""
+        if issue_link:
+            parse_expiry(expires_at)
+
     def reissue(self, user_id: int, expires_at=None, keep_sid: Optional[str] = None) -> dict:
         """A new link for an existing user; the old one stops working and their logins end."""
         if not self.users.get_by_id(user_id):
             raise LookupError("User not found")
-        expiry = parse_expiry(expires_at)
+        expiry = parse_expiry(expires_at, default_days=self._default_days())
         token = self.links.issue(user_id, expiry)
         self.sessions.delete_for_user(user_id, keep_sid)
         return self.link_payload(token, expiry)
@@ -100,7 +111,7 @@ class LoginLinkService:
             raise LookupError("User not found")
         if expires_at is None or expires_at == "":
             raise ValueError("expires_at is required")
-        expiry = parse_expiry(expires_at)
+        expiry = parse_expiry(expires_at, default_days=self._default_days())
         if not self.links.set_expiry(user_id, expiry):
             raise LookupError("This person has no active link; create a new one")
         return to_iso(expiry)
@@ -116,11 +127,12 @@ class LoginLinkService:
         if isinstance(token, str) and token:
             self.links.mark_used(token)
 
-    def list_users(self) -> list[dict]:
+    def list_users(self, removed: bool = False) -> list[dict]:
+        """The People page: everyone, or (`removed`) only the people who were removed but kept because they have ratings."""
         links = self.links.active_links()
         in_parties = self.users.watch_party_counts()
         out = []
-        for row in self.users.list_all():
+        for row in (self.users.list_archived() if removed else self.users.list_all()):
             link = links.get(int(row["id"]))
             out.append({
                 "id": int(row["id"]),
@@ -130,6 +142,7 @@ class LoginLinkService:
                 "is_reviewer": bool(row["is_reviewer"]),
                 "is_judge": bool(row["is_judge"]),
                 "roles": UserRepository.roles_of(row),
+                "archived_at": to_iso(row["archived_at"]) if row["archived_at"] else None,
                 "watch_parties": in_parties.get(int(row["id"]), 0),     # in how many watch parties they hold a role
                 "link": None if not link else {
                     "state": "expired" if link["expired"] else "active",
