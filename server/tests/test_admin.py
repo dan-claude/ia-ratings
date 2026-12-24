@@ -150,7 +150,7 @@ def test_backup_and_restore_round_trip(app):
     assign(app, rid, fid)
     rev.post("/api/films/f1/ratings", json={"scores": all_scores(), "comment": "hi"})
     backup = json.loads(admin.get("/api/admin/db/backup").data)
-    assert backup["format_version"] == 2 and backup["schema_version"] == 12
+    assert backup["format_version"] == 2 and backup["schema_version"] == 13
     assert set(backup["tables"]) == {"schema_migrations", "users", "films", "assignments", "ratings", "rating_scores", "settings",
                                      "parties", "memberships", "finalists", "honorable_mentions"}
     assert "password_hash" in backup["tables"]["users"][0]       # (existing behaviour: column exists, always empty now)
@@ -180,7 +180,7 @@ def test_restore_rejects_old_or_foreign_backups(app):
     old = admin.post("/api/admin/db/restore", json={**good, "format_version": 1})                      # the old app's format
     assert old.status_code == 400 and "old version of the app" in old.get_json()["error"]
     assert admin.post("/api/admin/db/restore", json={**good, "format_version": 7}).get_json()["error"].startswith("Unsupported format_version")
-    assert admin.post("/api/admin/db/restore", json={**good, "schema_version": 13}).status_code == 400
+    assert admin.post("/api/admin/db/restore", json={**good, "schema_version": 14}).status_code == 400
     assert admin.post("/api/admin/db/restore", json={**good, "app": "other"}).status_code == 400
     assert admin.post("/api/admin/db/restore", json={**good, "tables": []}).status_code == 400
     assert admin.post("/api/admin/db/restore", json={**good, "tables": {"users": [{"id": 1, "nope": 1}]}}).status_code == 400

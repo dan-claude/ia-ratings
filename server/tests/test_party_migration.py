@@ -68,7 +68,7 @@ def upgraded(tmp_path):
 
 def test_the_database_is_upgraded_to_schema_10(upgraded):
     db, _ = upgraded
-    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == list(range(1, 13))
+    assert [r["version"] for r in db.fetchall("SELECT version FROM schema_migrations ORDER BY version")] == list(range(1, 14))
     assert rows(db, "PRAGMA foreign_key_check") == []
 
 
@@ -138,7 +138,7 @@ def test_a_second_start_changes_nothing(upgraded):
                                                           "rating_scores", "settings", "notifications", "users", "films")}
     db2 = Database(path)
     assert {t: rows(db2, f"SELECT * FROM {t}") for t in before} == before
-    assert db2.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 12
+    assert db2.fetchone("SELECT COUNT(*) AS n FROM schema_migrations")["n"] == 13
 
 
 def test_the_app_runs_on_the_upgraded_database(upgraded, monkeypatch):
@@ -172,7 +172,7 @@ def test_a_dangling_row_that_was_there_before_does_not_stop_the_upgrade(tmp_path
     conn.execute("INSERT INTO rating_scores (rating_id, category, score) VALUES (999, 'appeal', 5)")      # points nowhere
     conn.commit(); conn.close()
     db = Database(path)
-    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 12
+    assert db.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 13
     assert db.fetchone("SELECT COUNT(*) AS n FROM rating_scores WHERE rating_id = 999")["n"] == 1
 
 

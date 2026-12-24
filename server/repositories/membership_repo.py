@@ -5,7 +5,7 @@ from ..db import Database
 
 # Roles a person can hold *in a place* (the main contest or one watch party). They are independent: holding one never
 # implies another. `host` runs a watch party (the main contest has no hosts: site admins run it).
-PLACE_ROLES = ("host", "reviewer", "judge")
+PLACE_ROLES = ("host", "reviewer", "participant", "judge")
 
 
 class MembershipRepository:

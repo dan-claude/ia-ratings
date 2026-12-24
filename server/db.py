@@ -8,7 +8,7 @@ from typing import Any, Iterable, Optional
 # v1-v9 were deleted): `_SCHEMA` below is version 1 and must never change, because production
 # databases were created from it. Every later change is a step in `_MIGRATIONS`, applied in
 # order to a database at the previous version (a new database gets the baseline and then all steps).
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 # Tables the old (pre-rewrite) app created and the new schema does not have.
 # Finding one means the file is from the old app.
@@ -462,7 +462,38 @@ ALTER TABLE login_links ADD COLUMN last_used_at TEXT;
 ALTER TABLE login_links ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0;
 """
 
-_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6, 7: _MIGRATION_7, 8: _MIGRATION_8, 9: _MIGRATION_9, 10: _migration_10, 11: _MIGRATION_11, 12: _MIGRATION_12}
+# Version 13 (change set 5): several small additions in one step.
+#   films.archive_status / archive_checked_at   what the "check the films with archive.org" button found: ok, missing, dark,
+#                                               restricted or unreachable (NULL = never checked); the rating screen uses it
+#   email_login_tokens.reusable / use_count / last_used_at   an emailed link can be reusable for N days instead of one-time
+#   users.archived_at   a removed person who has ratings is archived (hidden, no sign-in, never emailed), not deleted
+#   memberships.role    gains 'participant' (watch parties: rates like a reviewer, rating-first screen). SQLite can't change
+#                       a CHECK in place, so the table is rebuilt, as schema 10 did.
+# Nothing existing changes meaning; every row is kept.
+def _migration_13(conn: sqlite3.Connection) -> None:
+    conn.execute("ALTER TABLE films ADD COLUMN archive_status TEXT")
+    conn.execute("ALTER TABLE films ADD COLUMN archive_checked_at TEXT")
+    conn.execute("ALTER TABLE email_login_tokens ADD COLUMN reusable INTEGER NOT NULL DEFAULT 0")
+    conn.execute("ALTER TABLE email_login_tokens ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0")
+    conn.execute("ALTER TABLE email_login_tokens ADD COLUMN last_used_at TEXT")
+    conn.execute("ALTER TABLE users ADD COLUMN archived_at TEXT")
+    conn.execute("""
+CREATE TABLE memberships_new (
+  party_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('host', 'reviewer', 'participant', 'judge')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (party_id, user_id, role),
+  FOREIGN KEY(party_id) REFERENCES parties(id),
+  FOREIGN KEY(user_id) REFERENCES users(id)
+)""")
+    conn.execute("INSERT INTO memberships_new (party_id, user_id, role, created_at) SELECT party_id, user_id, role, created_at FROM memberships")
+    conn.execute("DROP TABLE memberships")
+    conn.execute("ALTER TABLE memberships_new RENAME TO memberships")
+    conn.execute("CREATE INDEX idx_memberships_user ON memberships(user_id)")
+
+
+_MIGRATIONS = {2: _MIGRATION_2, 3: _MIGRATION_3, 4: _MIGRATION_4, 5: _MIGRATION_5, 6: _MIGRATION_6, 7: _MIGRATION_7, 8: _MIGRATION_8, 9: _MIGRATION_9, 10: _migration_10, 11: _MIGRATION_11, 12: _MIGRATION_12, 13: _migration_13}
 
 
 class Database:

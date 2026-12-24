@@ -41,10 +41,15 @@ def test_schema_12_is_added_to_a_schema_11_database_and_keeps_everything(tmp_pat
         conn.execute("DROP TABLE audit_log")                                       # make it look like a schema-11 file
         conn.execute("ALTER TABLE login_links DROP COLUMN last_used_at")
         conn.execute("ALTER TABLE login_links DROP COLUMN use_count")
-        conn.execute("DELETE FROM schema_migrations WHERE version = 12")
+        for column in ("archive_status", "archive_checked_at"):                    # ... and undo schema 13 too
+            conn.execute(f"ALTER TABLE films DROP COLUMN {column}")
+        for column in ("reusable", "use_count", "last_used_at"):
+            conn.execute(f"ALTER TABLE email_login_tokens DROP COLUMN {column}")
+        conn.execute("ALTER TABLE users DROP COLUMN archived_at")
+        conn.execute("DELETE FROM schema_migrations WHERE version IN (12, 13)")
     conn.close()
     db2 = Database(path)                                                           # the next start upgrades it
-    assert db2.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 12
+    assert db2.fetchone("SELECT MAX(version) AS v FROM schema_migrations")["v"] == 13
     link = db2.fetchone("SELECT token_hash, last_used_at, use_count FROM login_links")
     assert (link["token_hash"], link["last_used_at"], link["use_count"]) == ("h", None, 0)
     assert db2.fetchone("SELECT COUNT(*) AS n FROM audit_log")["n"] == 0
