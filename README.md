@@ -188,8 +188,9 @@ The tool is also in the production image: run them on Railway with `railway ssh`
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the Python tests and a client
 build on pushes and pull requests. A push to `main` that passes both is then deployed
-to Railway by the `deploy` job (it needs the repository secret `RAILWAY_TOKEN`, a Railway
-project token); a failing test run blocks the deploy.
+to Railway by the `deploy` job (it needs the secret `RAILWAY_TOKEN`, a Railway project token, stored in the GitHub environment `production`, which
+also asks a reviewer to approve each deploy); a failing test run blocks the deploy. `main` is protected: changes go in
+through a pull request with the checks passing.
 The multi-stage `Dockerfile` builds the client with Node 26 and runs the server on
 Python 3.12 under gunicorn (one worker, eight threads); `railway.toml` sets the `/api/health` health check. The production DB
 lives on a Railway volume at `/data/app.db` (`DB_PATH=/data/app.db`). The new schema can't

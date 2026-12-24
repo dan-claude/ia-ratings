@@ -1,3 +1,6 @@
+## Unreleased (branch `deploy-approval`): deploy approval (security audit M1)
+- **A deploy now waits for approval.** The `deploy` job runs in the GitHub environment `production`: it stops until a required reviewer approves it (Actions → the run → Review deployments), only `main` may deploy there, and `RAILWAY_TOKEN` is read from that environment's secrets. Together with the new ruleset on `main` (pull request and the `Python tests` and `Build React client` checks required, no force pushes, no deletion) a single stray push or stolen login can no longer change production on its own. Nothing else changes: the deploy itself is as before.
+
 ## Unreleased (branch `security-batch-1`): from the security audit
 First batch of `SECURITY_AUDIT_2026-12-23.md` (findings M4, L1, L8 and the audit part of L4). No schema change.
 - **Vite 7.3.8** (the development server had a critical advisory; `npm audit` now reports nothing).
