@@ -55,7 +55,7 @@ def test_the_backup_holds_every_place_and_a_restore_puts_it_all_back(world):
     world["host"].put(f"{base(pid)}/admin/settings", json={"finalist_count": 4, "reviews_per_film": 2})
     set_pool(app, ["f0"], pid, by_hand=["f0"])
     backup = backup_of(admin)
-    assert backup["schema_version"] == 11 and {"parties", "memberships", "finalists"} <= set(backup["tables"])
+    assert backup["schema_version"] == 12 and {"parties", "memberships", "finalists"} <= set(backup["tables"])
     assert [p["name"] for p in backup["tables"]["parties"]] == ["Main contest", "Friday"]
     assert {(m["party_id"], m["role"]) for m in backup["tables"]["memberships"]} == {(1, "reviewer"), (pid, "host"), (pid, "reviewer"), (pid, "judge")}
     before = snapshot(app)

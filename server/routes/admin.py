@@ -4,7 +4,8 @@ import sqlite3
 from datetime import datetime, timezone
 from flask import Blueprint, jsonify, current_app, Response, session, request
 
-from ..access import site
+from ..access import fresh_login, site
+from ..services.audit_service import audited, who
 from ..auth_session import current_user_id
 from ..db import SCHEMA_VERSION
 from ..repositories.party_repo import MAIN_PARTY_ID
@@ -15,7 +16,7 @@ from ..services.login_link_service import to_iso
 from ..services.backup_email_service import BackupError
 from ..services.backup_service import BACKUP_FORMAT_VERSION, HIDDEN_TABLES, build_backup, list_tables
 from ..services.mailer import MailError
-from .auth import dev_url
+from .auth import ADMIN_LINK_MESSAGE, admin_needs_email_link, dev_url
 
 admin_bp = Blueprint("admin", __name__)
 
@@ -152,6 +153,7 @@ def list_users():
 
 @admin_bp.post("/api/admin/users")
 @site
+@audited("user_invited", target=lambda kw, b, o: who(((o or {}).get("user") or {}).get("id")), detail=lambda kw, b, o: {"roles": (b or {}).get("roles"), "email_sent": bool((b or {}).get("send_email")), "reusable_link": bool((b or {}).get("show_link"))})
 def invite_user():
     """Add a person: create their account (with roles). **By default nothing else happens**: no link and no
     email (reviewers are emailed when the films are handed out, judges when the pool is confirmed).
@@ -176,6 +178,10 @@ def invite_user():
     if not isinstance(show_link, bool):
         return jsonify({"error": "show_link must be true or false"}), 400
     emails = current_app.services["email_links"]
+    if show_link and "admin" in roles and emails.status(dev_url())["configured"] and not current_app.config.get("DEV_MODE") \
+            and not current_app.config.get("ALLOW_ADMIN_REUSABLE_LINKS"):
+        return jsonify({"error": "Reusable links are not issued for administrators while email is set up: tick \"email a one-time link\" instead.",
+                        "code": "admin_needs_email_link"}), 409
     if send_email:
         try:
             emails.ensure_ready(dev_url())    # refuse before creating anyone if sending can't work
@@ -210,6 +216,7 @@ def _send_link(user_id: int, kind: str) -> dict:
 
 @admin_bp.post("/api/admin/users/<int:user_id>/email-link")
 @site
+@audited("link_emailed", target=lambda kw, b, o: who(kw["user_id"]))
 def email_link(user_id: int):
     """Email the person a fresh one-time link (valid 7 days, works once). Doesn't touch their
     existing link or logins. 404 no such user, 409 email not set up, 429 too soon, 502 not sent."""
@@ -232,6 +239,7 @@ def backup_email_get():
 
 @admin_bp.put("/api/admin/backup-email")
 @site
+@audited("backup_email_settings", detail=lambda kw, b, o: {"enabled": (b or {}).get("enabled"), "frequency": (b or {}).get("frequency"), "password_changed": "password" in (b or {})})
 def backup_email_put():
     """Change the calling admin's emailed-backup settings: `{"enabled": bool, "frequency": "daily"|"weekly",
     "password": "..."}`, each optional. Turning it on needs a password (this request or an earlier one). The password
@@ -253,6 +261,7 @@ def backup_email_put():
 
 @admin_bp.post("/api/admin/backup-email/send")
 @site
+@audited("backup_email_sent_now")
 def backup_email_send():
     """Email the calling admin a backup now (the encrypted file is attached). 409 `email_not_configured` /
     `no_password`, 502 if Resend refuses or can't be reached."""
@@ -291,10 +300,14 @@ def email_test():
 
 @admin_bp.post("/api/admin/users/<int:user_id>/login-link")
 @site
+@fresh_login(15)
+@audited("login_link_issued", target=lambda kw, b, o: who(kw["user_id"]))
 def new_login_link(user_id: int):
     """A new sign-in link for a user. The old link stops working and the person is logged out
     everywhere (except the admin's own current login, when it is their own link)."""
     data = request.get_json(silent=True) or {}
+    if admin_needs_email_link(current_app.repos["users"].get_by_id(user_id)):
+        return jsonify({"error": ADMIN_LINK_MESSAGE.replace("Use ", "Reusable links are not issued for administrators. Use ", 1), "code": "admin_needs_email_link"}), 409
     try:
         link = current_app.services["links"].reissue(user_id, data.get("expires_at"), _own_sid(user_id))
     except ValueError as exc:
@@ -307,6 +320,7 @@ def new_login_link(user_id: int):
 
 @admin_bp.put("/api/admin/users/<int:user_id>/login-link")
 @site
+@audited("login_link_expiry_changed", target=lambda kw, b, o: who(kw["user_id"]))
 def change_login_link_expiry(user_id: int):
     """Change the expiry of the user's active link."""
     data = request.get_json(silent=True) or {}
@@ -321,6 +335,7 @@ def change_login_link_expiry(user_id: int):
 
 @admin_bp.delete("/api/admin/users/<int:user_id>/login-link")
 @site
+@audited("login_link_cancelled", target=lambda kw, b, o: who(kw["user_id"]))
 def cancel_login_link(user_id: int):
     """Cancel the user's link and end their current logins."""
     try:
@@ -338,6 +353,8 @@ def _own_sid(target_user_id: int):
 
 @admin_bp.put("/api/admin/users/<int:user_id>/roles")
 @site
+@fresh_login(15)
+@audited("roles_set", target=lambda kw, b, o: who(kw["user_id"]), detail=lambda kw, b, o: {"roles": (b or {}).get("roles")})
 def set_roles(user_id: int):
     """Set a user's roles to exactly the given list (checkboxes in the admin UI)."""
     data = request.get_json(silent=True) or {}
@@ -400,6 +417,8 @@ def db_backup():
 
 @admin_bp.post("/api/admin/db/restore")
 @site
+@fresh_login(15)
+@audited("database_restored", detail=lambda kw, b, o: {"exported_at": (o or {}).get("exported_at"), "from_schema": (o or {}).get("schema_version"), "rows": sum(int(v) for v in ((o or {}).get("restored") or {}).values() if isinstance(v, int))})
 def db_restore():
     """
     Restore the database from a backup JSON produced by /api/admin/db/backup.
@@ -600,6 +619,7 @@ def job_status():
 
 @admin_bp.post("/api/admin/films/lengths")
 @site
+@audited("film_lengths_lookup_started")
 def look_up_lengths():
     """Look up the running time of every film that has none, from archive.org, in the background (the status is
     on `GET /api/admin/jobs/status`, `kind: "lengths"`). 409 while another background job runs."""
@@ -615,6 +635,8 @@ _ALL_NOTIFICATIONS = ("reviewers_ready", "all_reviewed", "judges_ready", "judges
 
 @admin_bp.post("/api/admin/db/reset-all")
 @site
+@fresh_login(15)
+@audited("reset_all", detail=lambda kw, b, o: (o or {}).get("deleted"))
 def reset_all_places():
     """**Destructive.** Delete every assignment and every rating (with its scores), the finalists and the honorable mentions
     in **every** place (the main contest and all watch parties, closed ones too), and forget the automatic emails that
@@ -639,6 +661,8 @@ def reset_all_places():
 
 @admin_bp.post("/api/admin/db/empty")
 @site
+@fresh_login(15)
+@audited("films_emptied", detail=lambda kw, b, o: (o or {}).get("deleted"))
 def empty_db():
     """Delete all films (users, roles and settings are kept). Only when nothing is handed out: ratings can't exist without
     their film, so the assignments and ratings of every place have to be deleted first (`/api/admin/db/reset-all`);
@@ -693,6 +717,7 @@ def import_preview():
 
 @admin_bp.post("/api/admin/import")
 @site
+@audited("films_imported", when=lambda kw, b, o: not (b or {}).get("dry_run"), detail=lambda kw, b, o: {"on_existing": (b or {}).get("on_existing"), "lookup_titles": bool((b or {}).get("lookup_titles")), "result": (o or {}).get("summary") or {k: v for k, v in (o or {}).items() if isinstance(v, int)}})
 def import_films():
     """Import films from a CSV using a column mapping; `dry_run` only reports what would happen."""
     data = request.get_json(silent=True) or {}

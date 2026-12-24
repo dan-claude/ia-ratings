@@ -6,11 +6,12 @@ member: reusable sign-in links and ending sessions stay site-admin routes in rou
 """
 from flask import Blueprint, current_app, g, jsonify, request
 
-from ..access import host, member, site
+from ..access import fresh_login, host, member, site
 from ..repositories.party_repo import MAIN_PARTY_ID
 from ..services.email_link_service import EmailNotConfigured, EmailThrottled
 from ..services.login_link_service import to_iso
 from ..services.mailer import MailError
+from ..services.audit_service import audited, who
 from ..services.party_service import PartyError
 from .auth import dev_url
 
@@ -48,6 +49,7 @@ def list_parties():
 
 @parties_bp.post("/api/parties")
 @site
+@audited("party_created", target=lambda kw, b, o: ((o or {}).get("party") or {}).get("name"), detail=lambda kw, b, o: {"host": (b or {}).get("host_email"), "cap": (b or {}).get("member_cap"), "judging": (b or {}).get("judging_enabled")})
 def create_party():
     """Add a watch party: `{"name", "event_date"?, "host_email"?, "member_cap"?, "judging_enabled"?}`. The host's account
     is created if there is none; **nothing is emailed** (use the people routes' email-link to send them a link).
@@ -77,6 +79,7 @@ def get_party(party_id: int):
 
 @parties_bp.patch("/api/parties/<int:party_id>")
 @site
+@audited("party_updated", party=True, target=lambda kw, b, o: ((o or {}).get("party") or {}).get("name"), detail=lambda kw, b, o: {"changed": sorted((b or {}).keys())})
 def update_party(party_id: int):
     """Rename, change the date label or the member cap: `{"name"?, "event_date"?, "member_cap"?}`."""
     try:
@@ -89,6 +92,7 @@ def update_party(party_id: int):
 
 @parties_bp.post("/api/parties/<int:party_id>/close")
 @site
+@audited("party_closed", party=True, target=lambda kw, b, o: ((o or {}).get("party") or {}).get("name"))
 def close_party(party_id: int):
     """Make a party read-only (it can still be looked at and downloaded from). Reversible."""
     try:
@@ -101,6 +105,7 @@ def close_party(party_id: int):
 
 @parties_bp.post("/api/parties/<int:party_id>/reopen")
 @site
+@audited("party_reopened", party=True, target=lambda kw, b, o: ((o or {}).get("party") or {}).get("name"))
 def reopen_party(party_id: int):
     try:
         party = _svc().reopen(party_id)
@@ -112,6 +117,8 @@ def reopen_party(party_id: int):
 
 @parties_bp.delete("/api/parties/<int:party_id>")
 @site
+@fresh_login(15)
+@audited("party_deleted", target=lambda kw, b, o: (b or {}).get("confirm"), detail=lambda kw, b, o: {"party_id": kw.get("party_id"), "deleted": (o or {}).get("deleted")})
 def delete_party(party_id: int):
     """**Destructive.** Delete a watch party with its people's roles, handed-out films, ratings, finalists, settings and
     email records (accounts stay). Body `{"confirm": "<the party's name>"}`."""
@@ -149,6 +156,7 @@ def list_members(party_id: int):
 
 @parties_bp.post("/api/parties/<int:party_id>/members")
 @host
+@audited("member_added", party=True, target=lambda kw, b, o: ((o or {}).get("member") or {}).get("email"), detail=lambda kw, b, o: {"roles": ((o or {}).get("member") or {}).get("roles"), "email_sent": bool((b or {}).get("send_email"))})
 def add_member(party_id: int):
     """Add a person by email with roles in this party: `{"email", "roles": ["reviewer"|"judge"|"host", ...],
     "send_email"?: true}`. An account is made if there is none; the answer is the same whether or not there was one.
@@ -177,6 +185,7 @@ def add_member(party_id: int):
 
 @parties_bp.put("/api/parties/<int:party_id>/members/<int:user_id>")
 @host
+@audited("member_roles_set", party=True, target=lambda kw, b, o: who(kw["user_id"]), detail=lambda kw, b, o: {"roles": (b or {}).get("roles")})
 def set_member_roles(party_id: int, user_id: int):
     """Set a member's roles in this party exactly: `{"roles": [...]}` (at least one; use DELETE to remove them)."""
     try:
@@ -190,6 +199,7 @@ def set_member_roles(party_id: int, user_id: int):
 
 @parties_bp.delete("/api/parties/<int:party_id>/members/<int:user_id>")
 @host
+@audited("member_removed", party=True, target=lambda kw, b, o: who(kw["user_id"]))
 def remove_member(party_id: int, user_id: int):
     """Take a person out of this party. Their ratings stay."""
     try:
@@ -214,6 +224,7 @@ def _send_link(party_id: int, user_id: int, kind: str) -> dict:
 
 @parties_bp.post("/api/parties/<int:party_id>/members/<int:user_id>/email-link")
 @host
+@audited("link_emailed", party=True, target=lambda kw, b, o: who(kw["user_id"]))
 def email_member_link(party_id: int, user_id: int):
     """Email a member a fresh one-time link (valid 7 days, works once; their earlier unused ones stop working). It goes
     to the person's own inbox: a host never sees a link. 404 if they aren't in this party, 409 email not set up,

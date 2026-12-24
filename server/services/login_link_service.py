@@ -7,7 +7,7 @@ from ..repositories.login_link_repo import LoginLinkRepository
 from ..repositories.session_repo import SessionRepository
 from ..repositories.user_repo import UserRepository, normalize_email
 
-DEFAULT_LINK_DAYS = 30
+DEFAULT_LINK_DAYS = 7
 _DB_FORMAT = "%Y-%m-%d %H:%M:%S"
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -111,6 +111,11 @@ class LoginLinkService:
             return None
         return self.links.find_valid_user_id(token)
 
+    def touch(self, token) -> None:
+        """Record that this link was just used to sign in."""
+        if isinstance(token, str) and token:
+            self.links.mark_used(token)
+
     def list_users(self) -> list[dict]:
         links = self.links.active_links()
         in_parties = self.users.watch_party_counts()
@@ -129,6 +134,8 @@ class LoginLinkService:
                 "link": None if not link else {
                     "state": "expired" if link["expired"] else "active",
                     "expires_at": to_iso(link["expires_at"]),
+                    "last_used_at": to_iso(link["last_used_at"]) if link.get("last_used_at") else None,
+                    "use_count": link.get("use_count", 0),
                 },
             })
         return out

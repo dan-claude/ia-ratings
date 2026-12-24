@@ -68,6 +68,8 @@ PARTY_REQUESTS = {
     "party.my_films": ("GET", "/me/films", None),
     "party.my_results": ("GET", "/me/results", None),
     "party.my_results_csv": ("GET", "/me/results.csv", None),
+    "party.activity": ("GET", "/admin/activity", None),
+    "party.activity_csv": ("GET", "/admin/activity.csv", None),
     "party.my_honorable_mention": ("GET", "/me/honorable-mention", None),
     "party.choose_honorable_mention": ("PUT", "/me/honorable-mention", {"identifier": "f1"}),
     "party.remove_honorable_mention": ("DELETE", "/me/honorable-mention?round=reviewers", None),

@@ -78,7 +78,7 @@ def test_invite_expiry_can_be_a_date_or_a_datetime(app):
     assert a == "2999-05-06T23:59:59Z"
     b = invite(admin, "b@example.com", expires_at="2999-05-06T10:00:00+02:00").get_json()["link"]["expires_at"]
     assert b == "2999-05-06T08:00:00Z"
-    c = invite(admin, "c@example.com").get_json()["link"]["expires_at"]           # default: about 30 days
+    c = invite(admin, "c@example.com").get_json()["link"]["expires_at"]           # default: 7 days
     assert c.startswith("20")
 
 
@@ -220,7 +220,7 @@ def test_users_list_shows_roles_and_link_state(app):
     rows = {u["email"]: u for u in admin.get("/api/admin/users").get_json()}
     assert rows["admin@example.com"]["link"] is None and rows["c@example.com"]["link"] is None
     assert rows["a@example.com"]["link"]["state"] == "expired"
-    assert rows["b@example.com"]["link"] == {"state": "active", "expires_at": "2999-01-01T23:59:59Z"}
+    assert rows["b@example.com"]["link"] == {"state": "active", "expires_at": "2999-01-01T23:59:59Z", "last_used_at": None, "use_count": 0}
     assert rows["a@example.com"]["roles"] == ["reviewer"] and rows["b@example.com"]["is_judge"] is True
     assert "token" not in json.dumps(rows) and "password_hash" not in json.dumps(rows)
 

@@ -11,6 +11,7 @@ from ..access import ctx, host, member, place_id
 from ..repositories.party_repo import MAIN_PARTY_ID
 from ..services.distribution_service import DistributionError
 from ..services.email_link_service import EmailNotConfigured
+from ..services.audit_service import audited, who
 from ..services.honorable_mention_service import MentionLocked
 from ..services.rating_service import NothingToRate, RatingLocked
 from ..services.ranking_service import PoolError
@@ -177,6 +178,7 @@ def notifications_status():
 
 @party_bp.post("/admin/notifications/<kind>/send")
 @host
+@audited("emails_sent", party=True, target=lambda kw, b, o: kw.get("kind"), detail=lambda kw, b, o: {"which": (b or {}).get("only"), "queued": (o or {}).get("queued")})
 def notifications_send(kind: str):
     """Send, or send again, the automatic emails of one kind: `{"only": "unsent" | "failed" | "all",
     "user_ids"?: [..]}` (default "unsent": everyone who has none yet). They are queued and sent in the
@@ -203,6 +205,7 @@ def settings_get():
 
 @party_bp.put("/admin/settings")
 @host
+@audited("settings_changed", party=True, detail=lambda kw, b, o: {"settings": sorted((b or {}).keys()) if isinstance(b, dict) else None})
 def settings_put():
     """Change settings: `{"finalist_count": 20}`, each optional. 400 for an unknown setting or a bad value (the main
     contest's reviews per film and judging round can't be changed). A watch party's judging round can't be switched off
@@ -235,6 +238,7 @@ _ALL_NOTIFICATIONS = ("reviewers_ready", "all_reviewed", "judges_ready", "judges
 
 @party_bp.post("/admin/distribute")
 @host
+@audited("films_handed_out", party=True)
 def distribute():
     """Give every film to two different reviewers, chosen at random. Runs once (409 if films
     have already been handed out; reset first). It sends nothing: the reviewers' "films are ready" emails are
@@ -249,6 +253,7 @@ def distribute():
 
 @party_bp.post("/admin/distribute/reset")
 @host
+@audited("hand_out_reset", party=True, detail=lambda kw, b, o: (o or {}).get("deleted"))
 def distribute_reset():
     """**Destructive.** Delete every assignment and every rating, and clear the judges' pool, so
     the films can be handed out again. Body `{"confirm": "RESET"}`."""
@@ -263,6 +268,7 @@ def distribute_reset():
 
 @party_bp.post("/admin/assignments")
 @host
+@audited("film_assigned", party=True, target=lambda kw, b, o: who((b or {}).get("user_id")), detail=lambda kw, b, o: {"film": (b or {}).get("identifier")})
 def assign_film():
     """Hand one film to one reviewer or judge by hand: `{"user_id": 3, "identifier": "film-a"}`."""
     data = request.get_json(silent=True) or {}
@@ -280,6 +286,7 @@ def assign_film():
 
 @party_bp.delete("/admin/assignments/<int:user_id>/<identifier>")
 @host
+@audited("film_unassigned", party=True, target=lambda kw, b, o: who(kw["user_id"]), detail=lambda kw, b, o: {"film": kw.get("identifier")})
 def unassign_film(user_id: int, identifier: str):
     """Take a film off a person's list (not once they have rated it: ratings are final). A person who
     holds the film in both rounds needs `?round=reviewers|judges` to say which."""
@@ -379,6 +386,7 @@ def judges_pool_preview():
 
 @party_bp.post("/admin/judges-pool")
 @host
+@audited("finalists_confirmed", party=True, detail=lambda kw, b, o: {"count": (b or {}).get("count"), "added_by_hand": len((b or {}).get("add") or []), "removed": len((b or {}).get("remove") or [])})
 def confirm_judges_pool():
     """Confirm the finalists: the top `count` films, less any in `remove` and plus any in `add` (identifiers).
     Same checks as the preview, plus: no tie at the cut-off, and no finalists yet. It closes the reviewing round
@@ -396,6 +404,7 @@ def confirm_judges_pool():
 
 @party_bp.patch("/admin/judges-pool")
 @host
+@audited("finalists_edited", party=True, detail=lambda kw, b, o: {"added": len((b or {}).get("add") or []), "removed": len((b or {}).get("remove") or [])})
 def edit_judges_pool():
     """Add films to the confirmed finalists by hand and/or take films out: `{"add": [identifiers], "remove": [identifiers]}`,
     each optional. Only until the finalists are given to the judges (409 `finalists_given`); 409 `no_pool` when there
@@ -413,6 +422,7 @@ def edit_judges_pool():
 
 @party_bp.post("/admin/judges-pool/assign")
 @host
+@audited("finalists_given_to_judges", party=True)
 def assign_judges_pool():
     """Give every finalist to every judge (idempotent: run it again for judges added later). Sends nothing:
     the judges' email is sent separately (`POST /api/admin/notifications/judges_ready/send`)."""
@@ -425,6 +435,7 @@ def assign_judges_pool():
 
 @party_bp.delete("/admin/judges-pool")
 @host
+@audited("finalists_cleared", party=True)
 def clear_judges_pool():
     """Clear the pool and the judges' unrated pool assignments so it can be chosen again.
     409 `judges_have_rated` once a judge has rated a pool film."""
@@ -516,6 +527,31 @@ def results_ratings_csv():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return _csv_response(text, "results_ratings.csv")
+
+
+def _activity_args() -> dict:
+    """The place's view of the audit trail: the main contest's (a site admin) sees everything, a watch party's host sees that
+    party's own rows."""
+    pid = place_id()
+    return {"party_id": None if pid == MAIN_PARTY_ID else pid, "include_site_wide": False,
+            "q": request.args.get("q", ""), "action": request.args.get("action", "")}
+
+
+@party_bp.get("/admin/activity")
+@host
+def activity():
+    """Who did what, newest first: sign-ins and every privileged action (`?q=`, `?action=`, `?limit=` 1 to 200, `?offset=`). The
+    main contest's page (site admins) shows the whole site; a watch party's host sees what happened in that party."""
+    limit = min(200, max(1, request.args.get("limit", 50, type=int) or 50))
+    offset = max(0, request.args.get("offset", 0, type=int) or 0)
+    return jsonify(current_app.services["audit"].page(limit=limit, offset=offset, **_activity_args()))
+
+
+@party_bp.get("/admin/activity.csv")
+@host
+def activity_csv():
+    """The same list as a CSV (every matching row, same filters)."""
+    return _csv_response(current_app.services["audit"].csv(**_activity_args()), "activity.csv")
 
 
 @party_bp.get("/admin/honorable-mentions")
