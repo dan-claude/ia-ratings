@@ -390,3 +390,124 @@ def test_participants_exist_only_in_watch_parties(app):
     admin, _ = make_user(app, "site@example.org", ["admin"])
     r = admin.put(f"/api/admin/users/{make_user(app, 'x@example.org')[1]}/roles", json={"roles": ["participant"]})
     assert r.status_code == 400
+
+
+# ---- B3: removing a person completely --------------------------------------------------------------------------------------------------
+
+def _remove(admin, uid, email):
+    return admin.delete(f"/api/admin/users/{uid}", json={"confirm": email})
+
+
+def test_a_person_who_never_held_a_film_is_deleted_completely(app):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    pid, host, _ = make_party(app)
+    guest, gid = add_member(app, pid, "gone@example.org", ("reviewer",))
+    r = _remove(admin, gid, "gone@example.org")
+    assert r.status_code == 200 and r.get_json()["result"] == "deleted"
+    assert app.repos["users"].get_by_id(gid) is None
+    assert app.repos["memberships"].roles(pid, gid) == []
+    assert guest.get("/api/me").status_code == 401                              # their sign-in ended at once
+
+
+def test_a_person_with_ratings_is_archived_and_the_results_do_not_change(app):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    other, oid = make_user(app, "other@example.org", ["reviewer"])
+    for who_id in (rid, oid):
+        assign(app, who_id, seed_film(app, "f1") if who_id == rid else app.repos["films"].get_by_identifier("f1")["id"])
+    for c in (rev, other):
+        assert c.post("/api/films/f1/ratings", json={"scores": {"aesthetic": 8, "sound": 8, "appeal": 8}, "comment": ""}).status_code == 200
+    before = admin.get("/api/admin/results/films").get_json()
+    r = _remove(admin, rid, "rev@example.org")
+    assert r.status_code == 200 and r.get_json()["result"] == "archived"
+    assert admin.get("/api/admin/results/films").get_json() == before                               # nothing in the results moved
+    assert rev.get("/api/me").status_code == 401 and rev.get("/api/me/films").status_code == 401
+    emails = [u["email"] for u in admin.get("/api/admin/users").get_json()]
+    assert "rev@example.org" not in emails
+    removed = admin.get("/api/admin/users?removed=1").get_json()
+    assert [u["email"] for u in removed] == ["rev@example.org"] and removed[0]["archived_at"]
+    assert rid not in app.services["notifications"].audience(1, "reviewers_ready")
+
+
+def test_an_archived_person_cannot_sign_in_or_ask_for_a_link_and_their_old_link_is_dead(mail):
+    app, fake, admin = mail
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    assign(app, rid, seed_film(app, "f1"))
+    assert rev.post("/api/films/f1/ratings", json={"scores": {"aesthetic": 5, "sound": 5, "appeal": 5}, "comment": ""}).status_code == 200
+    link = admin.post(f"/api/admin/users/{rid}/login-link", json={}).get_json()["link"]
+    token = link["path"].split("#", 1)[1]
+    assert _remove(admin, rid, "rev@example.org").get_json()["result"] == "archived"
+    assert _signin(app, token).status_code == 401
+    before = len(fake.calls)
+    app.services["email_links"].request_link("rev@example.org")
+    app.services["email_links"].wait()
+    assert len(fake.calls) == before                                                                  # nothing is emailed to a removed person
+
+
+def test_adding_a_removed_persons_address_asks_first_and_then_brings_the_account_back(app):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    assign(app, rid, seed_film(app, "f1"))
+    rev.post("/api/films/f1/ratings", json={"scores": {"aesthetic": 5, "sound": 5, "appeal": 5}, "comment": ""})
+    _remove(admin, rid, "rev@example.org")
+    asked = admin.post("/api/admin/users", json={"email": "Rev@Example.org", "roles": ["reviewer"]})
+    assert asked.status_code == 409 and asked.get_json()["code"] == "archived_person" and asked.get_json()["archived_at"]
+    back = admin.post("/api/admin/users", json={"email": "rev@example.org", "roles": ["judge"], "restore": True})
+    assert back.status_code == 201 and back.get_json()["restored"] is True and back.get_json()["user"]["id"] == rid
+    row = app.repos["users"].get_by_id(rid)
+    assert row["archived_at"] is None and row["is_judge"] == 1 and row["is_reviewer"] == 0
+    assert app.db.fetchone("SELECT COUNT(*) AS n FROM ratings WHERE user_id = ?", (rid,))["n"] == 1      # the ratings are still theirs
+    assert "rev@example.org" in [u["email"] for u in admin.get("/api/admin/users").get_json()]
+
+
+def test_removing_needs_the_email_the_admin_and_not_yourself(app):
+    admin, aid = make_user(app, "site@example.org", ["admin"])
+    other, oid = make_user(app, "o@example.org", ["reviewer"])
+    assert admin.delete(f"/api/admin/users/{oid}", json={"confirm": "wrong@example.org"}).status_code == 400
+    assert admin.delete(f"/api/admin/users/{oid}").status_code == 400
+    assert _remove(admin, aid, "site@example.org").status_code == 409
+    assert other.delete(f"/api/admin/users/{aid}", json={"confirm": "site@example.org"}).status_code == 403
+    assert admin.delete("/api/admin/users/9999", json={"confirm": "x"}).status_code == 404
+
+
+def test_a_host_cannot_add_a_removed_persons_address_to_a_party(app):
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    assign(app, rid, seed_film(app, "f1"))
+    rev.post("/api/films/f1/ratings", json={"scores": {"aesthetic": 5, "sound": 5, "appeal": 5}, "comment": ""})
+    _remove(admin, rid, "rev@example.org")
+    pid, host, _ = make_party(app)
+    r = host.post(f"/api/parties/{pid}/members", json={"email": "rev@example.org", "roles": ["reviewer"]})
+    assert r.status_code == 400 and app.repos["memberships"].roles(pid, rid) == []
+
+
+def test_a_backup_from_schema_12_still_restores(app):
+    """A backup made before schema 13 has none of its columns; restoring it leaves them at their defaults."""
+    import json
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    assign(app, rid, seed_film(app, "f1"))
+    backup = json.loads(admin.get("/api/admin/db/backup").data)
+    backup["schema_version"] = 12
+    for row in backup["tables"]["users"]:
+        row.pop("archived_at", None)
+    for row in backup["tables"]["films"]:
+        row.pop("archive_status", None)
+        row.pop("archive_checked_at", None)
+    r = admin.post("/api/admin/db/restore", json=backup)
+    assert r.status_code == 200, r.get_json()
+    assert app.repos["users"].get_by_email("rev@example.org")["archived_at"] is None
+    assert app.repos["films"].get_by_identifier("f1")["archive_status"] is None
+    assert admin.get("/api/admin/results/films").status_code == 200
+
+
+def test_a_backup_keeps_a_removed_person_removed(app):
+    import json
+    admin, _ = make_user(app, "site@example.org", ["admin"])
+    rev, rid = make_user(app, "rev@example.org", ["reviewer"])
+    assign(app, rid, seed_film(app, "f1"))
+    rev.post("/api/films/f1/ratings", json={"scores": {"aesthetic": 5, "sound": 5, "appeal": 5}, "comment": ""})
+    _remove(admin, rid, "rev@example.org")
+    backup = json.loads(admin.get("/api/admin/db/backup").data)
+    assert admin.post("/api/admin/db/restore", json=backup).status_code == 200
+    assert app.repos["users"].get_by_email("rev@example.org")["archived_at"]

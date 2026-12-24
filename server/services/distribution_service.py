@@ -205,7 +205,7 @@ class DistributionService:
 
         people = []
         role_names = {m["id"]: m["roles"] for m in self.members.members()}
-        for u in self.users.list_all():
+        for u in self.users.list_all(include_archived=True):             # (a removed person's ratings are still part of the totals)
             roles = role_names.get(int(u["id"]), [])
             if self.members.party_id == MAIN_PARTY_ID and u["is_admin"]:
                 roles = ["admin", *roles]           # (the main contest is run by the site admins)
@@ -213,7 +213,8 @@ class DistributionService:
             if not (set(roles) & set(RATING_ROLES)) and not counts:
                 continue
             c = counts or {"assigned": 0, "seen": 0, "rated": 0}
-            people.append({"id": int(u["id"]), "email": u["email"], "roles": roles, **c, "total": sum(c.values())})
+            people.append({"id": int(u["id"]), "email": u["email"], "roles": roles, **c, "total": sum(c.values()),
+                           **({"removed": True} if u["archived_at"] else {})})
 
         return {
             "overall": {

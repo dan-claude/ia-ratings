@@ -420,6 +420,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   const [invLinkType, setInvLinkType] = useState('')   // link type for an emailed invite: '' = as the site setting says
   const [invLinkDays, setInvLinkDays] = useState('')
   const [emailChoice, setEmailChoice] = useState({})   // user id -> { type, days } picked for one "Email link"
+  const [showRemoved, setShowRemoved] = useState(false)  // list the people who were removed (kept because they have ratings) instead
 
   async function loadTables() {
     setDbLoading(true)
@@ -450,7 +451,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
   async function loadUsers() {
     setUsersLoading(true)
     setUsersError('')
-    const { ok, data } = await apiJson('/api/admin/users')
+    const { ok, data } = await apiJson(showRemoved ? '/api/admin/users?removed=1' : '/api/admin/users')
     setUsersLoading(false)
     if (ok) setUsers(data)
     else setUsersError(data?.error || 'Failed to load users')
@@ -469,6 +470,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     setInvExpiry(dateInDays(siteSet.site_reusable_link_days))
   }, [siteSet])
   const reusableDays = siteSet?.site_reusable_link_days ?? 7
+  useEffect(() => { if (users !== null) loadUsers() }, [showRemoved])   // switch between the people and the removed people
 
   // Send one person's failed automatic email again.
   async function retryNotification(u, kind) {
@@ -526,19 +528,24 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     loadUsers()
   }
 
-  async function sendInvite(e) {
-    e.preventDefault()
+  async function sendInvite(e, restore = false) {
+    e?.preventDefault?.()
     setInvBusy(true); setActionMsg(''); setNewLink(null); setCopied(false)
     const roles = Object.keys(invRoles).filter((r) => invRoles[r])
+    const body = invMode === 'email' ? { email: invEmail, roles, send_email: true, link_type: invLinkType || undefined, link_days: invLinkDays ? Number(invLinkDays) : undefined }
+      : invMode === 'link' ? { email: invEmail, roles, show_link: true, expires_at: invExpiry || null }
+        : { email: invEmail, roles }
     const { ok, data } = await apiJson('/api/admin/users', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        invMode === 'email' ? { email: invEmail, roles, send_email: true, link_type: invLinkType || undefined, link_days: invLinkDays ? Number(invLinkDays) : undefined }
-          : invMode === 'link' ? { email: invEmail, roles, show_link: true, expires_at: invExpiry || null }
-            : { email: invEmail, roles }),
+      body: JSON.stringify(restore ? { ...body, restore: true } : body),
     })
     setInvBusy(false)
+    if (!ok && data?.code === 'archived_person') {
+      // The address belongs to someone who was removed but kept (they have ratings). Bringing them back is the admin's call.
+      if (window.confirm(`${data.email} was removed on ${new Date(data.archived_at).toLocaleDateString()}. Their ratings were kept.\n\nAdd them back? The same account returns with its ratings and holds only the roles you ticked now.`)) return sendInvite(null, true)
+      return
+    }
     if (!ok) { setActionMsg(`Error: ${data?.error || 'Could not add that person'}`); return }
     setInvEmail('')
     if (invMode === 'email') {
@@ -548,7 +555,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     } else if (invMode === 'link') {
       setNewLink({ email: data.user.email, url: fullLinkUrl(data.link), expires_at: data.link.expires_at })
     } else {
-      setActionMsg(`Added ${data.user.email}${data.user.roles.length ? ` (${data.user.roles.join(', ')})` : ''}. Nothing was sent.`)
+      setActionMsg(`${data.restored ? 'Brought back' : 'Added'} ${data.user.email}${data.user.roles.length ? ` (${data.user.roles.join(', ')})` : ''}. Nothing was sent.`)
     }
     loadUsers()
   }
@@ -564,6 +571,16 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
     })
     if (!ok) { setActionMsg(`Error: ${data?.error || 'Could not create a link'}`); return }
     setNewLink({ email: u.email, url: fullLinkUrl(data.link), expires_at: data.link.expires_at })
+    loadUsers()
+  }
+
+  async function removePerson(u) {
+    const note = u.roles.length || u.watch_parties ? ` They hold ${[...u.roles, u.watch_parties ? `${u.watch_parties} watch ${u.watch_parties === 1 ? 'party role' : 'party roles'}` : ''].filter(Boolean).join(' and ')}, which end now.` : ''
+    if (!window.confirm(`Remove ${u.email}?\n\nThey are signed out everywhere, their links stop working, they lose every role in every place and are never emailed again.${note}\n\nIf they never held or rated a film the account is deleted. If they did, it is kept (hidden, unable to sign in) so the results do not change, and adding the same address again brings it back.`)) return
+    setActionMsg(''); setNewLink(null)
+    const { ok, data } = await apiJson(`/api/admin/users/${u.id}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: u.email }) })
+    if (!ok) { setActionMsg(`Error: ${data?.error || 'Could not remove that person'}`); return }
+    setActionMsg(data.result === 'deleted' ? `${u.email} was removed and the account deleted.` : `${u.email} was removed. They have ratings, so the account is kept hidden and cannot sign in; adding the address again brings it back.`)
     loadUsers()
   }
 
@@ -1107,8 +1124,23 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
             {usersError && <div style={{ color: 'var(--danger)', marginBottom: 8 }}>{usersError}</div>}
             <button onClick={() => { setActionMsg(''); loadUsers() }} disabled={usersLoading} style={{ marginBottom: 10, fontSize: 12 }}>
               {usersLoading ? 'Loading…' : '↻ Update'}
-            </button>
-            {users && (() => {
+            </button>{' '}
+            <button onClick={() => setShowRemoved(!showRemoved)} aria-pressed={showRemoved} style={{ marginBottom: 10, fontSize: 12 }}>{showRemoved ? '← Back to the people' : 'Show removed people'}</button>
+            {showRemoved && users && (
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 13, color: 'var(--muted-2)', marginBottom: 6 }}>
+                  People who were removed but kept because they hold or rated films: their ratings are still in the results. They can't sign in and are never emailed.
+                  To bring one back, add their email address again above.
+                </div>
+                {users.length === 0 ? <p style={{ color: 'var(--muted)' }}>Nobody has been removed.</p> : (
+                  <table className="grid-table" style={{ tableLayout: 'auto', fontSize: 13 }}>
+                    <thead><tr><th>email</th><th>removed</th></tr></thead>
+                    <tbody>{users.map((u) => <tr key={u.id}><td style={{ wordBreak: 'break-all' }}>{u.email}</td><td>{new Date(u.archived_at).toLocaleDateString()}</td></tr>)}</tbody>
+                  </table>
+                )}
+              </div>
+            )}
+            {users && !showRemoved && (() => {
               const FILTERS = [
                 ['all', 'All', () => true],
                 ['reviewer', 'Reviewers', (u) => u.is_reviewer],
@@ -1192,6 +1224,7 @@ function AdminPanel({ apiJson, onDataChanged, meId, page }) {
                             <button style={{ fontSize: 12 }} onClick={() => issueLink(u)}>New link</button>
                             {u.link && <button style={{ fontSize: 12 }} onClick={() => changeExpiry(u)}>Set expiry</button>}
                             {u.link && <button style={{ fontSize: 12, color: 'var(--danger)' }} onClick={() => cancelLink(u)}>Cancel link</button>}
+                            {u.id !== meId && <button style={{ fontSize: 12, color: 'var(--danger)' }} onClick={() => removePerson(u)} title="Sign them out, end their links and roles, and remove them from every list">Remove person…</button>}
                           </div>}
                         </td>
                         <td style={{ fontSize: 12 }}>

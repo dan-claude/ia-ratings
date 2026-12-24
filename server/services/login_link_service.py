@@ -83,6 +83,12 @@ class LoginLinkService:
         token = self.links.issue(uid, expiry)
         return {"user_id": uid, "email": email, "roles": list(roles), "link": self.link_payload(token, expiry)}
 
+    @staticmethod
+    def link_expiry_check(expires_at, issue_link: bool) -> None:
+        """Validate a chosen expiry before anything is changed (ValueError if it is not a future date)."""
+        if issue_link:
+            parse_expiry(expires_at)
+
     def reissue(self, user_id: int, expires_at=None, keep_sid: Optional[str] = None) -> dict:
         """A new link for an existing user; the old one stops working and their logins end."""
         if not self.users.get_by_id(user_id):
@@ -121,11 +127,12 @@ class LoginLinkService:
         if isinstance(token, str) and token:
             self.links.mark_used(token)
 
-    def list_users(self) -> list[dict]:
+    def list_users(self, removed: bool = False) -> list[dict]:
+        """The People page: everyone, or (`removed`) only the people who were removed but kept because they have ratings."""
         links = self.links.active_links()
         in_parties = self.users.watch_party_counts()
         out = []
-        for row in self.users.list_all():
+        for row in (self.users.list_archived() if removed else self.users.list_all()):
             link = links.get(int(row["id"]))
             out.append({
                 "id": int(row["id"]),
@@ -135,6 +142,7 @@ class LoginLinkService:
                 "is_reviewer": bool(row["is_reviewer"]),
                 "is_judge": bool(row["is_judge"]),
                 "roles": UserRepository.roles_of(row),
+                "archived_at": to_iso(row["archived_at"]) if row["archived_at"] else None,
                 "watch_parties": in_parties.get(int(row["id"]), 0),     # in how many watch parties they hold a role
                 "link": None if not link else {
                     "state": "expired" if link["expired"] else "active",

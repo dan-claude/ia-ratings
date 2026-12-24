@@ -123,6 +123,9 @@ def signin():
         # One message for unknown, cancelled and expired links: don't tell a guesser which.
         return jsonify({"error": "This sign-in link is not valid any more. Ask an administrator for a new one."}), 401
     user = current_app.repos["users"].get_by_id(uid)
+    if user is not None and user["archived_at"]:                     # a removed person: the same answer as for any link that doesn't work
+        audit.record_failed_signin()
+        return jsonify({"error": "This sign-in link is not valid any more. Ask an administrator for a new one."}), 401
     if (via == "reusable_link" or emailed_reusable) and admin_needs_email_link(user):
         audit.record("signin_refused", actor_id=uid, actor_email=user["email"], detail={"why": "administrators use emailed one-time links"})
         return jsonify({"error": ADMIN_LINK_MESSAGE, "code": "admin_needs_email_link"}), 401

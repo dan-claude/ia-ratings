@@ -163,8 +163,9 @@ def site_settings_put():
 @admin_bp.get("/api/admin/users")
 @site
 def list_users():
-    """Every user with their roles and the state of their sign-in link (none / active / expired)."""
-    users = current_app.services["links"].list_users()
+    """Every user with their roles and the state of their sign-in link (none / active / expired). People who were removed
+    but kept (they have ratings) are left out; `?removed=1` lists only them."""
+    users = current_app.services["links"].list_users(removed=request.args.get("removed") == "1")
     emailed = current_app.repos["email_tokens"].latest_states()
     sent = current_app.services["notifications"].for_party(MAIN_PARTY_ID).by_user()
     for u in users:
@@ -202,6 +203,11 @@ def invite_user():
     if not isinstance(show_link, bool):
         return jsonify({"error": "show_link must be true or false"}), 400
     emails = current_app.services["email_links"]
+    old = current_app.repos["users"].get_by_email(email)
+    restoring = bool(old and old["archived_at"])
+    if restoring and data.get("restore") is not True:
+        return jsonify({"error": "This address belongs to a person who was removed (their ratings were kept). Add them back to bring the same account back.",
+                        "code": "archived_person", "email": old["email"], "archived_at": to_iso(old["archived_at"])}), 409
     if show_link and "admin" in roles and emails.status(dev_url())["configured"] and not current_app.config.get("DEV_MODE") \
             and not current_app.config.get("ALLOW_ADMIN_REUSABLE_LINKS"):
         return jsonify({"error": "Reusable links are not issued for administrators while email is set up: tick \"email a one-time link\" instead.",
@@ -216,14 +222,23 @@ def invite_user():
         except EmailNotConfigured as exc:
             return jsonify({"error": str(exc), "code": "email_not_configured"}), 409
     try:
-        res = current_app.services["links"].invite(
-            email, list(dict.fromkeys(roles)), data.get("expires_at"), issue_link=show_link)
+        if restoring:
+            # the same account comes back, with its ratings; it holds exactly the roles asked for
+            wanted = list(dict.fromkeys(roles))
+            current_app.services["links"].link_expiry_check(data.get("expires_at"), show_link)
+            current_app.repos["users"].unarchive(int(old["id"]))
+            current_app.repos["users"].set_roles(int(old["id"]), wanted)
+            link = current_app.services["links"].reissue(int(old["id"]), data.get("expires_at")) if show_link else None
+            res = {"user_id": int(old["id"]), "email": old["email"], "roles": wanted, "link": link, "restored": True}
+        else:
+            res = current_app.services["links"].invite(
+                email, list(dict.fromkeys(roles)), data.get("expires_at"), issue_link=show_link)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except KeyError as exc:
         return jsonify({"error": exc.args[0]}), 409
     current_app.logger.info("admin.invite user_id=%s invited=%s emailed=%s link=%s", session.get("user_id"), res["user_id"], send_email, show_link)
-    body = {"ok": True, "user": {"id": res["user_id"], "email": res["email"], "roles": res["roles"]}, "link": res["link"]}
+    body = {"ok": True, "user": {"id": res["user_id"], "email": res["email"], "roles": res["roles"]}, "link": res["link"], "restored": bool(res.get("restored"))}
     if send_email:
         body["email"] = {k: v for k, v in _send_link(res["user_id"], "invite", override).items() if k != "status"}
     return jsonify(body), 201
@@ -258,6 +273,28 @@ def _send_link(user_id: int, kind: str, override: Optional[dict] = None) -> dict
         return {"sent": False, "error": str(exc), "status": status}
     current_app.logger.info("admin.email_link.sent user_id=%s target=%s", session.get("user_id"), user_id)
     return {"sent": True, **res}
+
+
+@admin_bp.delete("/api/admin/users/<int:user_id>")
+@site
+@fresh_login(15)
+@audited("person_removed", target=lambda kw, b, o: who(kw["user_id"]), detail=lambda kw, b, o: {"result": (o or {}).get("result")})
+def remove_person(user_id: int):
+    """Remove a person completely: their sign-ins, links and roles in every place end, and they are never emailed again.
+    With no films held or rated the account is deleted ("deleted"); otherwise it is kept but hidden and unable to sign in,
+    so the results do not change ("archived"; adding the same email address again brings the account back). Body
+    `{"confirm": "<their email address>"}`. Not yourself. 400 bad confirmation, 404 no such person, 409 you can't remove yourself."""
+    users = current_app.repos["users"]
+    row = users.get_by_id(user_id)
+    if not row or row["archived_at"]:
+        return jsonify({"error": "User not found"}), 404
+    if user_id == session.get("user_id"):
+        return jsonify({"error": "You can't remove yourself. Ask another administrator.", "code": "cannot_remove_self"}), 409
+    if (request.get_json(silent=True) or {}).get("confirm") != row["email"]:
+        return jsonify({"error": "Send the person's email address as \"confirm\" to remove them"}), 400
+    result = users.remove_everywhere(user_id)
+    current_app.logger.warning("admin.person.removed user_id=%s target=%s result=%s", session.get("user_id"), user_id, result)
+    return jsonify({"ok": True, "user_id": user_id, "result": result})
 
 
 @admin_bp.post("/api/admin/users/<int:user_id>/email-link")

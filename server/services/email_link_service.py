@@ -172,7 +172,7 @@ class EmailLinkService:
     def _request_link(self, email: str, fallback_url: Optional[str]) -> None:
         try:
             user = self.users.get_by_email(email)
-            if user:
+            if user and not user["archived_at"]:
                 self.send_link(user["id"], "self", fallback_url)
                 logger.info("signin.link_requested sent user_id=%s", user["id"])
             else:

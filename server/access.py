@@ -52,7 +52,7 @@ def enter(level: str):
     if not uid:
         return _refuse(401, "Not logged in")
     user = current_app.repos["users"].get_by_id(uid)
-    if not user:
+    if not user or user["archived_at"]:
         return _refuse(401, "Not logged in")
     g.user_id, g.user, g.is_site_admin = uid, user, bool(user["is_admin"])
     if level == SIGNED_IN:

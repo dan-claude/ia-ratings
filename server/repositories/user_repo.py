@@ -17,7 +17,7 @@ _ROLE_SQL = {"admin": "u.is_admin = 1", "reviewer": _MAIN_ROLE % "reviewer", "ju
 # A users row as every caller sees it: is_reviewer / is_judge are the main contest's roles.
 _COLUMNS = ("u.id AS id, u.email AS email, u.is_admin AS is_admin, "
             f"{_ROLE_SQL['reviewer']} AS is_reviewer, {_ROLE_SQL['judge']} AS is_judge, "
-            "u.last_party_id AS last_party_id, u.created_at AS created_at")
+            "u.last_party_id AS last_party_id, u.created_at AS created_at, u.archived_at AS archived_at")
 
 
 def normalize_email(email: str) -> str:
@@ -57,8 +57,51 @@ class UserRepository:
     def get_by_id(self, user_id: int) -> Optional[sqlite3.Row]:
         return self.db.fetchone(f"SELECT {_COLUMNS} FROM users u WHERE u.id = ?", (user_id,))
 
-    def list_all(self) -> list[sqlite3.Row]:
-        return self.db.fetchall(f"SELECT {_COLUMNS} FROM users u ORDER BY u.id")
+    def list_all(self, include_archived: bool = False) -> list[sqlite3.Row]:
+        """Everyone, oldest first. People who were removed but kept because they have ratings ("archived") are left out
+        unless `include_archived`."""
+        where = "" if include_archived else " WHERE u.archived_at IS NULL"
+        return self.db.fetchall(f"SELECT {_COLUMNS} FROM users u{where} ORDER BY u.id")
+
+    def list_archived(self) -> list[sqlite3.Row]:
+        return self.db.fetchall(f"SELECT {_COLUMNS} FROM users u WHERE u.archived_at IS NOT NULL ORDER BY u.archived_at DESC, u.id")
+
+    def has_activity(self, user_id: int) -> bool:
+        """Does the person hold or have rated any film, or have an honorable mention, in any place? Then they can't simply be
+        deleted: their ratings are part of the results."""
+        return bool(self.db.fetchone(
+            "SELECT 1 FROM assignments WHERE user_id = ? UNION ALL SELECT 1 FROM ratings WHERE user_id = ? "
+            "UNION ALL SELECT 1 FROM honorable_mentions WHERE user_id = ? LIMIT 1", (int(user_id), int(user_id), int(user_id))))
+
+    def remove_everywhere(self, user_id: int) -> str:
+        """Take a person out of everything: sign-ins, links, roles in every place, emails. If they never held or rated a film
+        the account is deleted ("deleted"); otherwise it is kept, hidden and unable to sign in, so the results do not change
+        ("archived"). One transaction."""
+        uid = int(user_id)
+        conn = self.db.connect()
+        try:
+            with conn:
+                for table in ("user_sessions", "login_links", "email_login_tokens", "notifications", "admin_backup_settings", "memberships"):
+                    conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))
+                busy = conn.execute(
+                    "SELECT 1 FROM assignments WHERE user_id = ? UNION ALL SELECT 1 FROM ratings WHERE user_id = ? "
+                    "UNION ALL SELECT 1 FROM honorable_mentions WHERE user_id = ? LIMIT 1", (uid, uid, uid)).fetchone()
+                if busy:
+                    conn.execute("UPDATE users SET archived_at = datetime('now'), is_admin = 0, last_party_id = NULL WHERE id = ?", (uid,))
+                    return "archived"
+                conn.execute("DELETE FROM users WHERE id = ?", (uid,))
+                return "deleted"
+        finally:
+            conn.close()
+
+    def unarchive(self, user_id: int) -> None:
+        """Bring a removed (archived) person back: the same account, with its ratings. They hold no role until given one."""
+        conn = self.db.connect()
+        try:
+            with conn:
+                conn.execute("UPDATE users SET archived_at = NULL WHERE id = ?", (int(user_id),))
+        finally:
+            conn.close()
 
     def list_with_main_role(self, *roles: str) -> list[sqlite3.Row]:
         """Users holding at least one of `roles` in the **main contest** (or the site admin role), oldest first."""

@@ -175,6 +175,8 @@ class PartyService:
         isn't one."""
         row = self.users.get_by_email(email)
         if row:
+            if row["archived_at"]:
+                raise ValueError("That address can't be added here. Ask the site admin.")      # (a removed person: only the site admin brings them back)
             return int(row["id"])
         try:
             return self.users.create_user(email, [])
