@@ -1,3 +1,16 @@
+## Unreleased (branch `change-set-5`, schema version 13): Sterling's feedback and more, as one release
+**Merging this upgrades the live database (schema 13: new columns, and the `memberships` table is rebuilt so a role can be "participant"; every existing row is kept). Take a fresh Backup first and wait for the go.** Starting values of every new setting equal how the app worked before, so nothing changes by itself.
+- **Fixed: a watch party's Overview** no longer says "Could not load the overview" when the party has no judging round.
+- **Films that won't play.** Films, set up: **Check the films with archive.org** looks at every film and lists the ones archive.org can't play (removed, hidden, restricted, no video). Reviewers now see a clear message instead of a blank box, can still score, and can **Skip this film for now**.
+- **Import:** a blank Eligible cell now means yes ("yes" and blank are imported, "no" is skipped, anything else such as "maybe" is skipped and listed).
+- **Main contest:** reviewers per film is a setting (2 as before, or any number up to 100, or everyone), and **Hand out to more reviewers** raises it after the films are handed out, until the finalists are chosen.
+- **People:** **Remove person** takes someone out of everything (sign-ins, links, roles in every place, emails). They are deleted if they never held a film, otherwise kept hidden so the results do not change; adding the same email again brings them back, after a confirmation.
+- **Sign-in links:** emailed links can be **one-time or reusable** for 1 to 7 days (Settings → Sign-in links; a choice per person when sending). Administrators always get one-time links. The "films are ready" emails and "Email me a link" follow the setting.
+- **Settings → Defaults:** the starting values for new watch parties, for adding people and for imports.
+- **Watch parties:** a new **Participant** role (scores a film from a phone while it plays on the big screen; rating-first screen with a **Show the film** switch, whose starting state the host chooses); a party **without judging has no judges** (switching judging off asks first and removes the judge role); a party made after the finalists were chosen **rates just the finalists**; the site admin's Overview has an **All places** list.
+- **Watch-party people stay in their party:** someone who only belongs to watch parties can't open the main contest (they are sent to their own place).
+- New routes `GET|PUT /api/admin/site-settings`, `DELETE /api/admin/users/<id>`, `GET|POST /api/admin/films/check`, `POST /api/admin/distribute/more`, `GET /api/films/next?skip=`; new setting keys and error codes in `API_CLIENT_SERVER.md`.
+
 ## Unreleased (branch `deploy-name-pr-title`)
 - **Deploy names in Railway are readable again.** A deploy started by a merged pull request was named "Merge pull request #6 from ..."; it is now named after the pull request's title, with its number ("a7110b2 Add the audit trail and tighten administrator sign-in (schema 12) (#6)"). Other commits are named by their subject as before. No app change.
 

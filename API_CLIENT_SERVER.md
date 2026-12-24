@@ -90,6 +90,9 @@ judges' emails are never queued (`POST .../notifications/judges_ready|judges_don
 can't be in, 400 if `party_id` isn't a number.
 
 ### GET /api/parties — admin
+The response also has `defaults`: what the Create form starts with, `{ "film_scope": "finalists" | "all", "main_has_finalists": true,
+"member_cap": 100, "judging_enabled": false }` (the site Defaults; the films default to the main contest's finalists once it
+has chosen them, with no judging round of its own).
 ```json
 { "parties": [ { "id": 1, "name": "Main contest", "is_main": true, "status": "open", "event_date": null, "member_cap": null,
                  "hosts": [], "people": 12, "assignments": 40, "ratings": 40 },
@@ -98,10 +101,12 @@ can't be in, 400 if `party_id` isn't a number.
 ```
 
 ### POST /api/parties — admin
-`{ "name", "event_date"?, "host_email"?, "member_cap"?, "judging_enabled"? }` → 201
+`{ "name", "event_date"?, "host_email"?, "member_cap"?, "judging_enabled"?, "film_scope"? }` → 201
 `{ "ok": true, "party": {…as above}, "host_user_id": 7 | null }`. The name is 1 to 80 characters, unique ignoring case, and
 can't be "Main contest"; `event_date` is a label of up to 40 characters; `member_cap` is 1 to 1000 (default 100);
-`judging_enabled` defaults to true. The host's account is created if there is none; **nothing is emailed.** 400 bad input,
+`film_scope` is `"all"` or `"finalists"` (only the main contest's finalists, as they are when the films are handed out); what is not given
+comes from the Defaults in the site settings (`GET /api/admin/site-settings`), and a party made after the main contest chose its
+finalists rates only those, with judging off, unless asked otherwise. 400 for any other `film_scope`. The host's account is created if there is none; **nothing is emailed.** 400 bad input,
 409 `name_taken`.
 
 ### GET /api/parties/<id> — member
@@ -127,15 +132,15 @@ the name; 409 `main_contest`.
                  "email_link": { "state": "pending", "sent_at": "2026-12-21T10:00:00Z" } | null,
                  "emails": [ { "kind": "reviewers_ready", "status": "sent", "error": null, "sent_at": "…" } ] } ] }
 ```
-Only this party's people, and nothing about any other place (no admin flag, no other roles). 409 `main_contest` for party 1
+Also `defaults: { "first_role": "reviewer" }` (the role the Add person form ticks first, from the site Defaults). Only this party's people, and nothing about any other place (no admin flag, no other roles). 409 `main_contest` for party 1
 (its people are on the admin People page).
 
 ### POST /api/parties/<id>/members — host
-`{ "email", "roles": ["host" | "reviewer" | "judge", …], "send_email"? }` → 201 (200 if they were already in the party)
+`{ "email", "roles": ["host" | "reviewer" | "participant" | "judge", …], "send_email"? }` → 201 (200 if they were already in the party)
 `{ "ok": true, "member": { "id", "email", "roles" } }`, with `email: { "sent", … }` when `send_email` is true (a
 one-time link, 7 days, naming the party and the host). An account is created if there is none; **the answer is the same
 whether or not the person already had one.** Nothing is emailed unless `send_email` is true. 400 bad input (no role,
-an unknown role, `admin`), 409 `party_full` (the cap counts everyone, hosts included), `email_not_configured`,
+an unknown role, `admin`, `judge` while the party has no judging round, the address of a person who was removed from the site), 409 `party_full` (the cap counts everyone, hosts included), `email_not_configured`,
 `main_contest`.
 
 ### PUT /api/parties/<id>/members/<user_id> — host
@@ -146,8 +151,8 @@ an unknown role, `admin`), 409 `party_full` (the cap counts everyone, hosts incl
 Takes the person out of the party; their ratings stay. 404 if they aren't in it, 409 `last_host`.
 
 ### POST /api/parties/<id>/members/<user_id>/email-link — host
-Emails a member a fresh one-time link (7 days, works once; the person's earlier unused ones stop working). It goes to the
-person's own inbox. 404 if they aren't in the party, 409 `email_not_configured`, 429 too soon (1 a minute, 5 an hour per
+Emails a member a fresh link, **one-time or reusable and 1 to 7 days as the site settings say** (a host cannot choose; the
+person's earlier unused ones stop working). It goes to the person's own inbox. 404 if they aren't in the party, 409 `email_not_configured`, 429 too soon (1 a minute, 5 an hour per
 person), 502 not sent.
 
 ---
@@ -303,11 +308,21 @@ Film object:
 ```
 `round` says which copy this is (see below). `locked` is true for a reviewing-round copy once the judges' pool exists:
 it can still be looked at but not rated or changed (see the ratings route).
+
+Also in every film payload (change set 5): `archiveStatus` (null when the film was never checked against archive.org, else
+`ok`, `missing`, `dark`, `restricted`, `no_video` or `unreachable`) and `archiveProblem` (a sentence saying why the player will
+not show the film, or null): the client shows it instead of an empty player; scoring stays allowed. `screen` is
+`{"kind": "standard"}`, or `{"kind": "participant", "showFilm": false}` for a watch-party participant's reviewing copy
+(the rating-first screen; `showFilm` is the host's starting state for the "Show the film" switch). `honorable_mention` is as described below.
 `title` falls back to the identifier. A film whose status is `rated` also has
 `"rating": { "scores": { "aesthetic": 10, "sound": 5, "appeal": 1 }, "comment": "…" }`
 (the caller's own submitted rating).
 
 ### GET /api/films/next — member
+`?skip=<identifier>&round=reviewers|judges` (optional) names a film the person has just moved past without rating (the
+**Skip this film for now** button on a film that can't be played): another film is chosen if there is one, otherwise the same
+one comes back. The skipped film stays opened.
+
 The film to rate next, from the caller's own assignments with status `assigned` or
 `seen`. The **reviewing round comes before the judging round**; within a round, a film they opened but did not
 submit comes back first (oldest first), otherwise a **random** unopened one. Returning a film marks that copy
@@ -535,6 +550,15 @@ Request: `{ "csv_text": "<the CSV file's text>" }` (max 2 MB, 5000 data rows; fi
 most often are archive.org item links; the others are guessed from header names (each column
 at most once; `null` when nothing matched). 400 `{ "error" }` for an empty/unreadable/oversized file.
 
+### POST /api/admin/films/check — admin
+Asks archive.org about every film (`{ "only_unchecked": true }` for just the ones never checked or last unreachable), in the
+background; follow it on `GET /api/admin/jobs/status` (`kind: "check"`). The verdict is kept on each film
+(`films.archive_status`). 200 `{ "ok": true, "started": true, "films": 12 }`; 409 while another background job runs.
+
+### GET /api/admin/films/check — admin
+`{ "counts": { "ok": 10, "dark": 1, "unchecked": 1 }, "problems": [ { "identifier", "title", "status", "checked_at" } ],
+"last_checked_at": "2026-12-24 12:53:26" | null }`. `problems` lists every film whose verdict is not `ok`.
+
 ### POST /api/admin/films/lengths — admin
 Looks up the running time of every film that has none, from archive.org (its longest video file's length, else the
 item's `runtime`), in the background; follow it on `GET /api/admin/jobs/status` (`kind: "lengths"`). Films archive.org
@@ -603,7 +627,17 @@ so everyone's share is within one film of everyone else's. 200:
 { "ok": true, "films": 300, "reviewers": 25, "assignments": 600, "per_reviewer": { "min": 24, "max": 24 } }
 ```
 409 with a `code` (nothing is changed): `already_distributed` (any assignment exists; reset first),
-`no_films`, `too_few_reviewers` (fewer reviewers than the number needed, or none).
+`no_films`, `too_few_reviewers` (fewer reviewers than the number needed, or none), `no_finalists_yet` (a party that rates only the
+main contest's finalists, before the main contest has any). A party that rates only the finalists keeps exactly the finalists
+as they were at this moment (a snapshot; the reset forgets it).
+
+#### POST /api/admin/distribute/more — host
+Gives every film to more reviewers, until the finalists are chosen: `{ "reviews_per_film": 3 }` (a number higher than the
+films now need) or `"everyone"`. Participants count as reviewers. Each film goes to the reviewers who don't hold it and have the
+fewest films (ties at random); nobody loses a film and **nothing is emailed**; the number becomes what every film needs (and
+the `reviews_per_film` setting), and the "all films reviewed" email is forgotten so it is news again. 200
+`{ "ok": true, "reviews_per_film": 3, "added": 12, "films": 300, "reviewers": 25 }`. 400 a bad number; 409 `not_distributed`,
+`finalists_exist`, `not_more` (not higher than now), `too_few_reviewers`.
 
 #### POST /api/admin/distribute/reset — host
 **Destructive.** Deletes **every assignment and every rating and score** (a rating without its
@@ -843,7 +877,9 @@ Every user, oldest first, with the state of their sign-in link:
 ```
 `link` is `null` when the person has no link; `state` is `active` or `expired`. The link's
 secret is never included. Each row also has `email_link`: `null`, or `{ "state": "pending" | "used" |
-"expired", "sent_at": "2026-12-01T10:00:00Z" }` for the most recent one-time link emailed to them.
+"expired" | "cancelled", "sent_at": "2026-12-01T10:00:00Z", "reusable": false, "use_count": 0, "expires_at": "…" }` for the most
+recent link emailed to them (`reusable` links can be used many times until `expires_at`; `cancelled` means a newer link replaced it).
+People who were removed (below) are left out; **`?removed=1`** lists only them, each with `archived_at`.
 
 #### POST /api/admin/users — admin
 Adds a person: creates the account. **By default nothing else happens**: no link is made and nothing is
@@ -855,7 +891,12 @@ Both may be given.
 ```
 `email` is required (stored lower-case). `roles` (default none) are from `admin`, `reviewer`,
 `judge`. `expires_at` is optional: a date `YYYY-MM-DD` (end of that day, UTC) or an ISO-8601
-date-time; it must be in the future; the default is 30 days from now (only used with `show_link`).
+date-time; it must be in the future; the default is the site setting `site_reusable_link_days` (7 unless changed) from now (only used with `show_link`).
+With `"send_email": true`, `"link_type": "one_time" | "reusable"` and `"link_days": 1-7` choose this person's emailed link (else the
+site settings; administrators always get one-time links); 400 for a bad choice.
+If the address belongs to a person who was **removed** (their ratings were kept), the answer is 409
+`{ "code": "archived_person", "email", "archived_at" }` and nothing changes; repeat the request with `"restore": true` to bring the same
+account back with its ratings and exactly the roles given (`"restored": true` in the 201).
 
 201 with `show_link: true` — the secret appears **only here**:
 ```json
@@ -874,9 +915,30 @@ response has the outcome of the email:
 ```
 If Resend refuses the message or can't be reached the account still exists and the status is still 201, with
 `"email": { "sent": false, "error": "Resend refused the message (403): ..." }`; use `email-link` below to try again.
-The emailed link is `<PUBLIC_URL>/signin#<secret>`; it works **once** and for 7 days. Opening it only shows the
+The emailed link is `<PUBLIC_URL>/signin#<secret>`; by default it works **once** and for 7 days (the site settings can make emailed links
+reusable and shorten them to 1 to 7 days; a reusable one is used again and again until it expires and the email says so). Opening it only shows the
 Sign in page; pressing the button (`POST /api/auth/signin`) uses it up. The address in it is always the
 configured `PUBLIC_URL`, never taken from the request.
+
+#### DELETE /api/admin/users/<id> — admin, destructive (recent sign-in)
+Removes a person completely. Body `{ "confirm": "<their email address>" }` (400 otherwise). Their sign-ins, links (reusable and
+emailed), roles in **every** place, automatic-email records and emailed-backup settings go. If they never held, rated or picked an
+honorable mention for a film, the account is deleted: `{ "ok": true, "user_id": 5, "result": "deleted" }`; otherwise it is kept,
+hidden and unable to sign in so the results do not change: `"result": "archived"`. An archived person is never emailed and
+`POST /api/auth/request-link` treats the address as unknown. 404 no such (or already removed) person, 409
+`cannot_remove_self`, 401 `reauth_required`. Audited as `person_removed`.
+
+#### GET /api/admin/site-settings, PUT /api/admin/site-settings — admin
+Site-wide settings. `GET` returns every key with its value:
+`{ "site_email_link_type": "one_time" | "reusable", "site_email_link_days": 7, "site_reusable_link_days": 7,
+"site_new_party_reviews_per_film": 2, "site_new_party_judging": true, "site_new_party_films": "all" | "finalists",
+"site_new_party_member_cap": 100, "site_new_party_finalist_count": 20, "site_new_party_watch_time": true,
+"site_first_role_main": "reviewer" | "judge", "site_first_role_party": "reviewer" | "participant" | "judge" | "host",
+"site_add_action": "nothing" | "email" | "show_link", "site_import_lookup": true }`. The first three decide how emailed sign-in
+links work (administrators always get one-time links; no link lives longer than 7 days); the rest are the Defaults new parties,
+new people and imports start from. `PUT` takes any of them (200 returns all; 400 for an unknown key or a bad value: the days are
+whole numbers 1 to 7, the cap and finalist count 1 to 1000, reviewers per film 1 to 100 or `"everyone"`). A change affects only
+what is made or sent afterwards. Audited as `site_settings_changed`.
 
 #### GET /api/admin/users — the `emails` field
 Each user also has `emails`: the automatic emails sent or queued for them, `[ { "kind": "reviewers_ready",
@@ -978,11 +1040,12 @@ their *own* admin role), 404 (unknown user).
 ### Settings
 
 #### GET /api/admin/settings — host
-`{ "finalist_count": 20, "watch_time_enabled": true, "reviews_per_film": 2, "judging_enabled": true }` (**per place**: this is the
+`{ "finalist_count": 20, "watch_time_enabled": true, "reviews_per_film": 2, "judging_enabled": true,
+"participants_start_with_film": false, "film_scope": "all" }` (**per place**: this is the
 main contest's, `GET /api/parties/<id>/admin/settings` a party's). `reviews_per_film` is how many different reviewers each film
 is given when the films are handed out: a whole number from 1 to 100, or `"everyone"` (every reviewer rates every film; the
 number is worked out and fixed at the moment of handing out). `judging_enabled` says whether the place has the judging round.
-In the main contest the last two are fixed at 2 and true. `finalist_count` is how many films go on to the judges: the default
+In the main contest `judging_enabled` is fixed at true and `film_scope` at `"all"`; `reviews_per_film` is a setting like anywhere (2 by default), fixed once the films are handed out (409 `handed_out`: use `distribute/more`). `film_scope` (`"all"` or `"finalists"`, parties only) says whether the party rates every film or only the main contest's finalists, fixed once the films are handed out. `participants_start_with_film` is the starting state of the participants' "Show the film" switch. `finalist_count` is how many films go on to the judges: the default
 count of `GET /api/admin/judges-pool/preview`, and where the finalist cut-off line is drawn on the Results films table (the
 films response carries it as `finalist_count`). `watch_time_enabled` switches the "time left" figure
 (`watch_time` on `GET /api/me/films`) on or off for everyone.
@@ -990,9 +1053,12 @@ films response carries it as `finalist_count`). `watch_time_enabled` switches th
 #### PUT /api/admin/settings — host
 `{ "finalist_count": 20, "watch_time_enabled": true, "reviews_per_film": 3, "judging_enabled": false }`, each setting optional. 200
 returns all settings. 400 for an unknown setting, a `finalist_count` that is not a whole number from 1 to 1000, a
-`watch_time_enabled` or `judging_enabled` that is not true or false, a bad `reviews_per_film`, or an attempt to change the
-main contest's `reviews_per_film` or `judging_enabled`. A party's judging round can't be switched off once it has
-finalists (409 `finalists_exist`: clear them first); switching it on is always allowed. Settings are part of the backup.
+`watch_time_enabled`, `judging_enabled` or `participants_start_with_film` that is not true or false, a bad `reviews_per_film` or `film_scope`, or an attempt to
+change the main contest's `judging_enabled` or `film_scope`. A party's judging round can't be switched off once it has
+finalists (409 `finalists_exist`: clear them first); switching it on is always allowed. **Switching a party's judging off removes the
+judge role from everyone who holds it** (someone whose only role was judge leaves the party; ratings stay): the first request
+answers 409 `{ "code": "judges_would_leave", "leaving": [emails], "keeping": [emails] }` and changes nothing; repeat it with
+`"confirm_remove_judges": true` to go ahead. Nobody can be given the judge role while judging is off. Settings are part of the backup.
 
 ### Database inspection
 
