@@ -116,5 +116,16 @@ jobs:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
           COMMIT_SHA: ${{ github.sha }}
         run: |
-          subject=$(printf '%s' "$COMMIT_MESSAGE" | head -n 1 | cut -c1-100)
+          # A merged pull request's commit starts "Merge pull request #6 from ..."; the useful part is the pull request's
+          # title, which GitHub puts on the third line. Use that, with the number: "Add the audit trail ... (#6)".
+          first=$(printf '%s\n' "$COMMIT_MESSAGE" | head -n 1)
+          case "$first" in
+            "Merge pull request #"*)
+              pr=$(printf '%s' "$first" | sed -E 's/^Merge pull request (#[0-9]+) .*/\1/')
+              title=$(printf '%s\n' "$COMMIT_MESSAGE" | sed -n '2,$p' | awk 'NF { print; exit }')
+              subject="${title:+$title ($pr)}"
+              subject="${subject:-$first}" ;;
+            *) subject="$first" ;;
+          esac
+          subject=$(printf '%s' "$subject" | cut -c1-100)
           railway up --ci --service ia-ratings --message "${COMMIT_SHA:0:7} $subject"

@@ -1,3 +1,6 @@
+## Unreleased (branch `deploy-name-pr-title`)
+- **Deploy names in Railway are readable again.** A deploy started by a merged pull request was named "Merge pull request #6 from ..."; it is now named after the pull request's title, with its number ("a7110b2 Add the audit trail and tighten administrator sign-in (schema 12) (#6)"). Other commits are named by their subject as before. No app change.
+
 ## Unreleased (branch `security-batch-2`, schema version 12): the audit trail and sign-in rules (security audit M5 and M2)
 **Merging this upgrades the live database (schema 12: two additions, nothing existing is changed). Take a fresh Backup first. It also changes how administrators sign in: read "Administrators" below before deploying.**
 - **Audit trail.** New table `audit_log` and a **Data → Activity** page (site admin: the whole site; a party's host: that party), searchable, filterable, with a CSV. Every sign-in, refused sign-in and privileged action is recorded: who, when, where from, what and about whom (inviting people, links issued, emailed or cancelled, roles, restore, delete-all, empty, imports, party create/close/delete, members, settings, hand-out, finalists, emails sent). Links, tokens, passwords and comments are never recorded. Rows are kept about 13 months. It is not in backups or the database browser, and a restore leaves it alone.
