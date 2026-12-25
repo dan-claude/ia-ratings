@@ -43,6 +43,26 @@ def test_a_host_has_no_way_to_issue_a_sign_in_link_or_end_a_session(app):
             assert "/parties/" not in rule.rule, rule.rule
 
 
+def test_the_client_sends_every_place_route_to_the_right_place(app):
+    """`PLACE_API` in client/src/place.js lists the paths the client rewrites to `/api/parties/<id>/...` inside a watch party.
+    A place route missing from it would, in a party, quietly talk to the main contest (a site admin would see the whole
+    site's activity there). Every route served under a party's address must match."""
+    import re
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[2] / "client" / "src" / "place.js").read_text()
+    m = re.search(r"const PLACE_API = /(.+)/\n", source)
+    assert m, "PLACE_API not found in client/src/place.js"
+    pattern = re.compile(m.group(1))
+    checked = 0
+    for rule in app.url_map.iter_rules():
+        head = "/api/parties/<int:party_id>/"
+        if rule.rule.startswith(head) and rule.endpoint.startswith("party."):
+            checked += 1
+            main_path = "/api/" + re.sub(r"<[^>]+>", "x", rule.rule[len(head):])
+            assert pattern.match(main_path), f"client/src/place.js PLACE_API does not cover {main_path}"
+    assert checked > 20
+
+
 # ---- the people ---------------------------------------------------------------------------------------------
 
 @pytest.fixture()

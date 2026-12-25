@@ -24,7 +24,7 @@ export function hashFor(party, hash) {
 }
 
 // The API paths that belong to one place. Everything else (/api/me, /api/admin/users, the database, ...) is site-wide.
-const PLACE_API = /^\/api\/(admin\/(progress|distribute|assignments|rankings|judges-pool|results|ratings\.csv|notifications|settings)|me\/(films|results)|films\/)/
+const PLACE_API = /^\/api\/(admin\/(progress|distribute|assignments|rankings|judges-pool|results|ratings\.csv|notifications|settings|activity|honorable-mentions)|me\/(films|results|honorable-mention)|films\/)/
 
 // '/api/admin/progress' -> '/api/parties/3/admin/progress'
 export function apiFor(party, path) {
